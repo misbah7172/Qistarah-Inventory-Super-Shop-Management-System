@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.domain.enums import UserRole
+from app.models.role import Role
 
 
 def utcnow() -> datetime:
@@ -28,8 +28,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     full_name: Mapped[str] = mapped_column(String(128), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[str] = mapped_column(
-        String(32), nullable=False, default=UserRole.VIEWER.value
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("roles.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -46,6 +46,21 @@ class User(Base):
     sessions: Mapped[list["UserSession"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    role: Mapped[Role] = relationship(foreign_keys=[role_id], lazy="selectin")
+
+    def cache_permissions(self) -> frozenset[str]:
+        """Snapshot the effective permissions once for the current request (not persisted)."""
+        perms = self.role.effective_permissions
+        self.__dict__["_permission_cache"] = perms
+        return perms
+
+    @property
+    def effective_permissions(self) -> frozenset[str]:
+        """Permissions of the user's role; none while the role is inactive."""
+        cached = self.__dict__.get("_permission_cache")
+        if isinstance(cached, frozenset):
+            return cached
+        return self.role.effective_permissions
 
 
 class UserSession(Base):

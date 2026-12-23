@@ -27,7 +27,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import AttachmentEntityType, AttachmentPartyType
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.attachments import DocumentAttachment
 from app.models.auth import User
 from app.models.payables import Expense, VendorBill
@@ -80,11 +80,11 @@ def _root() -> Path:
     return get_settings().attachments_dir
 
 
-def readable_entity_types(role: str) -> list[AttachmentEntityType]:
+def readable_entity_types(role: PermissionHolder) -> list[AttachmentEntityType]:
     return [t for t, perm in READ_PERMISSION.items() if has_permission(role, perm)]
 
 
-def _require(role: str, entity_type: AttachmentEntityType, *, write: bool) -> None:
+def _require(role: PermissionHolder, entity_type: AttachmentEntityType, *, write: bool) -> None:
     perm = (WRITE_PERMISSION if write else READ_PERMISSION)[entity_type]
     if not has_permission(role, perm):
         raise ForbiddenError(f"Permission '{perm}' is required for this document")
@@ -262,7 +262,7 @@ def upload_attachment(
     filename: str,
     data: bytes,
     actor_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> AttachmentOut:
     _require(actor_role, entity_type, write=True)
@@ -347,7 +347,7 @@ def list_attachments(
     *,
     entity_type: AttachmentEntityType,
     entity_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> list[AttachmentOut]:
     _require(actor_role, entity_type, write=False)
@@ -373,7 +373,7 @@ def _get_live(db: Session, attachment_id: uuid.UUID) -> DocumentAttachment:
 
 
 def get_attachment_file(
-    db: Session, attachment_id: uuid.UUID, *, actor_role: str, scope: BranchScope
+    db: Session, attachment_id: uuid.UUID, *, actor_role: PermissionHolder, scope: BranchScope
 ) -> tuple[Path, DocumentAttachment]:
     att = _get_live(db, attachment_id)
     entity_type = AttachmentEntityType(att.entity_type)
@@ -394,7 +394,7 @@ def delete_attachment(
     attachment_id: uuid.UUID,
     *,
     actor_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> None:
     """Soft delete: hidden everywhere, file kept on disk for the audit trail."""
@@ -424,7 +424,7 @@ def delete_attachment(
 
 
 def list_folders(
-    db: Session, *, actor_role: str, scope: BranchScope
+    db: Session, *, actor_role: PermissionHolder, scope: BranchScope
 ) -> list[FolderMonthOut]:
     """Month folders (newest first), each with its vendors/ and clients/ sub-folders.
 
@@ -465,7 +465,7 @@ def browse_folder(
     period: str,
     party_type: AttachmentPartyType,
     party_name: str | None,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> list[AttachmentOut]:
     if not re.fullmatch(r"\d{4}-\d{2}", period):

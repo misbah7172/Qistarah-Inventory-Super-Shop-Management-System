@@ -11,21 +11,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.enums import UserRole
-from app.domain.permissions import ROLE_PERMISSIONS
 from app.models.accounting import JournalEntry, JournalLine
 from app.models.banking import BankTransaction
 from app.models.fixed_assets import FixedAsset
 from app.models.payables import VendorBill
+from tests.conftest import set_role_permissions
 from tests.test_phase1_branch_sales import World, _acc_id
 
 ZERO = Decimal("0")
 
 
 @pytest.fixture
-def branch_finance(monkeypatch: pytest.MonkeyPatch) -> None:
+def branch_finance(db_session: Session) -> None:
     """Give the (non-group) B1 manager the finance rights of this slice, so branch checks and
     not missing permissions decide the outcome of their requests."""
-    perms = ROLE_PERMISSIONS[UserRole.INVENTORY_MANAGER] | {
+    set_role_permissions(db_session, UserRole.INVENTORY_MANAGER, add={
         "sales:post",
         "payables:post",
         "banking:write",
@@ -34,8 +34,7 @@ def branch_finance(monkeypatch: pytest.MonkeyPatch) -> None:
         "fixed_assets:write",
         "fixed_assets:depreciate",
         "opening:import",
-    }
-    monkeypatch.setitem(ROLE_PERMISSIONS, UserRole.INVENTORY_MANAGER, perms)
+    })
 
 
 ALL = {"X-Branch-Id": "all"}

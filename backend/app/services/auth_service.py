@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ConflictError, NotFoundError, UnauthorizedError
@@ -15,10 +15,19 @@ from app.core.security import (
     hash_session_token,
     verify_password,
 )
-from app.domain.enums import UserRole
+from app.domain.permissions import SUPER_ADMIN
 from app.models.auth import LoginAttempt, User, UserSession
+from app.models.role import Role
 from app.services.audit_service import record_audit
 from app.services.branch_service import assign_initial_branches
+from app.services.role_service import (
+    assert_can_assign_role,
+    assert_can_manage_user,
+    ensure_super_admin_remains,
+    get_role,
+    get_role_by_code,
+    lock_role_assignments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +131,13 @@ def get_session_and_user(db: Session, raw_token: str) -> tuple[UserSession, User
     )
     if session is None:
         return None
-    user = db.get(User, session.user_id)
+    # Fresh role + permissions every request so role edits apply on the next request.
+    user = db.scalar(
+        select(User)
+        .options(selectinload(User.role).selectinload(Role.permissions))
+        .where(User.id == session.user_id)
+        .execution_options(populate_existing=True)
+    )
     if user is None or not user.is_active:
         return None
     return session, user
@@ -141,16 +156,26 @@ def create_user(
     email: str,
     full_name: str,
     password: str,
-    role: UserRole,
+    role_id: uuid.UUID | None = None,
+    role_code: str | None = None,
     actor_id: uuid.UUID | None,
+    actor: User | None = None,
     branch_ids: list[uuid.UUID] | None = None,
     default_branch_id: uuid.UUID | None = None,
 ) -> User:
     """Create a new internal user with unique username and email.
 
-    The user is assigned to ``branch_ids`` (default ``default_branch_id``), or to the head
-    office as their default branch when no branches are given.
+    The role is given by id (API) or by code (CLI, bootstrap, seeds, tests). When ``actor`` is
+    given the privilege-escalation guard applies. The user is assigned to ``branch_ids``
+    (default ``default_branch_id``), or to the head office as their default branch when no
+    branches are given.
     """
+    if (role_id is None) == (role_code is None):
+        raise ValueError("Pass exactly one of role_id / role_code")
+    # Serialize with role edits so the role cannot be changed/deactivated between check and use.
+    lock_role_assignments(db)
+    role = get_role(db, role_id) if role_id is not None else get_role_by_code(db, str(role_code))
+    assert_can_assign_role(actor, role)
     clean_username = username.strip()
     clean_email = email.strip().lower()
     existing = db.scalar(
@@ -169,7 +194,7 @@ def create_user(
         email=clean_email,
         full_name=full_name.strip(),
         password_hash=hash_password(password),
-        role=role.value,
+        role_id=role.id,
         is_active=True,
     )
     db.add(user)
@@ -183,7 +208,7 @@ def create_user(
         action="user.create",
         entity_type="user",
         entity_id=str(user.id),
-        details={"username": user.username, "role": user.role},
+        details={"username": user.username, "role": role.code},
     )
     db.commit()
     db.refresh(user)
@@ -195,26 +220,37 @@ def update_user(
     *,
     user_id: uuid.UUID,
     full_name: str | None,
-    role: UserRole | None,
+    role_id: uuid.UUID | None,
     is_active: bool | None,
     password: str | None,
-    actor_id: uuid.UUID,
+    actor: User,
 ) -> User:
     """Update user profile, role, active state, or reset password."""
+    actor_id = actor.id
     user = db.get(User, user_id)
     if user is None:
         raise NotFoundError("User not found")
+    assert_can_manage_user(actor, user)
 
     if user.id == actor_id and is_active is False:
         raise ConflictError("You cannot deactivate your own active account")
+
+    new_role = None
+    if role_id is not None and role_id != user.role_id:
+        new_role = get_role(db, role_id)
+        assert_can_assign_role(actor, new_role)
+    if new_role is not None or is_active is False:
+        lock_role_assignments(db)
+        ensure_super_admin_remains(db, user, new_role=new_role, new_is_active=is_active)
 
     changes: dict[str, object] = {}
     if full_name is not None:
         user.full_name = full_name.strip()
         changes["full_name"] = user.full_name
-    if role is not None and role.value != user.role:
-        user.role = role.value
-        changes["role"] = user.role
+    if new_role is not None:
+        changes["role"] = {"from": user.role.code, "to": new_role.code}
+        user.role_id = new_role.id
+        user.role = new_role
     if is_active is not None and is_active != user.is_active:
         user.is_active = is_active
         changes["is_active"] = user.is_active
@@ -222,7 +258,7 @@ def update_user(
         user.password_hash = hash_password(password)
         changes["password_reset"] = True
 
-    if is_active is False or password is not None or role is not None:
+    if is_active is False or password is not None or new_role is not None:
         now = datetime.now(UTC)
         sessions = db.scalars(
             select(UserSession).where(
@@ -237,7 +273,7 @@ def update_user(
     record_audit(
         db,
         actor_id=actor_id,
-        action="user.update",
+        action="user.role_change" if new_role is not None else "user.update",
         entity_type="user",
         entity_id=str(user.id),
         details=changes,
@@ -267,7 +303,7 @@ def bootstrap_admin_if_configured(db: Session) -> None:
         email=settings.bootstrap_admin_email,
         full_name=settings.bootstrap_admin_full_name,
         password=settings.bootstrap_admin_password,
-        role=UserRole.ADMIN,
+        role_code=SUPER_ADMIN,
         actor_id=None,
     )
     logger.info("Bootstrapped initial admin user '%s'", settings.bootstrap_admin_username)

@@ -44,6 +44,7 @@ from app.models.purchasing import (
     PurchaseOrderReceiptLine,
 )
 from app.models.recurring import RecurringRun, RecurringTemplate
+from app.models.role import Role, RolePermission
 from app.models.sales import (
     CustomerPayment,
     CustomerPaymentAllocation,
@@ -81,6 +82,8 @@ __all__ = [
     "FixedAsset",
     "RecurringRun",
     "RecurringTemplate",
+    "Role",
+    "RolePermission",
     "Account",
     "BankReconciliation",
     "BankReconciliationLine",

@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.core.exceptions import AppError
-from app.domain.enums import StockAdjustmentStatus, UserRole
+from app.domain.enums import StockAdjustmentStatus
+from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.schemas.inventory import (
     BalanceOut,
@@ -172,7 +173,7 @@ def cancel_adjustment_endpoint(
         adjustment_id,
         actor_id=current_user.id,
         scope=scope,
-        is_admin=current_user.role == UserRole.ADMIN.value,
+        is_admin=has_permission(current_user, "stock:adjust"),
     )
 
 

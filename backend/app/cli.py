@@ -3,7 +3,7 @@
 import argparse
 
 from app.core.database import SessionLocal
-from app.domain.enums import UserRole
+from app.domain.permissions import SUPER_ADMIN
 from app.services.auth_service import create_user
 
 
@@ -53,7 +53,7 @@ def main() -> None:
                 email=args.email,
                 full_name=args.full_name,
                 password=args.password,
-                role=UserRole.ADMIN,
+                role_code=SUPER_ADMIN,
                 actor_id=None,
             )
             print(f"Created admin user {user.username} ({user.id})")

@@ -34,6 +34,8 @@ from app.api.purchase_orders import router as purchase_orders_router
 from app.api.recipients import router as recipients_router
 from app.api.recurring import router as recurring_router
 from app.api.reports import router as reports_router
+from app.api.roles import permissions_router
+from app.api.roles import router as roles_router
 from app.api.sales import router as sales_router
 from app.api.serials import router as serials_router
 from app.api.service_subscriptions import router as service_subscriptions_router
@@ -48,6 +50,7 @@ from app.core.exceptions import AppError
 from app.core.logging import configure_logging
 from app.services.accounting_service import bootstrap_accounting_defaults
 from app.services.auth_service import bootstrap_admin_if_configured
+from app.services.role_service import ensure_system_roles
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting %s in %s mode", settings.app_name, settings.app_env)
     try:
         with SessionLocal() as db:
+            ensure_system_roles(db)
             bootstrap_admin_if_configured(db)
             bootstrap_accounting_defaults(db)
     except SQLAlchemyError as exc:
@@ -96,6 +100,8 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix="/api")
     app.include_router(boms_router, prefix="/api")
     app.include_router(users_router, prefix="/api")
+    app.include_router(roles_router, prefix="/api")
+    app.include_router(permissions_router, prefix="/api")
     app.include_router(branches_router, prefix="/api")
     app.include_router(categories_router, prefix="/api")
     app.include_router(locations_router, prefix="/api")

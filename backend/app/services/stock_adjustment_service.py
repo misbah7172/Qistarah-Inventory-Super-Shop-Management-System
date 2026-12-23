@@ -21,7 +21,6 @@ from app.domain.enums import (
     MovementType,
     SerialStatus,
     StockAdjustmentStatus,
-    UserRole,
 )
 from app.models.accounting import JournalEntry
 from app.models.auth import User
@@ -29,6 +28,7 @@ from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
+from app.models.role import Role, RolePermission
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
 from app.schemas.accounting import JournalLineInput
 from app.schemas.inventory import (
@@ -62,6 +62,8 @@ from app.services.inventory_service import (
     validate_received_serials,
 )
 from app.services.sequence_service import next_sequence_codes
+
+APPROVE_PERMISSION = "stock:adjust"
 
 
 def utcnow() -> datetime:
@@ -446,9 +448,14 @@ def approve_adjustment_request(
             f"Stock adjustment '{adj.reference_code}' is '{adj.status}', not pending"
         )
 
+    # Other active users whose active role can approve adjustments (the checkers).
     other_active_admins = db.scalar(
-        select(func.count(User.id)).where(
-            User.role == UserRole.ADMIN.value,
+        select(func.count(User.id))
+        .join(Role, Role.id == User.role_id)
+        .join(RolePermission, RolePermission.role_id == Role.id)
+        .where(
+            RolePermission.permission == APPROVE_PERMISSION,
+            Role.is_active.is_(True),
             User.is_active.is_(True),
             User.id != actor_id,
         )

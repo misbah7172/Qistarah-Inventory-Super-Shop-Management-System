@@ -22,7 +22,7 @@ from app.domain.enums import (
     RecipientType,
     VendorBillStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem
@@ -647,7 +647,7 @@ def _post_vendor_bill_locked(
     bill: VendorBill,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     allow_discrepancy_override: bool,
     discrepancy_override_reason: str | None,
 ) -> None:
@@ -966,7 +966,7 @@ def create_vendor_bill(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> VendorBillDetailOut:
     """Create (and optionally post) a vendor bill on the active write branch; a bill from a
@@ -1184,7 +1184,7 @@ def post_vendor_bill(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
 ) -> VendorBillDetailOut:
     _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.scalar(

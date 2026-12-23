@@ -30,7 +30,7 @@ from app.core.exceptions import (
 )
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import RecurringFrequency, RecurringTemplateStatus, RecurringTemplateType
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.payables import VendorBill
@@ -182,7 +182,7 @@ def _normalise_payload(template_type: str, payload: dict[str, Any], start: date)
     return {k: v for k, v in dumped.items() if k not in SCHEDULER_KEYS}
 
 
-def _require_doc_permission(role: str | None, template_type: str) -> None:
+def _require_doc_permission(role: PermissionHolder | None, template_type: str) -> None:
     perm = DOC_WRITE_PERMISSION[template_type]
     if role is not None and not has_permission(role, perm):
         raise ForbiddenError(f"Creating {template_type.replace('_', ' ')} drafts requires {perm}")
@@ -346,7 +346,7 @@ def create_template(
     payload: RecurringTemplateCreateRequest,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope,
 ) -> RecurringTemplateOut:
     """Template on the active write branch; its runs generate drafts in that branch."""
@@ -400,7 +400,7 @@ def update_template(
     payload: RecurringTemplateUpdateRequest,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope,
 ) -> RecurringTemplateOut:
     _assert_template_in_scope(db, scope, template_id, for_write=True)
@@ -490,7 +490,7 @@ def _create_draft(
     scheduled: date,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
 ) -> tuple[uuid.UUID, str]:
     from app.services.accounting_service import create_manual_journal_entry
     from app.services.payables_service import create_vendor_bill
@@ -544,7 +544,7 @@ def run_due_templates(
     as_of: date | None = None,
     template_id: uuid.UUID | None = None,
     actor_id: uuid.UUID | None,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope | None = None,
 ) -> RecurringRunDueResult:
     """Create drafts for every active template occurrence scheduled on or before ``as_of``.

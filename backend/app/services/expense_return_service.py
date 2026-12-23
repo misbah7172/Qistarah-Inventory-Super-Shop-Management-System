@@ -26,7 +26,7 @@ from app.domain.enums import (
     SerialStatus,
     VendorBillStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import JournalEntry
 from app.models.attachments import DocumentAttachment
 from app.models.auth import User
@@ -822,7 +822,7 @@ def create_purchase_return(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseReturnOut:
     """Return goods to a vendor from the active write branch. The PO, bill and receipt lines
@@ -1230,7 +1230,7 @@ def reverse_purchase_return(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
 ) -> PurchaseReturnOut:
     _assert_return_in_scope(db, scope, return_id, for_write=True)
     ret = db.scalar(

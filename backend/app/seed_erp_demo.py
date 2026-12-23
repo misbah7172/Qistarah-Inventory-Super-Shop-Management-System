@@ -25,9 +25,10 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
-from app.domain.enums import UserRole
+from app.domain.permissions import BRANCH_MANAGER, SUPER_ADMIN
 from app.models.auth import User
 from app.models.catalogue import InventoryItem
+from app.models.role import Role
 
 Y = 2026
 MARKER_SKU = "DEMO-RTR-01"
@@ -475,15 +476,16 @@ def seed() -> None:
             print("ERP demo data already present - nothing to do.")
             return
         admin = db.scalar(
-            select(User).where(User.role == UserRole.ADMIN.value, User.is_active.is_(True))
+            select(User).join(Role, Role.id == User.role_id)
+            .where(Role.code == SUPER_ADMIN, User.is_active.is_(True))
             .order_by(User.created_at)
         )
         if admin is None:
             raise SystemExit("No active admin user. Create one with: python -m app.cli "
                              "create-admin ...")
         manager = db.scalar(
-            select(User).where(User.role == UserRole.INVENTORY_MANAGER.value,
-                               User.is_active.is_(True))
+            select(User).join(Role, Role.id == User.role_id)
+            .where(Role.code == BRANCH_MANAGER, User.is_active.is_(True))
             .order_by(User.created_at)
         )
         users = {"admin": admin}

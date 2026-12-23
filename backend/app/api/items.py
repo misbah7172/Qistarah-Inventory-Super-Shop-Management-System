@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
-from app.domain.enums import ItemType, UserRole
+from app.domain.enums import ItemType
 from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.reports.inventory_reports import dict_rows_to_csv
@@ -193,7 +193,7 @@ def create_item_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ItemOut:
-    if payload.bom_lines and not has_permission(current_user.role, "boms:write"):
+    if payload.bom_lines and not has_permission(current_user, "boms:write"):
         raise ForbiddenError("Permission 'boms:write' required to create BOM lines")
     return create_item(db, payload, actor_id=current_user.id)
 
@@ -233,6 +233,6 @@ def delete_item_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
-    if force and current_user.role != UserRole.ADMIN.value:
+    if force and not has_permission(current_user, "items:force_delete"):
         raise ForbiddenError("Only administrators can force-delete referenced items")
     delete_item(db, item_id, actor_id=current_user.id, force=force)

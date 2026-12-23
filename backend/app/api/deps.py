@@ -11,7 +11,6 @@ from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError, ValidationDomainError
 from app.core.security import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
 from app.domain.branch_scope import BranchScope
-from app.domain.permissions import has_permission
 from app.models.auth import User, UserSession
 from app.services.auth_service import get_session_and_user
 from app.services.branch_service import resolve_user_branch_access
@@ -25,6 +24,7 @@ __all__ = [
     "head_office_listing",
     "head_office_read",
     "head_office_write",
+    "require_any_permission",
     "require_permission",
 ]
 
@@ -60,6 +60,8 @@ def get_auth_context(
         ):
             raise ForbiddenError("Invalid or missing CSRF token")
 
+    # Role + permissions were eager-loaded with the user; snapshot them once per request.
+    user.cache_permissions()
     return session, user
 
 
@@ -74,8 +76,19 @@ def require_permission(permission: str) -> Callable[[User], User]:
     """Return a FastAPI dependency enforcing a specific backend permission."""
 
     def dependency(current_user: User = Depends(get_current_user)) -> User:  # noqa: B008
-        if not has_permission(current_user.role, permission):
+        if permission not in current_user.effective_permissions:
             raise ForbiddenError(f"Permission '{permission}' required")
+        return current_user
+
+    return dependency
+
+
+def require_any_permission(*permissions: str) -> Callable[[User], User]:
+    """Dependency passing when the user holds at least one of ``permissions``."""
+
+    def dependency(current_user: User = Depends(get_current_user)) -> User:  # noqa: B008
+        if not current_user.effective_permissions.intersection(permissions):
+            raise ForbiddenError(f"One of the permissions {', '.join(permissions)} is required")
         return current_user
 
     return dependency
@@ -89,6 +102,8 @@ def get_branch_scope(
     """Resolve the request's branch scope from the ``X-Branch-Id`` header.
 
     The header holds a branch id or ``all``; when missing the user's default branch is used.
+    A role with data scope ``single`` is limited to the user's default branch (any other
+    branch, or ``all``, is 403); see ``resolve_user_branch_access``.
     """
     access = resolve_user_branch_access(db, current_user)
     allowed = access.allowed_ids

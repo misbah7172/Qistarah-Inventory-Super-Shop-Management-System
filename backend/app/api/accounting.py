@@ -129,7 +129,7 @@ def close_period_endpoint(
 def reopen_period_endpoint(
     period_id: uuid.UUID,
     payload: PeriodActionRequest,
-    current_user: User = Depends(require_permission("accounting:close_period")),  # noqa: B008
+    current_user: User = Depends(require_permission("accounting:reopen_period")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> FiscalYearOut:
     return reopen_accounting_period(

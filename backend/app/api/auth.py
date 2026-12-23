@@ -6,23 +6,23 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_auth_context
 from app.core.database import get_db
 from app.core.security import clear_auth_cookies, set_auth_cookies
-from app.domain.enums import UserRole
-from app.domain.permissions import ROLE_PERMISSIONS
 from app.models.auth import User, UserSession
 from app.schemas.auth import AuthMeResponse, LoginRequest, UserOut
 from app.schemas.branches import BranchSummaryOut
 from app.services.auth_service import authenticate_user, revoke_session
 from app.services.branch_service import resolve_user_branch_access
+from app.services.role_service import auth_role_out
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 def _auth_me(db: Session, user: User) -> AuthMeResponse:
-    perms = sorted(ROLE_PERMISSIONS[UserRole(user.role)])
+    perms = sorted(user.effective_permissions)
     access = resolve_user_branch_access(db, user)
     return AuthMeResponse(
         user=UserOut.model_validate(user),
         permissions=perms,
+        role=auth_role_out(user.role),
         branches=[BranchSummaryOut.model_validate(b) for b in access.branches],
         default_branch_id=access.default_branch_id,
         can_view_all_branches=access.can_view_all,

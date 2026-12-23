@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import PaymentMethod, RecipientType
+from app.domain.permissions import PermissionHolder
 from app.models.accounting import Account
 from app.models.shipment import Recipient
 from app.schemas.sales import (
@@ -72,7 +73,7 @@ def create_quick_sale(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> QuickSaleOut:
     branch_id = scope.require_write_branch()

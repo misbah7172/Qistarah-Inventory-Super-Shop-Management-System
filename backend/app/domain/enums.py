@@ -10,6 +10,14 @@ class UserRole(StrEnum):
     VIEWER = "viewer"
 
 
+class RoleDataScope(StrEnum):
+    """Branch data scope of a role: all branches, assigned branches, or the default only."""
+
+    ALL = "all"
+    ASSIGNED = "assigned"
+    SINGLE = "single"
+
+
 class ItemType(StrEnum):
     COMPONENT = "component"
     FACTORY_MODULE = "factory_module"

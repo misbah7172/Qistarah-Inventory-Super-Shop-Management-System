@@ -14,9 +14,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.domain.enums import UserRole
+from app.domain.permissions import LEGACY_ROLE_MAP
 from app.main import app
 from app.models.auth import User
 from app.services.auth_service import create_user
+from app.services.role_service import ensure_system_roles
 
 TEST_DATABASE_URL = (
     make_url(get_settings().database_url)
@@ -98,7 +100,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "stock_transfer_lines, stock_transfers, "
                 "stock_adjustment_lines, stock_adjustments, "
                 "stock_movements, inventory_balances, inventory_items, "
-                "categories, audit_logs, user_sessions, login_attempts, users "
+                "categories, audit_logs, user_sessions, login_attempts, users, "
+                "role_permissions, roles "
                 "RESTART IDENTITY CASCADE"
             )
         )
@@ -122,6 +125,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
             )
         )
         session.commit()
+        # Roles went with the truncation: reseed the system roles from the catalogue seed.
+        ensure_system_roles(session)
         yield session
 
 
@@ -148,16 +153,18 @@ def make_user(
     db: Session,
     *,
     username: str,
-    role: UserRole,
+    role: UserRole | str,
     password: str = "StrongPass123!",
 ) -> User:
+    """Create a user holding a role given as a legacy ``UserRole`` or a role code."""
+    code = LEGACY_ROLE_MAP.get(str(role), str(role))
     return create_user(
         db,
         username=username,
         email=f"{username}@qistarah.test",
         full_name=username.title(),
         password=password,
-        role=role,
+        role_code=code,
         actor_id=None,
     )
 
@@ -171,3 +178,22 @@ def login_client(
     csrf_token = client.cookies.get("qistarah_csrf")
     assert csrf_token
     return {"X-CSRF-Token": csrf_token}
+
+
+def set_role_permissions(
+    db: Session,
+    role: UserRole | str,
+    *,
+    add: set[str] | frozenset[str] = frozenset(),
+    remove: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Edit a role's DB permissions (system roles are reseeded before every test)."""
+    from app.models.role import RolePermission
+    from app.services.role_service import get_role_by_code
+
+    target = get_role_by_code(db, LEGACY_ROLE_MAP.get(str(role), str(role)))
+    current = target.permission_codes
+    target.permissions = [p for p in target.permissions if p.permission not in remove]
+    for code in sorted(set(add) - current):
+        target.permissions.append(RolePermission(permission=code))
+    db.commit()

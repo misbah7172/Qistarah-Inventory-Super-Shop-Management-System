@@ -83,6 +83,7 @@ def set_user_branches_endpoint(
         branch_ids=payload.branch_ids,
         default_branch_id=payload.default_branch_id,
         actor_id=current_user.id,
+        actor=current_user,
     )
     return _assignment_out(user_id, rows)
 

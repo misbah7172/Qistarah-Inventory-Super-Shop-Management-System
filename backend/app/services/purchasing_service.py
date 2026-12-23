@@ -22,7 +22,7 @@ from app.domain.enums import (
     PurchaseOrderStatus,
     VendorBillStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.domain.po_rules import validate_po_transition
 from app.models.accounting import Account
 from app.models.auth import User
@@ -169,7 +169,7 @@ def create_purchase_order(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseOrderDetailOut:
     """Create a Draft (or immediately Ordered) Purchase Order, optionally with an advance.
@@ -473,7 +473,7 @@ def receive_purchase_order_items(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseOrderDetailOut:
     """Atomically receive partial or full PO quantities into inventory, update WAC, and post GL.

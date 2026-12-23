@@ -5,8 +5,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.enums import UserRole
 from app.schemas.branches import BranchSummaryOut
+from app.schemas.roles import AuthRoleOut, RoleSummaryOut
 
 
 class LoginRequest(BaseModel):
@@ -21,7 +21,7 @@ class UserOut(BaseModel):
     username: str
     email: str
     full_name: str
-    role: UserRole
+    role: RoleSummaryOut
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -30,6 +30,7 @@ class UserOut(BaseModel):
 class AuthMeResponse(BaseModel):
     user: UserOut
     permissions: list[str]
+    role: AuthRoleOut
     # Active branches the user may work in, their default, and whether "All branches" is allowed.
     branches: list[BranchSummaryOut] = Field(default_factory=list)
     default_branch_id: uuid.UUID | None = None
@@ -41,11 +42,11 @@ class UserCreateRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     full_name: str = Field(min_length=2, max_length=128)
     password: str = Field(min_length=8, max_length=128)
-    role: UserRole
+    role_id: uuid.UUID
 
 
 class UserUpdateRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=128)
-    role: UserRole | None = None
+    role_id: uuid.UUID | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)

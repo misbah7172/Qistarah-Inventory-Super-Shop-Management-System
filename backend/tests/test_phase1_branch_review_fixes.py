@@ -11,20 +11,18 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.domain.enums import SerialStatus, UserRole
-from app.domain.permissions import ROLE_PERMISSIONS
 from app.models.catalogue import Location
 from app.models.manufacturing import SerialUnit
-from tests.conftest import make_user
+from tests.conftest import make_user, set_role_permissions
 from tests.test_phase1_branch_sales import World, _acc_id, _client
 
 ALL = {"X-Branch-Id": "all"}
 
 
 @pytest.fixture
-def branch_rights(monkeypatch: pytest.MonkeyPatch) -> None:
+def branch_rights(db_session: Session) -> None:
     """Non-group managers get the rights of this slice, so branch checks decide outcomes."""
-    perms = ROLE_PERMISSIONS[UserRole.INVENTORY_MANAGER] | {"sales:post"}
-    monkeypatch.setitem(ROLE_PERMISSIONS, UserRole.INVENTORY_MANAGER, perms)
+    set_role_permissions(db_session, UserRole.INVENTORY_MANAGER, add={"sales:post"})
 
 
 def _b2_user(w: World, db: Session) -> TestClient:

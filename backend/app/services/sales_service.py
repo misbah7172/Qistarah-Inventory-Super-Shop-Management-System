@@ -29,7 +29,7 @@ from app.domain.enums import (
     SerialStatus,
     ShipmentStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem, Location
@@ -628,7 +628,7 @@ def convert_quotation_to_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
     """Convert a quotation into a draft (or posted) invoice on the quotation's branch; the
@@ -933,7 +933,7 @@ def _post_sales_invoice_locked(
     inv: SalesInvoice,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     allow_credit_limit_override: bool,
     credit_limit_override_reason: str | None,
     detailed_exposure: bool = True,
@@ -1242,7 +1242,7 @@ def create_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
     commit: bool = True,
 ) -> SalesInvoiceDetailOut:
@@ -1338,7 +1338,7 @@ def create_invoice_from_shipment(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
     """Create a Sales Invoice from a confirmed Shipment without double-deducting stock.
@@ -1606,7 +1606,7 @@ def post_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
 ) -> SalesInvoiceDetailOut:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
