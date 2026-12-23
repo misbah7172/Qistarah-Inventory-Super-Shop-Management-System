@@ -7,6 +7,9 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
         {
             "users:manage",
             "settings:manage",
+            "branches:read",
+            "branches:manage",
+            "branches:all",
             "audit:read",
             "items:read",
             "items:write",
@@ -73,6 +76,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
     ),
     UserRole.INVENTORY_MANAGER: frozenset(
         {
+            "branches:read",
             "items:read",
             "items:write",
             "categories:write",
@@ -122,6 +126,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
     ),
     UserRole.OPERATOR: frozenset(
         {
+            "branches:read",
             "items:read",
             "inventory:read",
             "stock:receive",
@@ -144,6 +149,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[str]] = {
     ),
     UserRole.VIEWER: frozenset(
         {
+            "branches:read",
             "items:read",
             "inventory:read",
             "movements:read",

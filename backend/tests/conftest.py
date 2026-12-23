@@ -105,6 +105,21 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
         session.execute(text("DELETE FROM accounts"))
         # Ensure any custom non-MAIN test locations are removed while keeping seeded MAIN.
         session.execute(text("DELETE FROM locations WHERE code <> 'MAIN'"))
+        # Keep only the migration-seeded head office branch (user_branches went with users).
+        session.execute(
+            text(
+                "UPDATE locations SET branch_id = (SELECT id FROM branches WHERE code = 'HO') "
+                "WHERE code = 'MAIN'"
+            )
+        )
+        session.execute(text("DELETE FROM branches WHERE code <> 'HO'"))
+        session.execute(
+            text(
+                "UPDATE branches SET name = 'Head Office', name_bn = NULL, address = NULL, "
+                "phone = NULL, invoice_prefix = NULL, vat_bin = NULL, price_lock = false, "
+                "is_head_office = true, is_active = true WHERE code = 'HO'"
+            )
+        )
         session.commit()
         yield session
 

@@ -14,6 +14,7 @@ from app.models.auth import LoginAttempt, User, UserSession
 from app.models.banking import BankReconciliation, BankReconciliationLine, BankTransaction
 from app.models.barcode import Barcode
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
+from app.models.branch import Branch, UserBranch
 from app.models.catalogue import Category, InventoryItem, Location
 from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
 from app.models.fixed_assets import DepreciationEntry, DepreciationRun, FixedAsset
@@ -92,6 +93,7 @@ __all__ = [
     "Base",
     "BomHeader",
     "BomLine",
+    "Branch",
     "Category",
     "CustomerPayment",
     "CustomerPaymentAllocation",
@@ -145,6 +147,7 @@ __all__ = [
     "VendorAdvanceApplication",
     "SystemSetting",
     "User",
+    "UserBranch",
     "UserSession",
     "VendorBill",
     "VendorBillLine",

@@ -6,6 +6,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.enums import UserRole
+from app.schemas.branches import BranchSummaryOut
 
 
 class LoginRequest(BaseModel):
@@ -29,6 +30,10 @@ class UserOut(BaseModel):
 class AuthMeResponse(BaseModel):
     user: UserOut
     permissions: list[str]
+    # Active branches the user may work in, their default, and whether "All branches" is allowed.
+    branches: list[BranchSummaryOut] = Field(default_factory=list)
+    default_branch_id: uuid.UUID | None = None
+    can_view_all_branches: bool = False
 
 
 class UserCreateRequest(BaseModel):

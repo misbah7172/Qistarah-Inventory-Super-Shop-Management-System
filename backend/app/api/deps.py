@@ -1,17 +1,32 @@
 """FastAPI request dependencies for cookie authentication, CSRF, and RBAC."""
 
 import hmac
+import uuid
 from collections.abc import Callable
 
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.exceptions import ForbiddenError, UnauthorizedError, ValidationDomainError
 from app.core.security import CSRF_COOKIE_NAME, SESSION_COOKIE_NAME
+from app.domain.branch_scope import BranchScope
 from app.domain.permissions import has_permission
 from app.models.auth import User, UserSession
 from app.services.auth_service import get_session_and_user
+from app.services.branch_service import resolve_user_branch_access
+
+__all__ = [
+    "BRANCH_HEADER",
+    "BranchScope",
+    "get_auth_context",
+    "get_branch_scope",
+    "get_current_user",
+    "require_permission",
+]
+
+BRANCH_HEADER = "X-Branch-Id"
+ALL_BRANCHES = "all"
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -61,3 +76,37 @@ def require_permission(permission: str) -> Callable[[User], User]:
         return current_user
 
     return dependency
+
+
+def get_branch_scope(
+    request: Request,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BranchScope:
+    """Resolve the request's branch scope from the ``X-Branch-Id`` header.
+
+    The header holds a branch id or ``all``; when missing the user's default branch is used.
+    """
+    access = resolve_user_branch_access(db, current_user)
+    allowed = access.allowed_ids
+    if not allowed:
+        raise ForbiddenError("Your account is not assigned to any active branch")
+
+    raw = (request.headers.get(BRANCH_HEADER) or "").strip()
+    if not raw:
+        active: uuid.UUID | None = access.default_branch_id
+    elif raw.lower() == ALL_BRANCHES:
+        if not access.can_view_all:
+            raise ForbiddenError("Permission 'branches:all' required to view all branches")
+        active = None
+    else:
+        try:
+            active = uuid.UUID(raw)
+        except ValueError as exc:
+            raise ValidationDomainError(f"Invalid {BRANCH_HEADER} header") from exc
+        if active not in allowed:
+            raise ForbiddenError("You do not have access to the requested branch")
+
+    return BranchScope(
+        active_branch_id=active, allowed_ids=allowed, is_group=access.can_view_all
+    )

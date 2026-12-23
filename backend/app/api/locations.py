@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.catalogue import LocationCreateRequest, LocationOut, LocationUpdateRequest
@@ -23,9 +23,10 @@ router = APIRouter(prefix="/locations", tags=["locations"])
 def list_locations_endpoint(
     include_inactive: bool = False,
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[LocationOut]:
-    locs = list_locations(db, include_inactive=include_inactive)
+    locs = list_locations(db, include_inactive=include_inactive, scope=scope)
     return [LocationOut.model_validate(loc) for loc in locs]
 
 
@@ -33,9 +34,10 @@ def list_locations_endpoint(
 def create_location_endpoint(
     payload: LocationCreateRequest,
     current_user: User = Depends(require_permission("locations:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> LocationOut:
-    loc = create_location(db, payload, actor_id=current_user.id)
+    loc = create_location(db, payload, actor_id=current_user.id, scope=scope)
     return LocationOut.model_validate(loc)
 
 
@@ -44,9 +46,12 @@ def update_location_endpoint(
     location_id: uuid.UUID,
     payload: LocationUpdateRequest,
     current_user: User = Depends(require_permission("locations:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> LocationOut:
-    loc = update_location(db, location_id, payload, actor_id=current_user.id)
+    loc = update_location(
+        db, location_id, payload, actor_id=current_user.id, scope=scope
+    )
     return LocationOut.model_validate(loc)
 
 
@@ -54,6 +59,7 @@ def update_location_endpoint(
 def delete_location_endpoint(
     location_id: uuid.UUID,
     current_user: User = Depends(require_permission("locations:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
-    delete_location(db, location_id, actor_id=current_user.id)
+    delete_location(db, location_id, actor_id=current_user.id, scope=scope)

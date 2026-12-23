@@ -37,6 +37,8 @@ class LocationCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     location_type: LocationType = LocationType.WAREHOUSE
     parent_id: uuid.UUID | None = None
+    # Omitted: inherit the parent's branch, or the active branch for a top-level location.
+    branch_id: uuid.UUID | None = None
     inventory_account_id: uuid.UUID | None = None
     description: str | None = None
 
@@ -57,6 +59,7 @@ class LocationOut(BaseModel):
     name: str
     location_type: LocationType
     parent_id: uuid.UUID | None
+    branch_id: uuid.UUID
     inventory_account_id: uuid.UUID | None = None
     description: str | None
     is_active: bool

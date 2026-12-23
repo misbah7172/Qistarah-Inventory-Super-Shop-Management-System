@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import ItemType, LocationType, PurchaseOrderStatus
+from app.models.branch import Branch
 from app.models.catalogue import Category, InventoryItem, Location
 from app.models.inventory import InventoryBalance
 from app.models.purchasing import (
@@ -30,6 +32,7 @@ from app.schemas.catalogue import (
     LocationUpdateRequest,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_service import get_head_office
 
 
 def _slugify(value: str) -> str:
@@ -120,11 +123,50 @@ def update_category(
     return category
 
 
-def list_locations(db: Session, *, include_inactive: bool = False) -> list[Location]:
+def list_locations(
+    db: Session, *, include_inactive: bool = False, scope: BranchScope | None = None
+) -> list[Location]:
     stmt = select(Location).order_by(Location.code.asc())
     if not include_inactive:
         stmt = stmt.where(Location.is_active.is_(True))
+    if scope is not None:
+        stmt = scope.filter(stmt, Location.branch_id)
     return list(db.scalars(stmt).all())
+
+
+def _resolve_location_branch(
+    db: Session,
+    payload: LocationCreateRequest,
+    parent: Location | None,
+    scope: BranchScope | None,
+) -> uuid.UUID:
+    """Branch of a new location: the parent's (must match), the payload's, or the active one."""
+    if parent is not None:
+        if payload.branch_id is not None and payload.branch_id != parent.branch_id:
+            raise ValidationDomainError(
+                "A child location must belong to the same branch as its parent"
+            )
+        parent_branch = db.get(Branch, parent.branch_id)
+        if parent_branch is None or not parent_branch.is_active:
+            raise ValidationDomainError("Locations cannot be added to an inactive branch")
+        return parent.branch_id
+
+    if payload.branch_id is not None:
+        if scope is not None and payload.branch_id not in scope.allowed_ids:
+            raise NotFoundError("Branch not found")
+        branch = db.get(Branch, payload.branch_id)
+        if branch is None:
+            raise NotFoundError("Branch not found")
+        if not branch.is_active:
+            raise ValidationDomainError("Locations cannot be added to an inactive branch")
+        return branch.id
+
+    if scope is not None:
+        return scope.require_write_branch()
+    head_office = get_head_office(db)
+    if head_office is None:
+        raise ValidationDomainError("No head office branch configured")
+    return head_office.id
 
 
 def get_default_location(db: Session) -> Location:
@@ -140,15 +182,23 @@ def get_default_location(db: Session) -> Location:
 
 
 def create_location(
-    db: Session, payload: LocationCreateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: LocationCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> Location:
     code = payload.code.strip().upper()
     existing = db.scalar(select(Location).where(func.upper(Location.code) == code))
     if existing is not None:
         raise ConflictError(f"Location code '{code}' already exists")
 
-    if payload.parent_id is not None and db.get(Location, payload.parent_id) is None:
-        raise NotFoundError("Parent location not found")
+    parent: Location | None = None
+    if payload.parent_id is not None:
+        parent = db.get(Location, payload.parent_id)
+        if parent is None or (scope is not None and not scope.is_visible(parent.branch_id)):
+            raise NotFoundError("Parent location not found")
+    branch_id = _resolve_location_branch(db, payload, parent, scope)
     if payload.inventory_account_id is not None:
         from app.models.accounting import Account
 
@@ -161,6 +211,7 @@ def create_location(
         name=payload.name.strip(),
         location_type=payload.location_type.value,
         parent_id=payload.parent_id,
+        branch_id=branch_id,
         inventory_account_id=payload.inventory_account_id,
         description=payload.description,
         is_active=True,
@@ -173,7 +224,11 @@ def create_location(
         action="location.create",
         entity_type="location",
         entity_id=str(location.id),
-        details={"code": location.code, "name": location.name},
+        details={
+            "code": location.code,
+            "name": location.name,
+            "branch_id": str(location.branch_id),
+        },
     )
     db.commit()
     db.refresh(location)
@@ -186,10 +241,13 @@ def update_location(
     payload: LocationUpdateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> Location:
     location = db.get(Location, location_id)
     if location is None:
         raise NotFoundError("Location not found")
+    if scope is not None:
+        scope.assert_visible(location.branch_id, "Location not found")
 
     if payload.name is not None:
         location.name = payload.name.strip()
@@ -792,7 +850,11 @@ def delete_category(
 
 
 def delete_location(
-    db: Session, location_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session,
+    location_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> None:
     """Delete an unused storage location (excluding MAIN)."""
     from app.models.disassembly import DisassemblyRecord
@@ -803,6 +865,8 @@ def delete_location(
     location = db.get(Location, location_id)
     if location is None:
         raise NotFoundError("Location not found")
+    if scope is not None:
+        scope.assert_visible(location.branch_id, "Location not found")
     if location.code == "MAIN":
         raise ValidationDomainError("Default MAIN location cannot be deleted")
 
