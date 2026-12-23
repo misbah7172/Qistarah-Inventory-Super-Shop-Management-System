@@ -1,0 +1,73 @@
+"""System settings and audit log routes."""
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import require_permission
+from app.core.database import get_db
+from app.models.auth import User
+from app.schemas.settings import (
+    AuditLogOut,
+    SystemSettingOut,
+    SystemSettingUpdateRequest,
+    UnitAddRequest,
+)
+from app.services.settings_service import (
+    add_allowed_unit,
+    get_system_settings,
+    list_audit_logs,
+    remove_allowed_unit,
+    update_system_settings,
+)
+
+router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+@router.get("", response_model=SystemSettingOut)
+def get_settings_endpoint(
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    return SystemSettingOut.model_validate(get_system_settings(db))
+
+
+@router.patch("", response_model=SystemSettingOut)
+def update_settings_endpoint(
+    payload: SystemSettingUpdateRequest,
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    return SystemSettingOut.model_validate(
+        update_system_settings(db, payload, actor_id=current_user.id)
+    )
+
+
+@router.post("/units", response_model=SystemSettingOut)
+def add_unit_endpoint(
+    payload: UnitAddRequest,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    return SystemSettingOut.model_validate(
+        add_allowed_unit(db, unit=payload.unit, actor_id=current_user.id)
+    )
+
+
+@router.delete("/units/{unit}", response_model=SystemSettingOut)
+def remove_unit_endpoint(
+    unit: str,
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    return SystemSettingOut.model_validate(
+        remove_allowed_unit(db, unit=unit, actor_id=current_user.id)
+    )
+
+
+@router.get("/audit-logs", response_model=list[AuditLogOut])
+def get_audit_logs_endpoint(
+    limit: int = Query(default=100, ge=1, le=500),
+    _user: User = Depends(require_permission("audit:read")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[AuditLogOut]:
+    return list_audit_logs(db, limit=limit)

@@ -1,0 +1,584 @@
+"""Phase 3 ERP Sales ORM models: Quotations, Sales Invoices, Customer Payments, Sales Returns."""
+
+import uuid
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.domain.enums import (
+    PaymentMethod,
+    QuotationStatus,
+    ReturnCondition,
+    SalesInvoiceStatus,
+    SalesReturnStatus,
+)
+from app.models.accounting import Account
+from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import StockMovement
+from app.models.shipment import Recipient, Shipment, ShipmentItem
+
+
+def utcnow() -> datetime:
+    """Return timezone-aware UTC timestamp."""
+    return datetime.now(UTC)
+
+
+class Quotation(Base):
+    """Non-posting sales quotation / estimate that converts 1-to-1 into a SalesInvoice."""
+
+    __tablename__ = "quotations"
+    __table_args__ = (
+        Index("ix_quotations_customer", "customer_id"),
+        Index("ix_quotations_status", "status"),
+        Index("ix_quotations_quote_date", "quote_date"),
+        CheckConstraint("subtotal >= 0", name="non_negative_quote_subtotal"),
+        CheckConstraint("discount_total >= 0", name="non_negative_quote_discount"),
+        CheckConstraint("total >= 0", name="non_negative_quote_total"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    quotation_number: Mapped[str] = mapped_column(
+        String(48), unique=True, nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recipients.id", ondelete="RESTRICT"), nullable=False
+    )
+    location_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("locations.id", ondelete="SET NULL"), nullable=True
+    )
+    quote_date: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=QuotationStatus.DRAFT.value,
+        server_default="draft",
+    )
+    subtotal: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    discount_total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    converted_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, unique=True
+    )
+    terms: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
+    )
+
+    customer: Mapped[Recipient] = relationship()
+    location: Mapped[Location | None] = relationship()
+    lines: Mapped[list["QuotationLine"]] = relationship(
+        back_populates="quotation",
+        cascade="all, delete-orphan",
+        order_by="QuotationLine.line_no.asc()",
+    )
+
+
+class QuotationLine(Base):
+    """Product or service line inside a Quotation."""
+
+    __tablename__ = "quotation_lines"
+    __table_args__ = (
+        UniqueConstraint("quotation_id", "line_no", name="uq_quotation_lines_no"),
+        CheckConstraint("quantity > 0", name="positive_quote_line_qty"),
+        CheckConstraint("unit_price >= 0", name="non_negative_quote_line_price"),
+        CheckConstraint(
+            "discount_percent >= 0 AND discount_percent <= 100",
+            name="valid_quote_line_disc_pct",
+        ),
+        CheckConstraint("discount_amount >= 0", name="non_negative_quote_line_disc_amt"),
+        CheckConstraint("line_total >= 0", name="non_negative_quote_line_total"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    quotation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("quotations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("inventory_items.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+
+    quotation: Mapped[Quotation] = relationship(back_populates="lines")
+    item: Mapped[InventoryItem] = relationship()
+
+
+class SalesInvoice(Base):
+    """Accounts Receivable sales invoice header posting AR, Sales Revenue, COGS, and Inventory."""
+
+    __tablename__ = "sales_invoices"
+    __table_args__ = (
+        Index("ix_sales_invoices_customer", "customer_id"),
+        Index("ix_sales_invoices_status", "status"),
+        Index("ix_sales_invoices_due_date", "due_date"),
+        Index("ix_sales_invoices_date", "invoice_date"),
+        Index(
+            "uq_sales_invoices_active_quotation",
+            "quotation_id",
+            unique=True,
+            postgresql_where=text("quotation_id IS NOT NULL AND status <> 'reversed'"),
+        ),
+        Index(
+            "uq_sales_invoices_active_shipment",
+            "shipment_id",
+            unique=True,
+            postgresql_where=text("shipment_id IS NOT NULL AND status <> 'reversed'"),
+        ),
+        CheckConstraint("subtotal >= 0", name="non_negative_inv_subtotal"),
+        CheckConstraint("discount_total >= 0", name="non_negative_inv_discount"),
+        CheckConstraint("total >= 0", name="non_negative_inv_total"),
+        CheckConstraint("amount_paid >= 0", name="non_negative_inv_amount_paid"),
+        CheckConstraint("amount_credited >= 0", name="non_negative_inv_amount_credited"),
+        CheckConstraint(
+            "amount_paid + amount_credited <= total", name="inv_paid_within_total"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    invoice_number: Mapped[str] = mapped_column(
+        String(48), unique=True, nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recipients.id", ondelete="RESTRICT"), nullable=False
+    )
+    quotation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("quotations.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    shipment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("shipments.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    location_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
+    )
+    invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=SalesInvoiceStatus.DRAFT.value,
+        server_default="draft",
+    )
+    subtotal: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    discount_total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    amount_paid: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    amount_credited: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total_cogs: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+
+    credit_limit_overridden: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    credit_limit_approved_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    credit_limit_override_reason: Mapped[str | None] = mapped_column(
+        String(500), nullable=True
+    )
+
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reversal_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    posted_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
+    )
+
+    customer: Mapped[Recipient] = relationship()
+    quotation: Mapped[Quotation | None] = relationship()
+    shipment: Mapped[Shipment | None] = relationship()
+    location: Mapped[Location] = relationship()
+    lines: Mapped[list["SalesInvoiceLine"]] = relationship(
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+        order_by="SalesInvoiceLine.line_no.asc()",
+    )
+
+
+class SalesInvoiceLine(Base):
+    """Product or service line inside a SalesInvoice capturing historical COGS cost."""
+
+    __tablename__ = "sales_invoice_lines"
+    __table_args__ = (
+        UniqueConstraint("invoice_id", "line_no", name="uq_sales_invoice_lines_no"),
+        CheckConstraint("quantity > 0", name="positive_inv_line_qty"),
+        CheckConstraint("unit_price >= 0", name="non_negative_inv_line_price"),
+        CheckConstraint(
+            "discount_percent >= 0 AND discount_percent <= 100",
+            name="valid_inv_line_disc_pct",
+        ),
+        CheckConstraint("discount_amount >= 0", name="non_negative_inv_line_disc_amt"),
+        CheckConstraint("line_total >= 0", name="non_negative_inv_line_total"),
+        CheckConstraint("quantity_returned >= 0", name="non_negative_inv_line_qty_returned"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("inventory_items.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    shipment_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("shipment_items.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    stock_movement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("stock_movements.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    quantity_returned: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    discount_percent: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    cogs_unit_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    cogs_total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    serial_numbers: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+
+    invoice: Mapped[SalesInvoice] = relationship(back_populates="lines")
+    item: Mapped[InventoryItem] = relationship()
+    shipment_item: Mapped[ShipmentItem | None] = relationship()
+    stock_movement: Mapped[StockMovement | None] = relationship()
+
+
+class CustomerPayment(Base):
+    """Payment received from a customer applied to one or more SalesInvoices."""
+
+    __tablename__ = "customer_payments"
+    __table_args__ = (
+        Index("ix_customer_payments_customer", "customer_id"),
+        Index("ix_customer_payments_date", "payment_date"),
+        CheckConstraint("total_amount > 0", name="positive_customer_payment_amount"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    payment_number: Mapped[str] = mapped_column(
+        String(48), unique=True, nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recipients.id", ondelete="RESTRICT"), nullable=False
+    )
+    payment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    deposit_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    payment_method: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=PaymentMethod.BANK_TRANSFER.value,
+        server_default="bank_transfer",
+    )
+    reference_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="posted", server_default="posted"
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    journal_entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reversal_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+    customer: Mapped[Recipient] = relationship()
+    deposit_account: Mapped[Account] = relationship()
+    allocations: Mapped[list["CustomerPaymentAllocation"]] = relationship(
+        back_populates="payment", cascade="all, delete-orphan"
+    )
+
+
+class CustomerPaymentAllocation(Base):
+    """Allocation linking a CustomerPayment to a specific SalesInvoice."""
+
+    __tablename__ = "customer_payment_allocations"
+    __table_args__ = (
+        UniqueConstraint("payment_id", "invoice_id", name="uq_customer_payment_invoice"),
+        CheckConstraint("amount_applied > 0", name="positive_cust_alloc_amount"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("customer_payments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    amount_applied: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+
+    payment: Mapped[CustomerPayment] = relationship(back_populates="allocations")
+    invoice: Mapped[SalesInvoice] = relationship()
+
+
+class SalesReturn(Base):
+    """Customer Sales Return crediting AR, restocking good items, or writing off defects."""
+
+    __tablename__ = "sales_returns"
+    __table_args__ = (
+        Index("ix_sales_returns_customer", "customer_id"),
+        Index("ix_sales_returns_invoice", "sales_invoice_id"),
+        CheckConstraint("total_amount >= 0", name="non_negative_sales_return_total"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    return_number: Mapped[str] = mapped_column(
+        String(48), unique=True, nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recipients.id", ondelete="RESTRICT"), nullable=False
+    )
+    sales_invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    location_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
+    )
+    return_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    total_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total_cogs_restored: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    total_shrinkage_loss: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=SalesReturnStatus.POSTED.value,
+        server_default="posted",
+    )
+    credit_applied_to_invoice: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reversal_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+    customer: Mapped[Recipient] = relationship()
+    sales_invoice: Mapped[SalesInvoice] = relationship()
+    location: Mapped[Location] = relationship()
+    lines: Mapped[list["SalesReturnLine"]] = relationship(
+        back_populates="sales_return",
+        cascade="all, delete-orphan",
+        order_by="SalesReturnLine.line_no.asc()",
+    )
+
+
+class SalesReturnLine(Base):
+    """Returned SKU line linked to historical SalesInvoiceLine."""
+
+    __tablename__ = "sales_return_lines"
+    __table_args__ = (
+        UniqueConstraint("sales_return_id", "line_no", name="uq_sales_return_lines_no"),
+        CheckConstraint("quantity > 0", name="positive_sales_return_qty"),
+        CheckConstraint("return_unit_price >= 0", name="non_negative_sales_return_price"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    sales_return_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_returns.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("inventory_items.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    sales_invoice_line_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoice_lines.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    stock_movement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("stock_movements.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    condition: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=ReturnCondition.GOOD_CONDITION.value,
+        server_default="good_condition",
+    )
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    return_unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    cogs_unit_cost: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    cogs_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    serial_numbers: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+
+    sales_return: Mapped[SalesReturn] = relationship(back_populates="lines")
+    item: Mapped[InventoryItem] = relationship()
+    sales_invoice_line: Mapped[SalesInvoiceLine] = relationship()
+    stock_movement: Mapped[StockMovement | None] = relationship()

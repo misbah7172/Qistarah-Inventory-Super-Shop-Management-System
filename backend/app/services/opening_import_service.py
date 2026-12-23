@@ -1,0 +1,704 @@
+"""One-time setup CSV import service for products, opening warehouse stock, and GL balances."""
+
+import csv
+import io
+import uuid
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.enums import (
+    ItemType,
+    JournalSourceType,
+    MovementReferenceType,
+    MovementType,
+    OpeningImportType,
+)
+from app.models.accounting import Account, OpeningImportBatch
+from app.models.auth import User
+from app.models.catalogue import Category, InventoryItem, Location
+from app.schemas.accounting import (
+    CsvTextImportRequest,
+    JournalLineInput,
+    OpeningAccountBalanceImportRequest,
+    OpeningAccountRowInput,
+    OpeningImportBatchOut,
+)
+from app.services.accounting_service import (
+    bootstrap_accounting_defaults,
+    create_and_post_journal_entry,
+    quantize_money,
+)
+from app.services.audit_service import record_audit
+from app.services.idempotency_service import (
+    acquire_idempotency_guard,
+    hash_request_payload,
+    store_idempotency_result,
+)
+from app.services.inventory_service import (
+    apply_stock_movement,
+    create_received_serial_units,
+    lock_or_create_balance,
+    quantize_cost,
+    update_weighted_average_cost,
+    validate_quantity_for_item,
+    validate_received_serials,
+)
+from app.services.sequence_service import next_sequence_codes
+from app.services.settings_service import add_allowed_unit, get_system_settings
+
+ITEM_TYPE_ALIASES: dict[str, ItemType] = {
+    "component": ItemType.COMPONENT,
+    "part": ItemType.COMPONENT,
+    "individual_component": ItemType.COMPONENT,
+    "factory_module": ItemType.FACTORY_MODULE,
+    "factory-made module": ItemType.FACTORY_MODULE,
+    "custom_module": ItemType.CUSTOM_MODULE,
+    "custom-made module": ItemType.CUSTOM_MODULE,
+    "finished_device": ItemType.FINISHED_DEVICE,
+    "machine": ItemType.FINISHED_DEVICE,
+    "finished_machine": ItemType.FINISHED_DEVICE,
+    "device": ItemType.FINISHED_DEVICE,
+    "service": ItemType.SERVICE,
+}
+
+TEMPLATES: dict[str, str] = {
+    "products": (
+        "sku,name,item_type,category,brand,supplier,part_number,unit_of_measure,"
+        "min_stock_threshold,unit_cost,selling_price,is_serialized,description,notes\n"
+        "COMP-RES-10K,10k Ohm Resistor 0603,component,Passive Components,Yageo,Mouser,"
+        "RC0603FR-0710KL,pcs,50,0.02,0.05,false,Standard 1% SMD resistor,\n"
+        "PRN-EPSON-TM,Thermal Receipt Printer,finished_device,Printers,Epson,Global Supply,"
+        "TM-T88VI,pcs,2,180.00,260.00,true,80mm receipt printer,\n"
+    ),
+    "opening_stock": (
+        "sku,warehouse_code,quantity,unit_cost,serial_numbers,notes\n"
+        "COMP-RES-10K,MAIN,500,0.02,,Initial shelf count in MAIN\n"
+        "PRN-EPSON-TM,MAIN,2,180.00,EPSON-SN-001;EPSON-SN-002,Opening printers with serials\n"
+    ),
+    "opening_accounts": (
+        "account_code,debit,credit,description\n"
+        "1010,25000.00,0,Opening bank cash balance\n"
+        "1500,12000.00,0,Workshop machinery opening cost\n"
+        "3100,0,15000.00,Historical retained earnings\n"
+    ),
+}
+
+
+def get_csv_template(kind: str) -> str:
+    if kind not in TEMPLATES:
+        raise NotFoundError(f"Unknown setup template '{kind}'")
+    return TEMPLATES[kind]
+
+
+def _parse_csv_rows(raw_text: str) -> list[dict[str, str]]:
+    clean_text = raw_text.lstrip("\ufeff").strip()
+    if not clean_text:
+        raise ValidationDomainError("CSV content cannot be empty")
+    reader = csv.DictReader(io.StringIO(clean_text))
+    if not reader.fieldnames:
+        raise ValidationDomainError("CSV header row is missing")
+    rows: list[dict[str, str]] = []
+    for raw_row in reader:
+        normalized = {
+            (k or "").strip().lower().replace(" ", "_"): (v or "").strip()
+            for k, v in raw_row.items()
+            if k is not None
+        }
+        if any(normalized.values()):
+            rows.append(normalized)
+    if not rows:
+        raise ValidationDomainError("CSV contains no data rows")
+    return rows
+
+
+def _parse_decimal(
+    raw: str, *, field: str, row_num: int, default: Decimal | None = None
+) -> Decimal:
+    if not raw:
+        if default is not None:
+            return default
+        raise ValidationDomainError(f"Row {row_num}: '{field}' is required")
+    try:
+        val = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValidationDomainError(
+            f"Row {row_num}: invalid decimal '{raw}' for '{field}'"
+        ) from exc
+    if val < Decimal("0"):
+        raise ValidationDomainError(f"Row {row_num}: '{field}' cannot be negative")
+    return val
+
+
+def _parse_bool(raw: str, default: bool = False) -> bool:
+    if not raw:
+        return default
+    return raw.lower() in {"1", "true", "yes", "y"}
+
+
+def _to_batch_out(
+    batch: OpeningImportBatch, username: str, je_number: str | None
+) -> OpeningImportBatchOut:
+    return OpeningImportBatchOut(
+        id=batch.id,
+        batch_code=batch.batch_code,
+        import_type=batch.import_type,
+        file_name=batch.file_name,
+        as_of_date=batch.as_of_date,
+        row_count=batch.row_count,
+        total_value=batch.total_value,
+        journal_entry_id=batch.journal_entry_id,
+        journal_entry_number=je_number,
+        summary=batch.summary,
+        imported_by=batch.imported_by,
+        imported_by_username=username,
+        created_at=batch.created_at,
+    )
+
+
+def import_products_csv(
+    db: Session,
+    payload: CsvTextImportRequest,
+    *,
+    actor_id: uuid.UUID,
+    idempotency_key: str | None = None,
+) -> OpeningImportBatchOut:
+    """One-time setup CSV import for catalogue products (auto-creates categories & units)."""
+    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    cached = acquire_idempotency_guard(
+        db, scope="setup_import_products", key=idempotency_key, request_hash=req_hash
+    )
+    if cached is not None:
+        return OpeningImportBatchOut.model_validate(cached)
+
+    rows = _parse_csv_rows(payload.csv_content)
+    existing_skus = {
+        s.lower() for s in db.scalars(select(InventoryItem.sku)).all()
+    }
+    categories_by_name = {
+        c.name.lower(): c for c in db.scalars(select(Category)).all()
+    }
+    sys_settings = get_system_settings(db)
+    allowed_units = {u.lower() for u in (sys_settings.allowed_units or [])}
+
+    seen_skus: set[str] = set()
+    created_items: list[InventoryItem] = []
+
+    for idx, r in enumerate(rows, start=2):
+        sku = r.get("sku", "").strip()
+        name = r.get("name", "").strip()
+        raw_type = r.get("item_type", "component").strip().lower()
+        if not sku or not name:
+            raise ValidationDomainError(f"Row {idx}: 'sku' and 'name' are required")
+        if sku.lower() in seen_skus:
+            raise ValidationDomainError(f"Row {idx}: duplicate SKU '{sku}' in CSV")
+        if sku.lower() in existing_skus:
+            raise ConflictError(f"Row {idx}: SKU '{sku}' already exists in inventory")
+        seen_skus.add(sku.lower())
+
+        parsed_type = ITEM_TYPE_ALIASES.get(raw_type)
+        if parsed_type is None:
+            raise ValidationDomainError(
+                f"Row {idx}: invalid item_type '{raw_type}' for SKU '{sku}'"
+            )
+
+        cat_id: uuid.UUID | None = None
+        cat_name = r.get("category", "").strip()
+        if cat_name:
+            cat = categories_by_name.get(cat_name.lower())
+            if cat is None:
+                slug = "".join(
+                    ch if ch.isalnum() else "-" for ch in cat_name.lower()
+                ).strip("-") or "category"
+                cat = Category(name=cat_name, slug=slug, is_active=True)
+                db.add(cat)
+                db.flush()
+                categories_by_name[cat_name.lower()] = cat
+            cat_id = cat.id
+
+        unit = (
+            r.get("unit_of_measure", "").strip().lower()
+            or ("service" if parsed_type == ItemType.SERVICE else "pcs")
+        )
+        if unit not in allowed_units:
+            add_allowed_unit(db, unit=unit, actor_id=actor_id)
+            allowed_units.add(unit)
+
+        min_thresh = _parse_decimal(
+            r.get("min_stock_threshold", ""),
+            field="min_stock_threshold",
+            row_num=idx,
+            default=Decimal("0"),
+        )
+        unit_cost = _parse_decimal(
+            r.get("unit_cost", ""),
+            field="unit_cost",
+            row_num=idx,
+            default=Decimal("0"),
+        )
+        selling_raw = r.get("selling_price", "").strip()
+        selling_price = (
+            _parse_decimal(selling_raw, field="selling_price", row_num=idx)
+            if selling_raw
+            else None
+        )
+        default_ser = parsed_type in {ItemType.CUSTOM_MODULE, ItemType.FINISHED_DEVICE}
+        is_serialized = (
+            False
+            if parsed_type == ItemType.SERVICE
+            else _parse_bool(r.get("is_serialized", ""), default=default_ser)
+        )
+
+        item = InventoryItem(
+            sku=sku,
+            name=name,
+            item_type=parsed_type.value,
+            category_id=cat_id,
+            brand=r.get("brand") or None,
+            supplier=r.get("supplier") or None,
+            part_number=r.get("part_number") or None,
+            unit_of_measure=unit,
+            min_stock_threshold=min_thresh,
+            unit_cost=quantize_cost(unit_cost),
+            selling_price=quantize_cost(selling_price) if selling_price is not None else None,
+            is_serialized=is_serialized,
+            description=r.get("description") or None,
+            notes=r.get("notes") or None,
+        )
+        db.add(item)
+        created_items.append(item)
+
+    batch_code = next_sequence_codes(db, prefix="IMP-PROD", count=1, width=5)[0]
+    actor = db.get(User, actor_id)
+    batch = OpeningImportBatch(
+        batch_code=batch_code,
+        import_type=OpeningImportType.PRODUCTS.value,
+        file_name=payload.file_name or "products.csv",
+        as_of_date=payload.as_of_date or date.today(),
+        row_count=len(created_items),
+        total_value=Decimal("0"),
+        summary={"skus": [i.sku for i in created_items[:50]]},
+        imported_by=actor_id,
+    )
+    db.add(batch)
+    db.flush()
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="setup.import_products",
+        entity_type="opening_import_batch",
+        entity_id=str(batch.id),
+        details={"batch_code": batch_code, "count": len(created_items)},
+    )
+    out = _to_batch_out(batch, actor.username if actor else "", None)
+    store_idempotency_result(
+        db,
+        scope="setup_import_products",
+        key=idempotency_key,
+        request_hash=req_hash,
+        status_code=201,
+        response_body=out.model_dump(mode="json"),
+        actor_id=actor_id,
+    )
+    db.commit()
+    return out
+
+
+def import_opening_stock_csv(
+    db: Session,
+    payload: CsvTextImportRequest,
+    *,
+    actor_id: uuid.UUID,
+    idempotency_key: str | None = None,
+) -> OpeningImportBatchOut:
+    """Import opening stock per warehouse with StockMovements and balanced GL JE (zero PO/Bill)."""
+    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    cached = acquire_idempotency_guard(
+        db, scope="setup_import_opening_stock", key=idempotency_key, request_hash=req_hash
+    )
+    if cached is not None:
+        return OpeningImportBatchOut.model_validate(cached)
+
+    bootstrap_accounting_defaults(db)
+    sys_settings = get_system_settings(db)
+    if (
+        sys_settings.default_inventory_account_id is None
+        or sys_settings.default_opening_equity_account_id is None
+    ):
+        raise ValidationDomainError(
+            "Default Inventory or Opening Equity accounts are not configured"
+        )
+
+    as_of_date = payload.as_of_date or date.today()
+    rows = _parse_csv_rows(payload.csv_content)
+
+    items_by_sku = {
+        i.sku.lower(): i for i in db.scalars(select(InventoryItem)).all()
+    }
+    locs_by_code = {
+        loc.code.upper(): loc for loc in db.scalars(select(Location)).all()
+    }
+
+    parsed_lines: list[tuple[InventoryItem, Location, Decimal, Decimal, list[str], str | None]] = []
+    for idx, r in enumerate(rows, start=2):
+        sku = r.get("sku", "").strip()
+        wh_code = (r.get("warehouse_code") or r.get("location_code") or "MAIN").strip().upper()
+        if not sku:
+            raise ValidationDomainError(f"Row {idx}: 'sku' is required")
+        item = items_by_sku.get(sku.lower())
+        if item is None:
+            raise NotFoundError(f"Row {idx}: item SKU '{sku}' not found")
+        if item.is_archived:
+            raise ValidationDomainError(
+                f"Row {idx}: archived item '{sku}' cannot receive opening stock"
+            )
+        if item.item_type == ItemType.SERVICE.value:
+            raise ValidationDomainError(
+                f"Row {idx}: service item '{sku}' cannot hold warehouse stock"
+            )
+
+        loc = locs_by_code.get(wh_code)
+        if loc is None or not loc.is_active:
+            raise NotFoundError(f"Row {idx}: active warehouse code '{wh_code}' not found")
+
+        qty = _parse_decimal(r.get("quantity", ""), field="quantity", row_num=idx)
+        validate_quantity_for_item(item, qty)
+        cost_raw = r.get("unit_cost", "").strip()
+        cost = (
+            _parse_decimal(cost_raw, field="unit_cost", row_num=idx)
+            if cost_raw
+            else item.unit_cost
+        )
+        serial_raw = r.get("serial_numbers", "").strip()
+        serials = [
+            s.strip()
+            for s in serial_raw.replace("|", ";").split(";")
+            if s.strip()
+        ] if serial_raw else []
+        cleaned_serials = validate_received_serials(
+            db, item=item, quantity=qty, serial_numbers=serials
+        )
+        parsed_lines.append(
+            (item, loc, qty, quantize_cost(cost), cleaned_serials, r.get("notes") or None)
+        )
+
+    # Lock all balances deterministically
+    for item, loc, _q, _c, _s, _n in sorted(
+        parsed_lines, key=lambda x: (str(x[0].id), str(x[1].id))
+    ):
+        lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
+
+    batch_code = next_sequence_codes(db, prefix="OPEN-STK", count=1, width=5)[0]
+    debit_by_inventory_account: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
+    total_value = Decimal("0")
+    created_movements = []
+
+    for item, loc, qty, cost, cleaned_serials, line_notes in parsed_lines:
+        update_weighted_average_cost(
+            db, item=item, added_qty=qty, incoming_unit_cost=cost, location_id=loc.id
+        )
+        line_val = quantize_cost(qty * cost)
+        movement = apply_stock_movement(
+            db,
+            item=item,
+            location_id=loc.id,
+            quantity_delta=qty,
+            movement_type=MovementType.OPENING_BALANCE,
+            performed_by=actor_id,
+            dest_location_id=loc.id,
+            reference_type=MovementReferenceType.OPENING,
+            reference_id=batch_code,
+            unit_cost=cost,
+            total_cost=line_val,
+            reason=line_notes or f"Opening stock setup {batch_code} at {loc.code}",
+            lock_already_held=True,
+        )
+        created_movements.append(movement)
+        create_received_serial_units(
+            db,
+            item=item,
+            location=loc,
+            quantity=qty,
+            serial_numbers=cleaned_serials,
+            source_movement_id=movement.id,
+            actor_id=actor_id,
+        )
+        inv_acc_id = (
+            item.inventory_account_id
+            or loc.inventory_account_id
+            or sys_settings.default_inventory_account_id
+        )
+        if line_val > Decimal("0"):
+            debit_by_inventory_account[inv_acc_id] = quantize_money(
+                debit_by_inventory_account[inv_acc_id] + line_val
+            )
+            total_value = quantize_money(total_value + line_val)
+
+    je_id: uuid.UUID | None = None
+    je_number: str | None = None
+    if total_value > Decimal("0"):
+        je_lines = [
+            JournalLineInput(
+                account_id=acc_id,
+                debit=amt,
+                description=f"Opening stock valuation ({batch_code})",
+            )
+            for acc_id, amt in debit_by_inventory_account.items()
+            if amt > Decimal("0")
+        ]
+        je_lines.append(
+            JournalLineInput(
+                account_id=sys_settings.default_opening_equity_account_id,
+                credit=total_value,
+                description=f"Opening stock equity offset ({batch_code})",
+            )
+        )
+        je = create_and_post_journal_entry(
+            db,
+            entry_date=as_of_date,
+            memo=f"One-time opening warehouse stock import {batch_code} (no PO/Bill created)",
+            lines=je_lines,
+            source_type=JournalSourceType.OPENING_STOCK,
+            source_id=batch_code,
+            source_reference=batch_code,
+            actor_id=actor_id,
+            is_opening=True,
+            post_immediately=True,
+            commit=False,
+        )
+        je_id = je.id
+        je_number = je.entry_number
+        for mov in created_movements:
+            mov.journal_entry_id = je.id
+
+    if sys_settings.accounting_go_live_date is None:
+        sys_settings.accounting_go_live_date = as_of_date
+
+    actor = db.get(User, actor_id)
+    batch = OpeningImportBatch(
+        batch_code=batch_code,
+        import_type=OpeningImportType.OPENING_STOCK.value,
+        file_name=payload.file_name or "opening_stock.csv",
+        as_of_date=as_of_date,
+        row_count=len(parsed_lines),
+        total_value=total_value,
+        journal_entry_id=je_id,
+        summary={
+            "warehouses": sorted({loc.code for _i, loc, _q, _c, _s, _n in parsed_lines}),
+            "journal_entry_number": je_number,
+        },
+        imported_by=actor_id,
+    )
+    db.add(batch)
+    db.flush()
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="setup.import_opening_stock",
+        entity_type="opening_import_batch",
+        entity_id=str(batch.id),
+        details={
+            "batch_code": batch_code,
+            "rows": len(parsed_lines),
+            "total_value": str(total_value),
+            "journal_entry_number": je_number,
+        },
+    )
+    out = _to_batch_out(batch, actor.username if actor else "", je_number)
+    store_idempotency_result(
+        db,
+        scope="setup_import_opening_stock",
+        key=idempotency_key,
+        request_hash=req_hash,
+        status_code=201,
+        response_body=out.model_dump(mode="json"),
+        actor_id=actor_id,
+    )
+    db.commit()
+    return out
+
+
+def import_opening_account_balances(
+    db: Session,
+    payload: OpeningAccountBalanceImportRequest,
+    *,
+    actor_id: uuid.UUID,
+    idempotency_key: str | None = None,
+) -> OpeningImportBatchOut:
+    """One-time opening GL account balances import balanced via Opening Balance Equity."""
+    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    cached = acquire_idempotency_guard(
+        db, scope="setup_import_opening_accounts", key=idempotency_key, request_hash=req_hash
+    )
+    if cached is not None:
+        return OpeningImportBatchOut.model_validate(cached)
+
+    bootstrap_accounting_defaults(db)
+    sys_settings = get_system_settings(db)
+    if sys_settings.default_opening_equity_account_id is None:
+        raise ValidationDomainError("Default Opening Balance Equity account missing")
+
+    row_inputs: list[OpeningAccountRowInput] = list(payload.rows)
+    if payload.csv_content:
+        csv_rows = _parse_csv_rows(payload.csv_content)
+        for idx, r in enumerate(csv_rows, start=2):
+            code = r.get("account_code", "").strip()
+            if not code:
+                raise ValidationDomainError(f"Row {idx}: 'account_code' is required")
+            d = _parse_decimal(
+                r.get("debit", ""), field="debit", row_num=idx, default=Decimal("0")
+            )
+            c = _parse_decimal(
+                r.get("credit", ""), field="credit", row_num=idx, default=Decimal("0")
+            )
+            row_inputs.append(
+                OpeningAccountRowInput(
+                    account_code=code,
+                    debit=d,
+                    credit=c,
+                    description=r.get("description") or None,
+                )
+            )
+
+    if not row_inputs:
+        raise ValidationDomainError("Provide CSV rows or account balance rows to import")
+
+    accounts_by_code = {
+        a.code.upper(): a for a in db.scalars(select(Account)).all()
+    }
+    je_lines: list[JournalLineInput] = []
+    sum_debit = Decimal("0")
+    sum_credit = Decimal("0")
+
+    for idx, row in enumerate(row_inputs, start=1):
+        acc = accounts_by_code.get(row.account_code.strip().upper())
+        if acc is None or not acc.is_active:
+            raise NotFoundError(f"Row {idx}: active account '{row.account_code}' not found")
+        d = quantize_money(row.debit)
+        c = quantize_money(row.credit)
+        if d == Decimal("0") and c == Decimal("0"):
+            continue
+        if d > Decimal("0") and c > Decimal("0"):
+            raise ValidationDomainError(
+                f"Row {idx} ({acc.code}): provide either debit or credit, not both"
+            )
+        sum_debit += d
+        sum_credit += c
+        je_lines.append(
+            JournalLineInput(
+                account_id=acc.id,
+                debit=d,
+                credit=c,
+                description=row.description or f"Opening balance — {acc.code} {acc.name}",
+            )
+        )
+
+    if not je_lines:
+        raise ValidationDomainError("At least one non-zero opening balance row is required")
+
+    diff = quantize_money(sum_debit - sum_credit)
+    if diff != Decimal("0"):
+        if not payload.auto_balance_opening_equity:
+            raise ValidationDomainError(
+                f"Opening balances do not balance (Debits {sum_debit} vs Credits {sum_credit})"
+            )
+        if diff > Decimal("0"):
+            je_lines.append(
+                JournalLineInput(
+                    account_id=sys_settings.default_opening_equity_account_id,
+                    credit=diff,
+                    description="Auto-balancing Opening Balance Equity offset",
+                )
+            )
+            sum_credit += diff
+        else:
+            je_lines.append(
+                JournalLineInput(
+                    account_id=sys_settings.default_opening_equity_account_id,
+                    debit=abs(diff),
+                    description="Auto-balancing Opening Balance Equity offset",
+                )
+            )
+            sum_debit += abs(diff)
+
+    batch_code = next_sequence_codes(db, prefix="OPEN-GL", count=1, width=5)[0]
+    je = create_and_post_journal_entry(
+        db,
+        entry_date=payload.as_of_date,
+        memo=f"One-time opening account balances import ({batch_code})",
+        lines=je_lines,
+        source_type=JournalSourceType.OPENING_BALANCE,
+        source_id=batch_code,
+        source_reference=batch_code,
+        actor_id=actor_id,
+        is_opening=True,
+        post_immediately=True,
+        commit=False,
+    )
+    if sys_settings.accounting_go_live_date is None:
+        sys_settings.accounting_go_live_date = payload.as_of_date
+
+    actor = db.get(User, actor_id)
+    batch = OpeningImportBatch(
+        batch_code=batch_code,
+        import_type=OpeningImportType.OPENING_ACCOUNTS.value,
+        file_name=payload.file_name or "opening_accounts.csv",
+        as_of_date=payload.as_of_date,
+        row_count=len(je_lines),
+        total_value=quantize_money(sum_debit),
+        journal_entry_id=je.id,
+        summary={"journal_entry_number": je.entry_number, "auto_balanced_diff": str(diff)},
+        imported_by=actor_id,
+    )
+    db.add(batch)
+    db.flush()
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="setup.import_opening_accounts",
+        entity_type="opening_import_batch",
+        entity_id=str(batch.id),
+        details={"batch_code": batch_code, "total": str(sum_debit), "je": je.entry_number},
+    )
+    out = _to_batch_out(batch, actor.username if actor else "", je.entry_number)
+    store_idempotency_result(
+        db,
+        scope="setup_import_opening_accounts",
+        key=idempotency_key,
+        request_hash=req_hash,
+        status_code=201,
+        response_body=out.model_dump(mode="json"),
+        actor_id=actor_id,
+    )
+    db.commit()
+    return out
+
+
+def list_opening_import_batches(db: Session) -> list[OpeningImportBatchOut]:
+    rows = db.scalars(
+        select(OpeningImportBatch)
+        .options(joinedload(OpeningImportBatch.journal_entry))
+        .order_by(OpeningImportBatch.created_at.desc())
+        .limit(100)
+    ).all()
+    user_ids = {b.imported_by for b in rows}
+    users = (
+        {
+            u.id: u.username
+            for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()
+        }
+        if user_ids
+        else {}
+    )
+    return [
+        _to_batch_out(
+            b,
+            users.get(b.imported_by, ""),
+            b.journal_entry.entry_number if b.journal_entry else None,
+        )
+        for b in rows
+    ]

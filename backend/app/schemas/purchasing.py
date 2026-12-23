@@ -1,0 +1,162 @@
+"""Purchase order, receiving, and low-stock reorder Pydantic schemas."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.vendor_advances import VendorAdvanceCreateRequest, VendorAdvanceOut
+
+
+class PurchaseOrderItemInput(BaseModel):
+    item_id: uuid.UUID
+    quantity_ordered: Decimal = Field(gt=Decimal("0"))
+    unit_cost: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class PurchaseOrderCreateRequest(BaseModel):
+    vendor_id: uuid.UUID | None = None
+    supplier_name: str | None = Field(default=None, max_length=160)
+    destination_location_id: uuid.UUID | None = None
+    expected_date: date | None = None
+    supplier_ref: str | None = Field(default=None, max_length=128)
+    notes: str | None = Field(default=None, max_length=1000)
+    submit_immediately: bool = False
+    items: list[PurchaseOrderItemInput] = Field(min_length=1)
+    # Optional advance paid with the order; requires a saved vendor and submit_immediately.
+    advance: VendorAdvanceCreateRequest | None = None
+
+
+class PurchaseOrderUpdateDraftRequest(BaseModel):
+    vendor_id: uuid.UUID | None = None
+    supplier_name: str | None = Field(default=None, max_length=160)
+    destination_location_id: uuid.UUID | None = None
+    expected_date: date | None = None
+    supplier_ref: str | None = Field(default=None, max_length=128)
+    notes: str | None = Field(default=None, max_length=1000)
+    items: list[PurchaseOrderItemInput] | None = None
+
+
+class PurchaseOrderReceiveLineInput(BaseModel):
+    po_item_id: uuid.UUID
+    quantity_received: Decimal = Field(gt=Decimal("0"))
+    unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
+    serial_numbers: list[str] = Field(default_factory=list)
+
+
+class PurchaseOrderReceiveRequest(BaseModel):
+    location_id: uuid.UUID | None = None
+    receipt_date: date | None = None
+    supplier_invoice_ref: str | None = Field(default=None, max_length=128)
+    notes: str | None = Field(default=None, max_length=500)
+    allow_over_receive: bool = False
+    over_receive_reason: str | None = Field(default=None, max_length=500)
+    lines: list[PurchaseOrderReceiveLineInput] = Field(min_length=1)
+
+
+class PurchaseOrderCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class PurchaseOrderItemOut(BaseModel):
+    id: uuid.UUID
+    item_id: uuid.UUID
+    item_sku: str
+    item_name: str
+    item_type: str
+    unit_of_measure: str
+    is_serialized: bool = False
+    quantity_ordered: Decimal
+    quantity_received: Decimal
+    quantity_remaining: Decimal
+    quantity_billed: Decimal = Decimal("0")
+    quantity_returned: Decimal = Decimal("0")
+    quantity_unbilled: Decimal = Decimal("0")
+    unit_cost: Decimal
+    line_total: Decimal
+    notes: str | None
+
+
+class PurchaseOrderReceiptLineOut(BaseModel):
+    id: uuid.UUID
+    po_item_id: uuid.UUID
+    item_id: uuid.UUID
+    item_sku: str
+    item_name: str
+    stock_movement_id: uuid.UUID | None = None
+    quantity_received: Decimal
+    quantity_billed: Decimal = Decimal("0")
+    quantity_returned: Decimal = Decimal("0")
+    quantity_unbilled: Decimal = Decimal("0")
+    quantity_returnable: Decimal = Decimal("0")
+    unit_cost: Decimal
+    line_cost: Decimal
+
+
+class PurchaseOrderReceiptOut(BaseModel):
+    id: uuid.UUID
+    receipt_number: str
+    location_id: uuid.UUID
+    location_code: str
+    receipt_date: date
+    supplier_invoice_ref: str | None
+    notes: str | None
+    journal_entry_id: uuid.UUID | None = None
+    over_received_approved_by: uuid.UUID | None = None
+    over_received_approved_by_username: str | None = None
+    over_receive_reason: str | None = None
+    received_by: uuid.UUID
+    received_by_username: str
+    created_at: datetime
+    lines: list[PurchaseOrderReceiptLineOut] = Field(default_factory=list)
+
+
+class PurchaseOrderSummaryOut(BaseModel):
+    id: uuid.UUID
+    po_number: str
+    vendor_id: uuid.UUID | None
+    supplier_name: str
+    destination_location_id: uuid.UUID
+    destination_location_code: str
+    status: str
+    order_date: date | None
+    expected_date: date | None
+    supplier_ref: str | None
+    total_ordered_qty: Decimal
+    total_received_qty: Decimal
+    total_cost: Decimal
+    created_at: datetime
+    advance_paid: Decimal = Decimal("0")
+    advance_refunded: Decimal = Decimal("0")
+    advance_applied: Decimal = Decimal("0")
+    advance_available: Decimal = Decimal("0")
+    bills_settled: Decimal = Decimal("0")
+    amount_due: Decimal = Decimal("0")
+
+
+class PurchaseOrderDetailOut(PurchaseOrderSummaryOut):
+    notes: str | None
+    created_by: uuid.UUID
+    created_by_username: str
+    ordered_by: uuid.UUID | None
+    ordered_at: datetime | None
+    items: list[PurchaseOrderItemOut] = Field(default_factory=list)
+    receipts: list[PurchaseOrderReceiptOut] = Field(default_factory=list)
+    advances: list[VendorAdvanceOut] = Field(default_factory=list)
+
+
+class ReorderSuggestionOut(BaseModel):
+    item_id: uuid.UUID
+    sku: str
+    name: str
+    item_type: str
+    supplier: str | None
+    unit_of_measure: str
+    available_loose: Decimal
+    on_order: Decimal
+    min_stock_threshold: Decimal
+    suggested_order_qty: Decimal
+    unit_cost: Decimal
+    estimated_cost: Decimal

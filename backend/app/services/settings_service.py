@@ -1,0 +1,214 @@
+"""System settings and audit log service."""
+
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import ConflictError, ValidationDomainError
+from app.models.auth import User
+from app.models.catalogue import InventoryItem
+from app.models.settings import AuditLog, SystemSetting
+from app.schemas.settings import AuditLogOut, SystemSettingUpdateRequest
+from app.services.audit_service import record_audit
+
+
+def get_system_settings(db: Session) -> SystemSetting:
+    """Return singleton settings row (creating default if missing)."""
+    settings = db.get(SystemSetting, 1)
+    if settings is None:
+        settings = SystemSetting(id=1)
+        db.add(settings)
+        db.commit()
+        db.refresh(settings)
+    return settings
+
+
+def update_system_settings(
+    db: Session, payload: SystemSettingUpdateRequest, *, actor_id: uuid.UUID
+) -> SystemSetting:
+    """Update system settings and log the change."""
+    settings = get_system_settings(db)
+    changes: dict[str, object] = {}
+
+    if payload.company_name is not None:
+        settings.company_name = payload.company_name.strip()
+        changes["company_name"] = settings.company_name
+    if payload.serial_prefix_custom_module is not None:
+        settings.serial_prefix_custom_module = payload.serial_prefix_custom_module
+        changes["serial_prefix_custom_module"] = settings.serial_prefix_custom_module
+    if payload.serial_prefix_finished_device is not None:
+        settings.serial_prefix_finished_device = payload.serial_prefix_finished_device
+        changes["serial_prefix_finished_device"] = settings.serial_prefix_finished_device
+    if payload.serial_prefix_factory_module is not None:
+        settings.serial_prefix_factory_module = payload.serial_prefix_factory_module
+        changes["serial_prefix_factory_module"] = settings.serial_prefix_factory_module
+    if payload.shipment_prefix is not None:
+        settings.shipment_prefix = payload.shipment_prefix
+        changes["shipment_prefix"] = settings.shipment_prefix
+    if payload.transfer_prefix is not None:
+        settings.transfer_prefix = payload.transfer_prefix
+        changes["transfer_prefix"] = settings.transfer_prefix
+    if payload.po_prefix is not None:
+        settings.po_prefix = payload.po_prefix
+        changes["po_prefix"] = settings.po_prefix
+    if payload.bill_prefix is not None:
+        settings.bill_prefix = payload.bill_prefix
+        changes["bill_prefix"] = settings.bill_prefix
+    if payload.bill_payment_prefix is not None:
+        settings.bill_payment_prefix = payload.bill_payment_prefix
+        changes["bill_payment_prefix"] = settings.bill_payment_prefix
+    if payload.expense_prefix is not None:
+        settings.expense_prefix = payload.expense_prefix
+        changes["expense_prefix"] = settings.expense_prefix
+    if payload.purchase_return_prefix is not None:
+        settings.purchase_return_prefix = payload.purchase_return_prefix
+        changes["purchase_return_prefix"] = settings.purchase_return_prefix
+    if payload.quotation_prefix is not None:
+        settings.quotation_prefix = payload.quotation_prefix
+        changes["quotation_prefix"] = settings.quotation_prefix
+    if payload.invoice_prefix is not None:
+        settings.invoice_prefix = payload.invoice_prefix
+        changes["invoice_prefix"] = settings.invoice_prefix
+    if payload.customer_payment_prefix is not None:
+        settings.customer_payment_prefix = payload.customer_payment_prefix
+        changes["customer_payment_prefix"] = settings.customer_payment_prefix
+    if payload.sales_return_prefix is not None:
+        settings.sales_return_prefix = payload.sales_return_prefix
+        changes["sales_return_prefix"] = settings.sales_return_prefix
+    if payload.default_label_size is not None:
+        settings.default_label_size = payload.default_label_size
+        changes["default_label_size"] = settings.default_label_size
+    if payload.currency_code is not None:
+        settings.currency_code = payload.currency_code.strip().upper()
+        changes["currency_code"] = settings.currency_code
+    if payload.currency_symbol is not None:
+        settings.currency_symbol = payload.currency_symbol.strip() or "$"
+        changes["currency_symbol"] = settings.currency_symbol
+    if payload.allowed_units is not None:
+        settings.allowed_units = [u.strip().lower() for u in payload.allowed_units if u.strip()]
+        changes["allowed_units"] = settings.allowed_units
+    if payload.fiscal_year_start_month is not None:
+        settings.fiscal_year_start_month = payload.fiscal_year_start_month
+        changes["fiscal_year_start_month"] = settings.fiscal_year_start_month
+    if "accounting_go_live_date" in payload.model_fields_set:
+        settings.accounting_go_live_date = payload.accounting_go_live_date
+        changes["accounting_go_live_date"] = (
+            payload.accounting_go_live_date.isoformat()
+            if payload.accounting_go_live_date
+            else None
+        )
+    for acc_field in (
+        "default_inventory_account_id",
+        "default_inventory_in_transit_account_id",
+        "default_grni_account_id",
+        "default_ap_account_id",
+        "default_ar_account_id",
+        "default_sales_account_id",
+        "default_cogs_account_id",
+        "default_opening_equity_account_id",
+        "default_retained_earnings_account_id",
+        "default_inventory_adj_account_id",
+        "default_bank_account_id",
+        "default_ppv_account_id",
+        "default_unbilled_clearing_account_id",
+        "default_sni_account_id",
+        "default_sales_returns_account_id",
+    ):
+        if acc_field in payload.model_fields_set:
+            val = getattr(payload, acc_field)
+            setattr(settings, acc_field, val)
+            changes[acc_field] = str(val) if val else None
+
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="settings.update",
+        entity_type="system_settings",
+        entity_id="1",
+        details=changes,
+    )
+    db.commit()
+    db.refresh(settings)
+    return settings
+
+
+def add_allowed_unit(
+    db: Session, *, unit: str, actor_id: uuid.UUID
+) -> SystemSetting:
+    """Append a normalized unit of measure to SystemSetting.allowed_units."""
+    clean = unit.strip().lower()
+    if not clean or len(clean) > 24 or any(ord(ch) < 32 for ch in clean):
+        raise ValidationDomainError("Unit of measure must be 1-24 valid characters")
+
+    settings = get_system_settings(db)
+    existing = [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
+    if clean not in existing:
+        settings.allowed_units = [*existing, clean]
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="settings.add_unit",
+            entity_type="system_settings",
+            entity_id="1",
+            details={"unit": clean},
+        )
+        db.commit()
+        db.refresh(settings)
+    return settings
+
+
+def remove_allowed_unit(
+    db: Session, *, unit: str, actor_id: uuid.UUID
+) -> SystemSetting:
+    """Remove an unused unit of measure from SystemSetting.allowed_units."""
+    clean = unit.strip().lower()
+    if clean == "pcs":
+        raise ValidationDomainError("Core whole-unit 'pcs' cannot be removed")
+
+    in_use_sku = db.scalar(
+        select(InventoryItem.sku)
+        .where(func.lower(InventoryItem.unit_of_measure) == clean)
+        .limit(1)
+    )
+    if in_use_sku is not None:
+        raise ConflictError(
+            f"Unit '{clean}' is currently used by item '{in_use_sku}' and cannot be removed"
+        )
+
+    settings = get_system_settings(db)
+    existing = [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
+    settings.allowed_units = [u for u in existing if u != clean]
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="settings.remove_unit",
+        entity_type="system_settings",
+        entity_id="1",
+        details={"unit": clean},
+    )
+    db.commit()
+    db.refresh(settings)
+    return settings
+
+
+def list_audit_logs(db: Session, *, limit: int = 100) -> list[AuditLogOut]:
+    rows = db.execute(
+        select(AuditLog, User.username)
+        .outerjoin(User, AuditLog.actor_id == User.id)
+        .order_by(AuditLog.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [
+        AuditLogOut(
+            id=log.id,
+            actor_id=log.actor_id,
+            actor_username=username,
+            action=log.action,
+            entity_type=log.entity_type,
+            entity_id=log.entity_id,
+            details=log.details,
+            created_at=log.created_at,
+        )
+        for log, username in rows
+    ]

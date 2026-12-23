@@ -1,0 +1,100 @@
+# Qistara Inventory - production stack from prebuilt images on Docker Hub (misbah7172/qistara).
+#
+# Needs only this file and a .env next to it (copy .env.example, set strong values).
+#
+# FIRST DEPLOYMENT ONLY (fresh, empty database):
+#   docker volume create qistara_pgdata
+#   docker volume create qistara_attachments
+#   docker compose -f docker-compose.prod.yml up -d
+#   docker compose -f docker-compose.prod.yml exec backend \
+#     python -m app.cli create-admin --username admin --email admin@example.com \
+#     --full-name "Admin" --password "<strong password>"
+#   (or set BOOTSTRAP_ADMIN_* in .env: used only while the database has no users)
+#
+# EVERY UPDATE AFTER THAT (data is kept; migrations run on backend start):
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# The database lives in the external volume `qistara_pgdata` and uploaded invoice images in
+# `qistara_attachments`. Compose never creates or deletes them, so `down`, `down -v`,
+# re-deploys or moving this folder cannot wipe the data; if a volume is missing, startup fails
+# instead of silently starting empty. Back up BOTH: COMPOSE_FILE=docker-compose.prod.yml backup.sh
+# Postgres is NOT published to the host/internet - only the backend can reach it.
+# Set IMAGE_SUFFIX=-6b9bba0 (a commit) in .env to pin a release; empty = newest build.
+
+# Fixed project name: container/network names don't depend on the folder name.
+name: qistara
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qistara_inventory}
+      POSTGRES_USER: ${POSTGRES_USER:-qistara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: misbah7172/qistara:backend${IMAGE_SUFFIX:-}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-Qistara Inventory}
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-qistara}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qistara_inventory}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS in .env, e.g. https://inventory.example.com}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_FULL_NAME: ${BOOTSTRAP_ADMIN_FULL_NAME:-System Administrator}
+      ATTACHMENTS_DIR: /app/data/attachments
+      ATTACHMENT_MAX_UPLOAD_MB: ${ATTACHMENT_MAX_UPLOAD_MB:-15}
+    volumes:
+      - attachments:/app/data/attachments
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    image: misbah7172/qistara:web${IMAGE_SUFFIX:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      # Domain name -> automatic HTTPS (Let's Encrypt). Use :80 for plain HTTP testing.
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env, e.g. inventory.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+    external: true
+    name: qistara_pgdata
+  attachments:
+    external: true
+    name: qistara_attachments
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,435 @@
+# Qistara Inventory — Simple User Guide
+
+This guide explains how to use every part of the platform in simple, everyday language.
+
+---
+
+## 1. Opening the Website & Signing In
+
+1. Open your browser and go to the website address (`http://localhost/`).
+2. Enter your **Username or Email** and **Password**.
+3. Click **Sign In**.
+
+> Your account role controls what buttons you see:
+> - **Admin:** Full access (settings, users, delete, reverse, price/stock edits).
+> - **Inventory Manager:** Manages items, recipes, orders, receiving, builds, shipments, and reports.
+> - **Operator:** Scans barcodes, receives goods, transfers stock, builds items, and prepares/updates shipments.
+> - **Viewer:** Can view items, movements, orders, shipments, and reports only.
+
+---
+
+## 2. Understanding the Main Menu
+
+Use the left sidebar to switch between areas:
+
+- **Dashboard:** Today's overview (Total Stock Value, Item counts, Open Purchase Orders, Shipments, Low-Stock warnings, Recent Activity).
+- **Barcode Scanner** (also **Quick Scan** button at the top right): Instantly look up, edit, or add items by scanning barcodes or QR codes.
+- **Inventory:** Master list of every product and service you buy, build, or sell.
+- **Components / Modules / Machines / Services:** Filtered views of your items and service offerings based on what they are.
+- **BOM / Composition:** Build lists (recipes) showing which parts make up a module or finished machine.
+- **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
+- **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
+- **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
+- **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
+- **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
+- **Users & Settings:** Storage locations, categories, user accounts, currency, and label prefixes.
+
+---
+
+## 3. The 5 Item Types Explained Simply
+
+Everything in your catalogue belongs to one of five simple groups:
+
+1. **Individual Component / Part:** Basic standalone parts or supplies (for example: motors, screws, batteries, cases, cables, sensors, packaging).
+2. **Factory-Made Module:** Ready-made assemblies you buy complete from a supplier. You can optionally list what is inside them for reference, without deducting your own loose parts.
+3. **Custom-Made Module:** Sub-assemblies that your team builds in-house using your own parts.
+4. **Finished Machine:** Complete final products built from your parts and/or modules, ready to deliver to customers.
+5. **Service:** Non-physical services you buy or sell (for example: domain registration, software subscriptions, cloud hosting, installation, maintenance, support). Services do not track warehouse stock or serial numbers and can be set as **One-Time** or **Recurring (e.g. 12-Month Period)**. When a recurring service is delivered on a Shipment or received on a Purchase Order, its renewal date (+12 months) is tracked under **Services → Recurring Renewals**, on the **Dashboard**, and in **Reports**.
+
+### What does "Individually Serialized" mean?
+- **Checked (ON):** Every single unit gets its own unique serial number (either scanned from the manufacturer's `S/N:` sticker when receiving stock/POs, or auto-generated like `QST-FD-000001`). Use this for **printers, finished machines, or any component/module** where you need to know which exact serial number is in stock versus installed inside which module or machine.
+- **Unchecked (OFF):** Tracked only as a total number or measurement (for example, `40 pcs`, `10 m`, `5 kg`). Best for interchangeable bulk items like bolts, cables, or standard parts.
+
+---
+
+## 4. Adding & Editing Items
+
+You can add items from **Inventory**, **Components**, **Modules**, **Machines**, or **Services**:
+
+### Option A: Add a Basic Item (`+ New Item`)
+1. Click **+ New Item**.
+2. Fill in:
+   - **Item Code / SKU:** A short unique code (e.g., `PART-001`).
+   - **Item Type:** Part, Factory-Made Module, Custom-Made Module, Finished Machine, or Service.
+   - **Item Name:** Clear everyday name.
+   - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. **Brand** and **Supplier** fields also suggest previously used names automatically.
+   - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Min Stock Alert** (for physical products).
+   - **Unit Cost** & optional **Selling Price**.
+   - **Specifications & Reference Links (optional):** Use one-click presets for products (**Reference URL**, **Datasheet URL**, **Size**, **Color**, **Weight**, **Rating**) or services (**Reference URL**, **Portal URL**, **Domain Name**, **Service Tier**, **SLA**, **Support URL**), or click **+ Add Custom Field**. Any web address saved in a Reference/Portal/Datasheet URL opens as a clickable link in Catalogue tables, Item Details, and Barcode Scanner results.
+   - **Initial Stock Quantity (optional):** Enter a starting count if you already have stock on the shelf (if **Individually Serialized** is checked, you can also scan each unit's supplier `S/N:` sticker right here).
+3. Click **Create Item**.
+
+### Option B: Add a Module or Machine Together With Its Build List (`With BOM`)
+When creating a **Factory-Made Module**, **Custom-Made Module**, or **Finished Machine**:
+1. Click **+ New Item**.
+2. At the top of the box, click **With BOM**.
+3. Fill in the SKU and Item Name.
+4. Inside the **Bill of Materials (BOM)** box, pick each part or module needed to build **1 unit**, enter the quantity, and click **+ Add BOM Line** to add more.
+5. You will see the **Est. BOM Cost** calculated automatically — click **Use as Unit Cost** if you want to copy that cost onto the item.
+6. Click **Create Item**. Both the item and its active build recipe are saved together.
+
+### Option C: Add by Scanning a QR Code (`Scan QR to Add Item`)
+1. Click **Scan QR to Add Item** on the Inventory page (or scan an unknown QR code inside **Barcode Scanner**).
+2. Scan using a handheld USB/Bluetooth scanner or your device camera.
+3. If the code is new, click **Open Editable Popup to Add Item**, adjust any fields, and save.
+
+### Option D: Clone an Existing Item or Add Multiple Similar Models (`Clone` & `Save & Add Similar`)
+Useful when adding items that share the same name, pricing, specs, or BOM but have different model numbers or SKUs (for example, `PC` model `D10U` and `PC` model `D102`):
+1. Click **Clone** on an existing item row (or on its Item Detail page) to copy its Name, Type, Category, Brand, Supplier, Pricing, Specs, Serialized setting, and active BOM/recipe while leaving **Item Code / SKU** and **Model / Part Number** blank.
+2. Enter (or scan) the new **Item Code / SKU** and **Model / Part Number**.
+3. Click **Save & Add Similar** to save the item and immediately keep the form open with all shared details intact to enter the next model, or click **Create Item** when done.
+
+### Editing, Deleting, or Archiving an Item
+- Click **Edit** on any item row to change its name, pricing, specs, or alerts.
+- Click the **Trash icon** (or **Delete** inside the item modal/detail page) to remove unused items.
+- If an item already has stock history, recipes, or shipments, you will see options to **Archive Instead** (hides it from normal lists while keeping history) or — for Admins — **Force Delete All** (removes non-active history; active manufacturing batches or active shipments must still be reversed/cancelled first).
+
+---
+
+## 5. Receiving, Moving & Adjusting Stock
+
+On any item row (or on an item's detail page):
+
+- **Receive Stock (`Receive` button):** Use when items arrive from a supplier or when entering opening counts. Enter the quantity and **Unit Cost** — the system automatically recalculates the item's average cost. For serialized components or modules, scan each incoming supplier **Serial Number** (`S/N:...`) and Quantity updates automatically (or enter Quantity and leave blank to auto-generate QST serials).
+- **Transfer Stock (Left/Right arrow icon):** Move stock from one storage location (for example, `MAIN`) to another (for example, `WH-A1`).
+- **Stock Adjustments (Dedicated Sidebar Page — Maker-Checker Controlled):**
+  - Open **Stock Adjustments** in the sidebar (hidden from Operators and Viewers to prevent unauthorized stock write-offs).
+  - **Worksheet (Inventory Manager or Admin):** Choose a Location, pick a Reason Category (*Cycle Count*, *Damaged*, *Defective/Scrap*, *Found Stock*, *Shrinkage*, etc.), add a memo, scan or add items, and type **New Qty** or **Change (+/-)**. Decreasing serialized items requires selecting the exact affected serial numbers (`S/N`). Submitting creates a **Pending Approval** request without changing stock yet.
+  - **Approval & Posting (Admin only):** Administrators review **Pending Approvals** (showing quantity variances, serials, and financial cost impact `$`) and click **Approve & Post** (enforcing second-admin approval if multiple Admins exist) or **Reject**.
+- **Check History (`Stock Movements` page):** View every addition, removal, transfer, build, and shipment with its financial value.
+  - Click **Reverse** (circular arrow) to post a balancing correction entry.
+  - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion).
+
+---
+
+## 6. Barcodes, QR Codes & Printing Labels
+
+1. Click the **QR icon** on any item row to view its Barcode & QR Code.
+2. You can **Generate Default Barcode** or add a custom barcode/QR value.
+3. Click **Print Label**, pick your label paper size (`50x30mm`, `40x25mm`, or `A4 Sheet Grid`), set the copy count, and print.
+4. To look up anything quickly:
+   - Click **Quick Scan** at the top right (or **Barcode Scanner** in the menu).
+   - Scan with a handheld scanner (focus the scan box) or click **Start Camera Scan**.
+   - Scanning an item shows its current stock, location, cost, and quick buttons (**Receive Stock**, **Edit**, **View Details**, **Print Label**).
+   - Scanning a serial number or shipment code opens that unit's full history or shipment status.
+
+---
+
+## 7. Build Recipes & Manufacturing
+
+### Step 1: Review or Update Recipes (`BOM / Composition`)
+- **Assembly BOMs:** Create or update versioned build recipes for Custom-Made Modules or Finished Machines, inspect estimated unit cost, and click **Tree** to see the full nested parts breakdown.
+- **Factory Module Composition:** Record informational part lists for purchased ready-made modules.
+- **Loose vs. Embedded Stock:** Shows how many units of each part are sitting loose on shelves versus already built inside modules or finished machines.
+
+### Step 2: Build Modules or Machines (`Manufacturing`)
+1. Open **Manufacturing** and choose either **Build Custom Modules** or **Assemble Finished Machines**.
+2. Pick the item you want to make, enter **Build Quantity**, and select the storage location.
+3. Click **Preview Requirements** to check whether you have enough parts in stock and see the exact estimated build cost.
+   - For serialized components or modules, **only unattached (`In Stock`) serial numbers** appear in the selector (serials already installed in another module or machine are hidden and blocked from reuse).
+   - You can scan or click specific component/module serial numbers (`S/N:...`) to attach them directly into the new module or machine.
+4. If everything shows ready, click **Confirm & Build**.
+   - Required parts are automatically deducted from shelf stock and any attached component/module serials are permanently linked to the output module or machine.
+   - New modules or finished machines (plus serial numbers and barcodes if serialized) are added to stock with their rolled-up cost.
+5. Need to undo a build? Click **Reverse** on a completed batch row in the history table (as long as those output units are still in stock) to put the parts and serials back on the shelf.
+
+### Step 3: Serial Breakdown, Attachment Tracing, Defects & Disassembly (`Components` / `Modules` / `Machines`)
+- Check **Components → Component Serial Numbers**, **Modules → Module Serial Numbers**, **Machines → Machine Serials**, or any **Item Detail → Tracked Serial Numbers** table to see which serials are **In Stock** vs. **Attached (In Assembly)** inside a specific Module or Machine.
+- Click any **Serial Number** badge (or scan it in **Quick Scan**) to see both its **Installed / Attachment Hierarchy** (Component → Module → Machine) and its full **Component & Sub-Module Breakdown**.
+- Under **Machines → Machine Serials & Disassembly**, click **Disassemble** to take a finished unit apart and return only inspected **Usable** parts back into available stock.
+
+---
+
+## 8. Ordering From Suppliers (`Purchase Orders`)
+
+1. Open **Purchase Orders**:
+   - **Purchase Orders tab:** View Draft, Ordered, Partially Received, Received, and Cancelled orders.
+   - **Low-Stock Reorder tab:** Automatically lists items whose `(Available + On Order)` stock is at or below their minimum alert level. Select items and click **Create PO** to pre-fill an order in one step.
+2. Click **+ New Purchase Order**, pick a saved vendor (or type a supplier name), add items/quantities/unit costs, and click **Save as Draft** or **Create & Place Order**.
+   - Placed orders immediately increase each item's **On Order** count across Inventory.
+3. When a delivery arrives:
+   - Open the Purchase Order and click **Receive Goods**.
+   - Scan item barcodes (`+1` per scan), click **Fill All Remaining**, or type partial quantities received and adjust actual invoice unit costs if needed.
+   - Click **Confirm Stock Receipt** — stock increases, average costs update automatically, and partial orders move to **Partially Received** until 100% arrives.
+4. Click **Print PO** anytime to print or save an A4 PDF copy for your supplier.
+
+---
+
+## 9. Customer Directory & Shipping (`Recipients` & `Shipments`)
+
+1. **Save Customers & Vendors (`Recipients`):** Store company names, contact people, phone/email, and multiple delivery addresses.
+2. **Prepare a Shipment (`Shipments → + New Shipment`):**
+   - Pick a saved recipient/address (or type a one-time custom address — past shipments keep an exact snapshot even if the address is later edited).
+   - Add courier/tracking details and expected delivery date.
+   - Scan unit barcodes or manually select Custom-Made Modules or Finished Machines (and enter optional Unit Prices).
+   - Click **Create Draft Shipment**.
+3. **Confirm & Track Delivery:**
+   - Open the shipment and click **Confirm Shipment** to reserve/deduct stock.
+   - Click **Dispatch** when handed to the courier, **Update Tracking / Status** (`In Transit`, `Out for Delivery`, `Delivered`, `Delivery Failed`), or **Register Return** if items come back for inspection before returning to stock.
+4. **Print Paperwork:**
+   - Click **Print Label** for a shipping box barcode/address label.
+   - Click **Print Packing Slip** for an A4 delivery slip listing serial numbers (with an optional toggle to show or hide prices).
+
+---
+
+## 10. Reports & Excel (`CSV`) Export
+
+Open **Reports**, choose a report from the dropdown, and click **Export CSV** to download it for Excel or Google Sheets:
+
+- **Inventory Valuation (Loose Assets)** — on-hand counts, unit costs, total stock value, and potential retail value.
+- **Warehouse Valuation (Per-Location WAC)** — stock quantities and separate moving weighted-average cost per warehouse.
+- **Loose vs. Embedded Component Valuation** — shelf value vs. value built inside custom modules and machines.
+- **Shipped COGS & Gross Margin** — cost, billed price, and profit margin per shipped item.
+- **Purchase Orders Summary** & **Open PO Items (On Order)** — supplier order tracking.
+- **Recurring Services & Renewals (12-Mo)** — active, due-soon, and overdue client/vendor service renewal schedules.
+- **Loose Stock**, **Low-Stock**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
+
+---
+
+## 11. Settings, Currency & Users (`Users & Settings`)
+
+- **Locations:** Add extra shelves, racks, rooms, or warehouses alongside `MAIN`.
+- **Categories:** Organize your items into clean groups.
+- **Users & Roles:** Add staff logins and assign `Admin`, `Inventory Manager`, `Operator`, or `Viewer` permissions.
+- **System Prefixes & Currency:** Change your Company Name, serial prefixes, and **Currency Code / Symbol** (for example `USD / $`, `BDT / ৳`, `EUR / €`) used across the entire site.
+- **Audit Log:** View a timestamped log of key actions performed by users.
+
+---
+
+## 12. QuickBooks-Style Business & Costing Features (Where to Find & How to Use)
+
+This platform includes QuickBooks-style purchasing, costing, valuation, recurring billing schedules, and profit margin tools built directly around your physical inventory and services.
+
+### Quick Finder: Where Each Feature Lives
+
+| Business / QuickBooks Tool | Where to Open in the Menu | What It Tracks |
+| :--- | :--- | :--- |
+| **Company Currency & Prefixes** | **Users & Settings → System Prefixes** | Company name, currency code & symbol (`$`, `৳`, `€`), and code prefixes |
+| **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines / Services** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
+| **Vendor & Customer Book** | **Recipients** | Saved supplier and customer contacts, emails, phones, and multiple addresses |
+| **Supplier Orders & Restock List** | **Purchase Orders** (**Purchase Orders** & **Low-Stock Reorder** tabs) | Low-stock auto-reorder list, Draft → Ordered → Received tracking, On-Order qty, printable PO |
+| **Delivery Pricing & Packing Slips** | **Shipments** | Line-item selling prices, printable A4 packing slips (with optional price toggle), and delivery tracking |
+| **Cost of Goods Sold (COGS) & Margin** | **Reports → Shipped COGS & Gross Margin** | Cost vs. billed revenue and gross profit margin on shipped products and services |
+| **Inventory Asset Valuation** | **Dashboard** & **Reports** | Total value of loose shelf stock plus parts built inside custom modules & machines |
+| **Recurring Service Renewals (12-Mo)** | **Services → Recurring Renewals** & **Dashboard** | 12-month & custom renewal dates for clients and vendors (`Active`, `Due Soon ≤ 30d`, `Overdue`) |
+| **Financial Ledger & Reconciliation** | **Stock Movements** | Full journal of every stock/cost change, **Reverse** entries, and **Verify Ledger Reconciliation** |
+| **Accounting / Spreadsheet Export** | **Reports → Export CSV** | Downloads valuation, COGS, purchase orders, and renewals as `.csv` for Excel or bookkeeping |
+
+---
+
+### How to Use Each Feature Step by Step
+
+#### A. Set Your Currency (`Users & Settings → System Prefixes`)
+1. Go to **Users & Settings** in the left menu and open the **System Prefixes** tab.
+2. Set your **Company Name**, **Currency Code** (e.g., `USD`, `BDT`, `EUR`), and **Currency Symbol** (e.g., `$`, `৳`, `€`), then save.
+3. Every cost, stock value, purchase order, and report across the platform updates to use your chosen currency.
+
+#### B. Track Unit Costs, Selling Prices & Stock Value (`Inventory`)
+1. When creating or editing any item (`+ New Item` or `Edit`), fill in:
+   - **Unit Cost (Avg / Standard)** (or **Service Cost** for services)
+   - **Selling Price (optional)** (or **Service Price / Rate** for services)
+2. As you receive new stock at updated supplier prices (**Receive Stock** or **Purchase Orders → Receive Goods**), the system recalculates the item's **weighted-average unit cost** automatically.
+3. When creating a BOM in **With BOM** or **BOM / Composition**, click **Use as Unit Cost** to roll up the exact parts cost into the finished module or machine.
+4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
+
+#### C. Order From Suppliers & Prevent Stockouts (`Purchase Orders`)
+1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose `(Available + On Order)` stock is at or below its **Min Stock Alert**.
+2. Tick the items you want to restock and click **Create PO** (or click **+ New Purchase Order** manually).
+3. Pick your vendor from **Recipients** (or enter a supplier name), verify quantities and unit costs, and click **Create & Place Order**.
+4. When the supplier delivers, open the PO, click **Receive Goods**, adjust actual invoice **Unit Cost** if supplier prices changed, and click **Confirm Stock Receipt**.
+   - Partial deliveries keep the order as **Partially Received** until all lines arrive.
+   - Click **Print PO** inside any Purchase Order to save/print a supplier copy.
+
+#### D. Price Shipments & Check COGS / Profit Margin (`Shipments` & `Reports`)
+1. Save customers and vendors under **Recipients**.
+2. Create a shipment via **Shipments → + New Shipment**, add items/services, and enter or adjust the **Unit price** on each line.
+3. Click **Print Packing Slip** inside a shipment and toggle **Show Unit Prices & Total Value** if you want prices printed on the customer slip.
+4. After shipments are confirmed, open **Reports → Shipped COGS & Gross Margin** to see:
+   - **Unit Cogs** and **Total Cogs** (weighted cost at time of shipping)
+   - **Unit Price** and **Total Revenue** (shipped qty × unit price)
+   - **Gross Margin** (`Total Revenue − Total Cogs`)
+5. Click **Export CSV** to open the breakdown in Excel or import into external accounting software.
+
+#### E. Track Asset Value & Ledger Accuracy (`Reports` & `Stock Movements`)
+- **Inventory Valuation (Loose Assets):** In **Reports**, shows current shelf quantity, unit cost, total asset value, and potential retail value per item.
+- **Loose vs. Embedded Component Valuation:** Shows both loose shelf stock value AND value currently sitting inside custom-made modules and finished machines.
+- **Auditable Journal & Reversals (`Stock Movements`):** Every receipt, build, adjustment, return, and shipment is recorded in an append-only ledger with value impact. To fix a past mistake without erasing history, click **Reverse** on a row and enter a reason. Movements created by a document (PO receipts, stock adjustments, transfers, shipments, sales, purchase returns) cannot be reversed here — use that document's own reverse/return action so the document and the General Ledger stay in sync.
+- **Verify Ledger Reconciliation:** Click **Verify Ledger Reconciliation** at the top right of **Stock Movements** to double-check that every warehouse balance matches the ledger sum with zero discrepancies.
+
+#### F. Manage 12-Month Recurring Services (`Services` & `Dashboard`)
+1. Under **Services** (or `+ New Item` → **Service**), turn on **Recurring service** and keep **12 months** (or pick another period).
+2. Confirming a client **Shipment** or receiving a supplier **Purchase Order** for that service automatically creates a renewal schedule under **Services → Recurring Renewals**.
+3. Check **Dashboard → Upcoming Service Renewals (Next 30 Days & Overdue)** for upcoming renewals, click **Renew (+12m)** after renewal, or export **Reports → Recurring Services & Renewals (12-Mo)**.
+
+> **ERP Phase 1 Active:** Full double-entry Chart of Accounts, General Ledger Journals, Fiscal Period locking, per-warehouse Weighted Average Cost, and one-time CSV Opening Setup are now live under **Accounting & GL** and **Opening Setup**.
+
+#### G. Chart of Accounts, Journals, Fiscal Periods & One-Time CSV Setup (`Accounting & GL` & `Opening Setup`)
+1. Open **Accounting & GL**:
+   - **Chart of Accounts:** Review seeded control accounts (`1000` Cash, `1010` Operating Bank, `1100` AR, `1200` Inventory Asset, `2000` AP, `2100` GRNI, `3000` Opening Balance Equity, `4000` Sales Revenue, `5000` COGS, `6000` Operating Expenses) or add custom accounts (`+ New Account`).
+   - **Journal Entries:** Create balanced double-entry journals (Debits must equal Credits before posting), save drafts, post, or **Reverse** posted entries without deleting history. Only manual and opening-balance journals can be reversed from this screen; journals created by bills, payments, invoices, receipts, returns, transfers or adjustments must be reversed from that document.
+   - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
+   - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
+2. Open **Opening Setup** (one-time go-live onboarding, Admin only):
+   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories/units).
+   - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, notes`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
+   - **3. Opening Account Balances (CSV):** Post opening GL balances as of Go-Live Date (auto-balancing any difference into Opening Balance Equity `3000`).
+
+#### H. Purchasing, Vendor Bills, Bill Payments, Expenses & Purchase Returns (ERP Phase 2)
+1. **PO Receiving to General Ledger (`Purchase Orders`):** Receiving goods on a Purchase Order now automatically posts a balanced GL entry (**Dr Inventory Asset `1200` / Cr GRNI `2100`**). Admin & Inventory Manager users can also authorize over-receiving beyond ordered quantities with a mandatory reason.
+2. **Vendors Directory (`Vendors`):** Track supplier payment terms, tax numbers, and live **Open AP** balances.
+3. **3-Way Matched Vendor Bills & Payments (`Bills & Payables`):**
+   - Load unbilled PO receipts directly into a draft or posted Vendor Bill (**Dr GRNI `2100` / Cr Accounts Payable `2000`**).
+   - If bill unit cost differs from receipt cost, remaining warehouse stock WAC is revalued retroactively and any already-shipped/consumed variance is booked to **Purchase Price Variance (`5200`)**.
+   - Excess billed quantity above unbilled receipts is flagged as a **Qty Discrepancy** and blocked unless an Admin overrides it (**Dr `1300` Unreceived Billed Clearing**).
+   - Record partial or multi-bill payments (**Dr AP `2000` / Cr Cash or Bank**) and check the live **AP (2000) & GRNI (2100) Reconciliation** bar. Posted bills/payments can only be reversed, never edited or deleted.
+4. **QuickBooks Immediate Expenses (`Expenses`):** Record instant paid operating costs (**Dr Expense Account / Cr Bank or Cash**) without going through AP bills, with full reversal support.
+   - Each category line is just **Expense Account / Warehouse / Amount**; what the expense was for goes in the large **Description** box below the lines. Attach the receipt or invoice with **Attach invoice image / PDF**.
+   - Click an **Expense #** to see its description, lines and attachments.
+   - **Edit** a posted expense: changing only the payee name, method, reference or description saves in place. Changing an **amount, account, warehouse, vendor, date or payment account** reverses the original and posts a corrected expense (new number) linked to it; the list shows the original as *Edited → new number*, and attachments move to the corrected expense. Posted journals are never changed.
+5. **Purchase Returns (`Purchase Returns`):** Return damaged/excess stock to a vendor (selecting serial numbers for serialized items). Deducts stock, marks serials as `returned_to_vendor`, and posts compensating **Dr AP / GRNI, Cr Inventory** + credit reduction on linked open bills.
+   - **Credit price is automatic:** returns against a vendor bill are credited at the **billed price**; unbilled returns against a PO receipt clear GRNI at the **receipt cost**. Leave *Credit Price* blank. Only users with `payables:post` (admins) may override the price or record a vendor credit that is not linked to a PO or bill.
+   - Returning billed goods requires selecting the **vendor bill**; the PO receipt line must belong to the same vendor/PO.
+   - Reversing a return that credited Accounts Payable requires `payables:post`.
+6. **Billing before receipt:** if a bill is posted for goods not yet received (approved quantity discrepancy), the later PO receipt automatically settles it (clears *Unbilled Clearing*, any price difference goes to PPV), so the same goods cannot be billed twice. Such a bill can no longer be reversed once those goods have been received — use a purchase return / vendor credit instead.
+
+#### I. Customers, Quotations, Sales Invoices, Customer Payments & Sales Returns (ERP Phase 3)
+1. **Customers Directory (`Customers`):** Maintain customer payment terms, optional Credit Limits, and live **Open AR** balances.
+2. **Quotations / Estimates (`Quotations`):** Build proposals using QuickBooks-style **`+/-`** line controls and line discounts (`-`). Quotations have zero stock/GL impact and convert in one click into Sales Invoices without retyping.
+3. **Sales Invoices & Collections (`Sales Invoices`):**
+   - **Standalone / Quote Invoice:** Posting deducts warehouse stock & serials and posts **Dr Accounts Receivable `1100` / Cr Sales Revenue `4000`** plus **Dr COGS `5000` / Cr Inventory `1200`**.
+   - **Invoice from Confirmed Shipment:** Bills any dispatched shipment via **Invoice from Shipment** (clears `1400 Shipped Not Invoiced` into `5000 COGS` without deducting inventory a second time).
+   - **Credit Limit & Collections:** Admin can override credit-limit blocks with a reason, collect partial or multi-invoice payments (**Dr Bank-Cash / Cr AR `1100`**), and monitor live **AR (1100)** and **SNI (1400)** reconciliation.
+4. **Sales Returns (`Sales Returns`):** Process customer returns with **`+/-`** controls. Good-condition returns restock into inventory at original Invoice COGS; damaged/defective returns stay out of sellable stock and book shrinkage (`5100`). Both issue AR credits with full reversal support.
+
+---
+
+### 11c. Inter-Warehouse Transfers & GL Adjustments (Phase 4)
+1. **Stock Transfers (`Stock Transfers`):** Inter-warehouse stock moves follow a controlled **Draft &rarr; Dispatch &rarr; In-Transit &rarr; Receive** workflow using **`+/-`** steppers and barcode/serial scanning:
+   - **Dispatch:** Deducts stock from the Source warehouse at Source WAC and debits **`1210 Inventory In-Transit`** (preserving Source WAC).
+   - **Partial / Full Receive:** Scan arriving serials or adjust quantities with **`+/-`** to receive into Destination physical stock, recalculate Destination moving weighted-average cost, and clear `1210`.
+   - **Close / Write-off Shortfall:** Managers/Admins can close missing quantities with a mandatory audit reason (`Dr 5100 Inventory Adjustment & Shrinkage / Cr 1210 Inventory In-Transit`); lost serials are marked `scrapped`.
+   - **Cancel before Receipt:** Unreceived in-transit transfers can be cancelled and returned to the Source warehouse cleanly.
+2. **Stock Adjustments (`Stock Adjustments`):** Preserves Maker-Checker approval (Managers request, Admins approve & post to GL). Includes QuickBooks **`+/-`** steppers, barcode scanning, GL Offset Account selection (defaults to `5100 Inventory Adjustment & Shrinkage`, or non-control accounts such as `6000 Operating Expenses` for internal use), and full Admin Reversal. Every stock adjustment goes through this request → approve flow (the old direct `POST /api/inventory/adjust` shortcut was removed).
+
+---
+
+### 11d. Banking, Reconcile, Recurring Transactions & Fixed Assets (Phase 5)
+Bank feeds / online banking import and sales tax are **not** part of this phase — bank activity is entered manually.
+
+1. **Bank Transactions (`Bank Transactions`):** Pick a bank or cash account (any GL account of subtype *Cash / Bank*, e.g. `1010 Operating Bank`) to see its register with a running balance and each line's state (*Uncleared*, *Cleared*, *Reconciled*). It shows every posting that touched the account — bill payments, customer receipts, expenses and manual journals included.
+   - **Deposit** (Dr Bank / Cr chosen account), **Withdrawal** (Dr chosen account / Cr Bank) or **Transfer** between two bank/cash accounts. Control accounts (AR, AP, Inventory, GRNI…) are blocked — use invoices, bills and payments for those.
+   - Posted bank transactions are never edited; use **Reverse** (blocked once the line has been reconciled — void the reconciliation first).
+   - Admins post; Inventory Managers can view.
+2. **Reconcile (`Reconcile`):** Start a reconciliation with the statement end date and ending balance, tick the lines that appear on the statement, and **Finish** when the difference is `0.00`. Ticked lines become *Reconciled*. Only one reconciliation per account can be in progress; only the most recent completed one can be voided (which un-reconciles its lines).
+3. **Recurring Transactions (`Recurring Transactions`):** Save a template for a **journal entry**, **vendor bill** or **sales invoice** with a schedule (daily / weekly / monthly / yearly, every *N*, optional end date or number of occurrences).
+   - When due, the system creates a **draft** — nothing posts by itself. Someone with posting rights reviews and posts the draft from the usual Journals / Bills / Sales Invoices page.
+   - Drafts are created when an Admin clicks **Run due now**, or by the scheduled command `uv run python -m app.cli run-recurring` (run it daily from Task Scheduler / cron; `--as-of YYYY-MM-DD` optional). Missed occurrences are caught up in order and never duplicated.
+   - Templates can be paused, resumed or ended; a template can only be deleted before it has created anything. Errors (e.g. a closed period) are shown on the template and retried next run.
+   - The scheduled command creates drafts in the name of the template's creator, and only while that user is still active and allowed to create that document type. If the creator leaves, recreate the template under an active user.
+4. **Fixed Assets (`Fixed Assets`):**
+   - **New asset:** name, category, tag, location, cost, salvage value, useful life (months), acquisition date and optional in-service date. Accounts default to `1500 Fixed Assets`, `1550 Accumulated Depreciation`, `6200 Depreciation Expense`.
+     - *Post journal now:* Dr Fixed Assets / Cr the account it was paid from (bank / cash), or `3000 Opening Balance Equity` for assets owned before go-live. Imported assets can carry opening accumulated depreciation and the month it covers.
+     - *Already recorded:* use when the purchase was entered as a vendor bill (bill line to `1500`) — no extra journal is posted. Assets bought on credit should be entered this way.
+   - **Depreciation:** straight-line, monthly, starting with the in-service month (full-month convention); the last month absorbs rounding so the total always equals cost − salvage. **Run depreciation** (Admin) previews and then posts every pending month up to the chosen month end — one journal per month (Dr `6200` / Cr `1550`). Months already posted are skipped, so running it twice is safe. A run can be reversed (latest month per asset only).
+   - **Dispose / sell:** first depreciate through the month before disposal. Enter the date and any sale proceeds (and the bank account they went to). The system removes cost and accumulated depreciation and books the difference to `4900 Gain / Loss on Asset Disposal`. **Undo disposal** reverses this.
+   - **Void:** for assets entered by mistake with no depreciation posted; reverses the acquisition journal.
+   - Admins create, depreciate and dispose; Inventory Managers can view the register and schedules.
+
+
+---
+
+### 11e. Quick Sale & Financial Reports (Phase 6)
+1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
+   - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Adjust quantity with **`+/-`** and edit the price if needed. Serialized items need one serial number per unit.
+   - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due.
+   - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
+   - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
+2. **Financial Reports (`Financial Reports`):** computed live from posted journals; each report has **CSV** and **Print**.
+   - **Profit & Loss** (date range): Income − Cost of Goods Sold = Gross Profit; − Expenses = Operating Profit; ± Other Income (e.g. `4900` disposal gains/losses) = Net Income.
+   - **Balance Sheet** (as of a date): Assets = Liabilities + Equity, with a balanced/unbalanced check. There are no year-end closing entries: profit from earlier fiscal years is shown inside Retained Earnings and this year's profit as *Net Income (current year)*.
+   - **Trial Balance** (as of a date): debit/credit balance of every account; totals must match.
+   - **Account Ledger** (account + date range): opening balance, every posting with its source document, running balance.
+   - **AR Aging / AP Aging**: what customers owe and what you owe vendors, by days past due (Current, 1–30, 31–60, 61–90, over 90), with unapplied credits (unused returns / vendor credits). The badge confirms the total ties to the `1100` / `2000` control account. Aging uses today's open balances, aged as of the chosen date.
+   - **Sales by Customer / Sales by Item** (date range): sales, returns, net sales, COGS, gross profit and margin.
+   - **Purchases by Vendor** (date range): posted bills, vendor-linked expenses, returns, net purchases, payments made in the period and the current open balance.
+   - Access: statements and the ledger need accounting access (Admin, Inventory Manager); AR reports need sales access, AP reports payables access.
+3. **CSV safety:** exported cells that begin with `=`, `+`, `-` or `@` (and are not plain numbers) are prefixed with `'` so spreadsheet programs do not run them as formulas.
+
+### 11f. Adding a Missing Vendor, Customer, Item, Account or Warehouse From a Dropdown
+If what you need is not in a dropdown, you do not have to leave the screen:
+1. Pick **`+ Add new …`** at the bottom of the dropdown, or click the **`+`** button next to it.
+2. Fill in the short form and click **Save & select**. The new record is created and selected in that dropdown; the form you were filling in keeps everything you had already entered.
+3. It is a normal record, saved the same way as from its own screen, with the same checks (e.g. duplicate SKU or account code is refused) and audit trail. It appears straight away in its home screen and in every other dropdown:
+
+| Created from a… | Appears in | Who can add |
+| --- | --- | --- |
+| Vendor dropdown (Bills, Bill Payments, Expenses, Purchase Orders, Purchase Returns, Fixed Assets, Recurring) | **Vendors** | Admin, Inventory Manager, Operator |
+| Customer dropdown (Quotations, Sales Invoices, Customer Payments, Quick Sale, Recurring) | **Customers** | Admin, Inventory Manager, Operator |
+| Item dropdown (Purchase Orders, Quotations / Invoices lines, Stock Adjustments, BOMs, Services, Recurring) | **Inventory** (item catalogue), with zero stock | Users with item edit rights |
+| Account dropdown (Journal Entries, Banking, Expenses, Bills, Stock Adjustments, Fixed Assets, Recurring, payment / deposit accounts) | **Chart of Accounts** | Admin |
+| Warehouse / location dropdown (Invoices, Quotations, Quick Sale, Sales Returns, Expenses, Transfers destination, Fixed Assets) | **Users & Settings → Locations** | Users with location edit rights |
+
+Notes:
+- The quick form only asks for the essentials (e.g. vendor name, phone, email, terms; item SKU, name, type, unit, cost, price). Add addresses, categories, barcodes and other details later on the record's own screen.
+- Each dropdown only offers what it can use: a bank/payment account field creates a **Cash / Bank** account, a fixed-asset account field creates a **Fixed Asset** account, a "factory module" field creates a factory module, and so on. Control accounts (Accounts Receivable/Payable, Inventory, GRNI and similar) are never created from a dropdown — set those up in Chart of Accounts.
+- The option is hidden if your role cannot create that kind of record, and in pickers that only list items already in stock (e.g. BOM lines with *In-Stock Only* ticked, transfer and return item pickers), since a new item has no stock yet. Document pickers (purchase orders, bills, invoices) and report filters do not have it.
+
+### 11g. Advance Payments on Purchase Orders
+You can pay a vendor part (or all) of a purchase order up front and settle the rest when the bill arrives. Admins and Inventory Managers can record advances.
+
+**Paying an advance with a new order**
+1. On **Purchase Orders → New Purchase Order**, pick a saved vendor and add the lines.
+2. Tick **Pay an advance with this order** in the *Advance Payment* card. Enter the amount (or click 25% / 50% / 100%), the bank or cash account it was **Paid from**, the date, method and reference.
+3. Click **Place Order & Pay Advance**. The order is placed and the advance is posted in one step. (Draft orders cannot carry an advance — save as draft first and record the advance from the order page once it is placed.)
+
+**Paying an advance on an existing order**
+Open the order. The **Payments & Advances** card shows *Order total*, *Advance paid*, *Applied to bills*, *Unused advance*, *Paid on bills* and *Due*. Click **Record Advance** (available while the order is Ordered, Partially Received or Received).
+
+**Rules and figures**
+- *Due* = order total − unused advances − everything paid or credited on the order's posted bills (advances applied to a bill count once). It is never below zero. The Purchase Orders list shows the **Advance** and **Due** for every order.
+- A new advance can never be more than the current *Due*, so total advances never exceed the order total and you cannot pre-pay an order whose bill is already paid.
+- Each advance gets a number (`QST-ADV-…`) and posts **Dr 1450 Advances to Vendors / Cr Bank**.
+- When a bill for that order is posted, unused advances are applied to it automatically (oldest first): **Dr Accounts Payable / Cr 1450**, so the bill's balance due drops by the advance. Untick **Apply PO advance** in the bill or *Post* dialog to keep the advance for a later bill. The bill details list the advances applied.
+- **Un-apply** (on the order's advance list) undoes an application and puts the amount back on the advance and on the bill's balance due.
+- **Refund** records the vendor returning the whole unused amount of an advance (**Dr Bank / Cr 1450**); it can be done once per advance.
+- **Reverse** cancels an advance recorded by mistake. It is only possible while the advance has not been applied or refunded.
+- An order cannot be cancelled while it still holds an unused advance — refund or reverse it first. A bill that has advances applied cannot be reversed until they are un-applied.
+- **Vendors** shows each vendor's open (unused) advances, and the Bills page checks that account 1450 agrees with the open advances.
+
+**From receiving to paying (the normal flow)**
+Purchase order → **Receive Goods** → vendor bill → bill payment. Receiving puts stock in and creates the liability for goods not yet billed (GRNI); the bill turns that into Accounts Payable; the payment settles it.
+1. On the order, click **Receive Goods** and **Confirm Stock Receipt**.
+2. A *Goods received* prompt appears. Click **Create Vendor Bill** to open a new bill already filled in from the order: vendor, order, the received-but-unbilled lines and the supplier invoice ref you typed when receiving. Click **Later** if the vendor's invoice has not arrived yet; use **Create Vendor Bill** on the order whenever it does.
+3. Check the lines against the vendor's invoice and **Save & Post Bill**. Unused advances are applied automatically.
+4. If the bill still has a balance, a *Bill posted* prompt offers **Pay Now** (opens the payment form for that bill) or **Pay Later** (pay it from **Bill Payments** by its due date).
+
+### 11h. Invoice Images, Attachments & the Documents Folder
+**Attaching files**
+- **Vendor bills:** in *New Vendor Bill*, click **Attach invoice image / PDF** under *Vendor Invoice #*. Files can also be added or removed later in the bill's detail view (even after posting: attachments don't change the accounting).
+- **Expenses:** in the expense form or the expense detail.
+- **Sales invoices:** in the invoice detail (**Documents**).
+- Accepted: photos/scans (JPG, PNG, WebP, GIF, BMP, TIFF) and PDF, up to 15 MB each, 20 per document.
+
+**Image optimization:** every image is converted to **WebP**, turned upright (phone rotation), shrunk to at most 2400 px on the long side and stripped of metadata, typically a fraction of the original size while staying readable. PDFs are stored unchanged. The tile shows the new size and the original.
+
+**Documents folder (`Reports → Documents`):** files are organised by **month → Clients / Vendors → party**, using the document's date (bill / expense / invoice date):
+```
+December 2026
+  Clients / Bengal Retail Ltd / QST-INV-000040_….pdf
+  Vendors / DESCO / QST-EXP-000006_….webp
+```
+Click a folder to see its files; click a file to open it, or its number to open the bill / expense / invoice. Bills and expenses go under **Vendors** (an expense without a saved vendor uses the payee name), sales invoices under **Clients**.
+
+**Who sees what:** everyone with access to bills (`payables`), expenses or sales invoices sees those documents' files; uploading and removing needs the matching write permission. Removing a file hides it everywhere but keeps it on the server for the audit log.
+
+**Server & backups:** files live in the `attachments` Docker volume (`qistara_attachments` on the production server: create it once with `docker volume create qistara_attachments`). The backup scripts now save a `qistara_attachments_<date>.tar.gz` next to the database dump; restore it with `docker compose exec -T backend tar xzf - -C /app/data < qistara_attachments_<date>.tar.gz`.

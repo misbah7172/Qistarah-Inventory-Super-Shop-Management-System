@@ -1,0 +1,142 @@
+"""Inter-warehouse stock transfer schemas (Dispatch -> In-Transit -> Receive / Shortfall)."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, Field
+
+
+class StockTransferLineCreate(BaseModel):
+    item_id: uuid.UUID
+    quantity: Decimal = Field(gt=Decimal("0"))
+    serial_numbers: list[str] = Field(default_factory=list)
+
+
+class StockTransferCreateRequest(BaseModel):
+    source_location_id: uuid.UUID
+    dest_location_id: uuid.UUID
+    transfer_date: date | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+    dispatch_immediately: bool = False
+    lines: list[StockTransferLineCreate] = Field(min_length=1, max_length=200)
+
+
+class StockTransferReceiveLineInput(BaseModel):
+    transfer_line_id: uuid.UUID
+    quantity_received: Decimal = Field(gt=Decimal("0"))
+    serial_numbers: list[str] = Field(default_factory=list)
+
+
+class StockTransferReceiveRequest(BaseModel):
+    received_date: date | None = None
+    notes: str | None = Field(default=None, max_length=500)
+    lines: list[StockTransferReceiveLineInput] = Field(min_length=1, max_length=200)
+
+
+class StockTransferShortfallCloseRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class StockTransferCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class StockTransferLineOut(BaseModel):
+    id: uuid.UUID
+    item_id: uuid.UUID
+    item_sku: str
+    item_name: str
+    unit_of_measure: str
+    is_serialized: bool
+    quantity_requested: Decimal
+    quantity_dispatched: Decimal
+    quantity_received: Decimal
+    quantity_shortfall: Decimal
+    quantity_remaining: Decimal
+    unit_cost: Decimal
+    line_dispatched_value: Decimal
+    requested_serials: list[str]
+    dispatched_serials: list[str]
+    received_serials: list[str]
+    shortfall_serials: list[str]
+    dispatch_movement_id: uuid.UUID | None = None
+
+
+class StockTransferReceiptLineOut(BaseModel):
+    id: uuid.UUID
+    transfer_line_id: uuid.UUID
+    item_id: uuid.UUID
+    item_sku: str
+    item_name: str
+    quantity_received: Decimal
+    unit_cost: Decimal
+    received_serials: list[str]
+    stock_movement_id: uuid.UUID | None = None
+
+
+class StockTransferReceiptOut(BaseModel):
+    id: uuid.UUID
+    receipt_number: str
+    received_date: date
+    received_by: uuid.UUID
+    received_by_username: str
+    notes: str | None = None
+    journal_entry_id: uuid.UUID | None = None
+    created_at: datetime
+    lines: list[StockTransferReceiptLineOut] = Field(default_factory=list)
+
+
+class StockTransferOut(BaseModel):
+    id: uuid.UUID
+    transfer_number: str
+    source_location_id: uuid.UUID
+    source_location_code: str
+    source_location_name: str
+    dest_location_id: uuid.UUID
+    dest_location_code: str
+    dest_location_name: str
+    status: str
+    transfer_date: date
+    notes: str | None = None
+    shortfall_reason: str | None = None
+    cancel_reason: str | None = None
+    total_dispatched_value: Decimal
+    total_received_value: Decimal
+    total_shortfall_value: Decimal
+    dispatch_journal_entry_id: uuid.UUID | None = None
+    shortfall_journal_entry_id: uuid.UUID | None = None
+    cancel_journal_entry_id: uuid.UUID | None = None
+    created_by: uuid.UUID
+    created_by_username: str
+    dispatched_by: uuid.UUID | None = None
+    dispatched_by_username: str | None = None
+    dispatched_at: datetime | None = None
+    shortfall_closed_by: uuid.UUID | None = None
+    shortfall_closed_by_username: str | None = None
+    shortfall_closed_at: datetime | None = None
+    cancelled_by: uuid.UUID | None = None
+    cancelled_by_username: str | None = None
+    cancelled_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    lines: list[StockTransferLineOut] = Field(default_factory=list)
+    receipts: list[StockTransferReceiptOut] = Field(default_factory=list)
+
+
+class InTransitQtyDiscrepancy(BaseModel):
+    item_id: uuid.UUID
+    item_sku: str
+    location_id: uuid.UUID
+    location_code: str
+    balance_in_transit: Decimal
+    open_transfers_qty: Decimal
+    difference: Decimal
+
+
+class TransferReconciliationOut(BaseModel):
+    is_reconciled: bool
+    in_transit_gl_balance: Decimal
+    in_transit_subledger_value: Decimal
+    gl_variance: Decimal
+    quantity_discrepancies: list[InTransitQtyDiscrepancy] = Field(default_factory=list)

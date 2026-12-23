@@ -1,0 +1,553 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
+import { useState } from "react";
+
+import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/features/auth/useAuth";
+import { ApiError, apiRequest } from "@/lib/api";
+import { useCurrency } from "@/lib/currency";
+import type {
+  CustomerSummary,
+  Location,
+  SalesInvoiceDetail,
+  SalesInvoiceSummary,
+  SalesReturnOut,
+} from "@/types/api";
+
+interface SalesReturnRowDraft {
+  sales_invoice_line_id: string;
+  item_sku: string;
+  item_name: string;
+  is_serialized: boolean;
+  max_qty: number;
+  qty: string;
+  return_unit_price: string;
+  condition: "good_condition" | "damaged" | "defective";
+  serials_csv: string;
+  shipped_serials: string[];
+}
+
+export function SalesReturnsPage() {
+  const { hasPermission } = useAuth();
+  const { symbol } = useCurrency();
+  const queryClient = useQueryClient();
+  const canReturn = hasPermission("sales_returns:write");
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<SalesReturnOut | null>(null);
+  const [reverseReason, setReverseReason] = useState("");
+
+  const [customerId, setCustomerId] = useState("");
+  const [invoiceId, setInvoiceId] = useState("");
+  const [locationId, setLocationId] = useState("");
+  const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reason, setReason] = useState("");
+  const [rows, setRows] = useState<SalesReturnRowDraft[]>([]);
+
+  const returnsQuery = useQuery({
+    queryKey: ["sales", "returns"],
+    queryFn: () => apiRequest<SalesReturnOut[]>("/sales/returns"),
+  });
+
+  const customersQuery = useQuery({
+    queryKey: ["sales", "customers"],
+    queryFn: () => apiRequest<CustomerSummary[]>("/sales/customers"),
+    enabled: createOpen,
+  });
+
+  const invoicesQuery = useQuery({
+    queryKey: ["sales", "invoices", customerId],
+    queryFn: () =>
+      apiRequest<SalesInvoiceSummary[]>(
+        `/sales/invoices${customerId ? `?customer_id=${encodeURIComponent(customerId)}` : ""}`
+      ),
+    enabled: createOpen && Boolean(customerId),
+  });
+
+  const locationsQuery = useQuery({
+    queryKey: ["locations"],
+    queryFn: () => apiRequest<Location[]>("/locations"),
+    enabled: createOpen,
+  });
+
+  const loadInvoiceLines = async (id: string) => {
+    setInvoiceId(id);
+    if (!id) {
+      setRows([]);
+      return;
+    }
+    const detail = await apiRequest<SalesInvoiceDetail>(`/sales/invoices/${id}`);
+    setLocationId(detail.location_id);
+    setRows(
+      detail.lines
+        .filter((ln) => Number(ln.quantity_returnable) > 0)
+        .map((ln) => ({
+          sales_invoice_line_id: ln.id,
+          item_sku: ln.item_sku,
+          item_name: ln.item_name,
+          is_serialized: ln.is_serialized,
+          max_qty: Number(ln.quantity_returnable),
+          qty: "0",
+          return_unit_price: (Number(ln.line_total) / Math.max(1, Number(ln.quantity))).toFixed(2),
+          condition: "good_condition",
+          serials_csv: "",
+          shipped_serials: ln.serial_numbers,
+        }))
+    );
+  };
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ["sales"] });
+    queryClient.invalidateQueries({ queryKey: ["accounting"] });
+    queryClient.invalidateQueries({ queryKey: ["balances"] });
+    queryClient.invalidateQueries({ queryKey: ["items"] });
+    queryClient.invalidateQueries({ queryKey: ["movements"] });
+    queryClient.invalidateQueries({ queryKey: ["serials"] });
+  };
+
+  const createMut = useMutation<SalesReturnOut, ApiError>({
+    mutationFn: () =>
+      apiRequest<SalesReturnOut>("/sales/returns", {
+        method: "POST",
+        body: JSON.stringify({
+          customer_id: customerId,
+          sales_invoice_id: invoiceId,
+          location_id: locationId || null,
+          return_date: returnDate || null,
+          reason: reason.trim(),
+          lines: rows
+            .filter((r) => (Number(r.qty) || 0) > 0)
+            .map((r) => ({
+              sales_invoice_line_id: r.sales_invoice_line_id,
+              quantity: r.qty,
+              return_unit_price: r.return_unit_price || null,
+              condition: r.condition,
+              serial_numbers: r.serials_csv
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean),
+            })),
+        }),
+      }),
+    onSuccess: () => {
+      setCreateOpen(false);
+      invalidateAll();
+    },
+  });
+
+  const reverseMut = useMutation<SalesReturnOut, ApiError>({
+    mutationFn: () =>
+      apiRequest<SalesReturnOut>(`/sales/returns/${reverseTarget?.id}/reverse`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reverseReason.trim() }),
+      }),
+    onSuccess: () => {
+      setReverseTarget(null);
+      setReverseReason("");
+      invalidateAll();
+    },
+  });
+
+  const eligibleInvoices = (invoicesQuery.data ?? []).filter(
+    (inv) => inv.status === "posted" || inv.status === "partially_paid" || inv.status === "paid"
+  );
+  const returns = returnsQuery.data ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+            <CornerDownLeft className="h-5 w-5" />
+            Sales Returns &amp; Credit Memos
+          </h1>
+        </div>
+        {canReturn && (
+          <Button
+            onClick={() => {
+              setCustomerId("");
+              setInvoiceId("");
+              setReason("");
+              setRows([]);
+              setCreateOpen(true);
+            }}
+          >
+            <Plus className="h-4 w-4" />
+            New Sales Return
+          </Button>
+        )}
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Return #</TableHead>
+                <TableHead>Customer / Invoice</TableHead>
+                <TableHead>Date / Location</TableHead>
+                <TableHead>Returned Items &amp; Condition</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Credit Total</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {returns.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                    No sales returns recorded yet.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                returns.map((ret) => (
+                  <TableRow key={ret.id}>
+                    <TableCell className="font-mono text-xs font-semibold">
+                      {ret.return_number}
+                    </TableCell>
+                    <TableCell>
+                      <div className="font-medium">{ret.customer_name}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {ret.invoice_number}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="font-mono">{ret.return_date}</div>
+                      <Badge variant="outline">{ret.location_code}</Badge>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {ret.lines.map((ln) => (
+                        <div key={ln.id}>
+                          <span className="font-mono">{ln.item_sku}</span> x{" "}
+                          {formatNumber(ln.quantity)} —{" "}
+                          <span className="capitalize">{ln.condition.replace(/_/g, " ")}</span>
+                          {ln.serial_numbers.length > 0 && (
+                            <span className="text-muted-foreground">
+                              {" "}
+                              [{ln.serial_numbers.join(", ")}]
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={ret.status === "reversed" ? "destructive" : "default"}
+                        className="capitalize"
+                      >
+                        {ret.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right font-mono font-semibold">
+                      {formatCurrency(ret.total_amount, symbol)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {canReturn && ret.status === "posted" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-destructive"
+                          onClick={() => {
+                            setReverseTarget(ret);
+                            setReverseReason("");
+                          }}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reverse
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Record Sales Return / Credit Memo</DialogTitle>
+            <DialogDescription>
+              Use +/- buttons to choose return quantities from a posted Invoice.
+            </DialogDescription>
+          </DialogHeader>
+          {createMut.isError && <Alert variant="destructive">{createMut.error.message}</Alert>}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div className="space-y-1">
+                <Label>Customer *</Label>
+                <Select
+                  value={customerId}
+                  onChange={(e) => {
+                    setCustomerId(e.target.value);
+                    setInvoiceId("");
+                    setRows([]);
+                  }}
+                >
+                  <option value="">Select customer...</option>
+                  {(customersQuery.data ?? []).map((c) => (
+                    <option key={c.recipient.id} value={c.recipient.id}>
+                      {c.recipient.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>Posted Invoice *</Label>
+                <Select value={invoiceId} onChange={(e) => void loadInvoiceLines(e.target.value)}>
+                  <option value="">Select invoice...</option>
+                  {eligibleInvoices.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.invoice_number} ({formatCurrency(inv.total, symbol)})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>Restock Warehouse</Label>
+                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                  {(locationsQuery.data ?? []).map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.code} — {loc.name}
+                    </option>
+                  ))}
+                </LocationQuickAddSelect>
+              </div>
+              <div className="space-y-1">
+                <Label>Return Date</Label>
+                <Input
+                  type="date"
+                  value={returnDate}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Return Reason *</Label>
+              <Input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Customer returned unused item / defective screen..."
+              />
+            </div>
+
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Invoice Line</TableHead>
+                  <TableHead className="w-36 text-center">Return Qty (-/+)</TableHead>
+                  <TableHead className="w-44">Condition</TableHead>
+                  <TableHead className="w-28 text-right">Credit Price</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">
+                      Select a Customer and Posted Invoice above to load returnable items.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  rows.map((r, i) => (
+                    <TableRow key={r.sales_invoice_line_id}>
+                      <TableCell className="space-y-1 text-xs">
+                        <div className="font-medium">
+                          <span className="font-mono">{r.item_sku}</span> — {r.item_name} (Max:{" "}
+                          {r.max_qty})
+                        </div>
+                        {r.is_serialized && (
+                          <Input
+                            className="h-7 font-mono text-xs"
+                            placeholder={`Serials (${r.shipped_serials.join(", ")})`}
+                            value={r.serials_csv}
+                            onChange={(e) =>
+                              setRows((prev) =>
+                                prev.map((x, idx) =>
+                                  idx === i ? { ...x, serials_csv: e.target.value } : x
+                                )
+                              )
+                            }
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 w-8 px-0"
+                            onClick={() =>
+                              setRows((prev) =>
+                                prev.map((x, idx) =>
+                                  idx === i
+                                    ? {
+                                        ...x,
+                                        qty: String(Math.max(0, (Number(x.qty) || 0) - 1)),
+                                      }
+                                    : x
+                                )
+                              )
+                            }
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </Button>
+                          <Input
+                            type="number"
+                            min="0"
+                            max={r.max_qty}
+                            step="any"
+                            className="h-8 w-16 px-1 text-center font-mono text-xs"
+                            value={r.qty}
+                            onChange={(e) =>
+                              setRows((prev) =>
+                                prev.map((x, idx) => (idx === i ? { ...x, qty: e.target.value } : x))
+                              )
+                            }
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 w-8 px-0"
+                            onClick={() =>
+                              setRows((prev) =>
+                                prev.map((x, idx) =>
+                                  idx === i
+                                    ? {
+                                        ...x,
+                                        qty: String(
+                                          Math.min(x.max_qty, (Number(x.qty) || 0) + 1)
+                                        ),
+                                      }
+                                    : x
+                                )
+                              )
+                            }
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Select
+                          value={r.condition}
+                          onChange={(e) =>
+                            setRows((prev) =>
+                              prev.map((x, idx) =>
+                                idx === i
+                                  ? {
+                                      ...x,
+                                      condition: e.target.value as SalesReturnRowDraft["condition"],
+                                    }
+                                  : x
+                              )
+                            )
+                          }
+                        >
+                          <option value="good_condition">Good (Restock)</option>
+                          <option value="damaged">Damaged (Shrinkage)</option>
+                          <option value="defective">Defective (Shrinkage)</option>
+                        </Select>
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="any"
+                          className="text-right font-mono text-xs"
+                          value={r.return_unit_price}
+                          onChange={(e) =>
+                            setRows((prev) =>
+                              prev.map((x, idx) =>
+                                idx === i ? { ...x, return_unit_price: e.target.value } : x
+                              )
+                            )
+                          }
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                !customerId ||
+                !invoiceId ||
+                reason.trim().length < 3 ||
+                rows.every((r) => (Number(r.qty) || 0) <= 0) ||
+                createMut.isPending
+              }
+              onClick={() => createMut.mutate()}
+            >
+              {createMut.isPending ? "Processing..." : "Confirm Sales Return"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(reverseTarget)} onOpenChange={(o) => !o && setReverseTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reverse Sales Return — {reverseTarget?.return_number}</DialogTitle>
+            <DialogDescription>
+              Reverses stock restoration, serial statuses, AR credit, and GL journals.
+            </DialogDescription>
+          </DialogHeader>
+          {reverseMut.isError && <Alert variant="destructive">{reverseMut.error.message}</Alert>}
+          <Textarea
+            placeholder="Reason for reversal..."
+            value={reverseReason}
+            onChange={(e) => setReverseReason(e.target.value)}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReverseTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={reverseReason.trim().length < 3 || reverseMut.isPending}
+              onClick={() => reverseMut.mutate()}
+            >
+              Confirm Reversal
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

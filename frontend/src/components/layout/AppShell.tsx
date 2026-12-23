@@ -1,0 +1,107 @@
+import { LogOut, Menu, QrCode, X } from "lucide-react";
+import { useState } from "react";
+import { NavLink, Outlet } from "react-router-dom";
+
+import { SidebarNav } from "@/components/layout/SidebarNav";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useAuth } from "@/features/auth/useAuth";
+
+export function AppShell() {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { user, logout, isLoggingOut } = useAuth();
+
+  return (
+    <div className="flex min-h-screen bg-background text-foreground">
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden w-60 shrink-0 border-r bg-card sticky top-0 h-screen md:flex md:flex-col">
+        <div className="flex h-14 items-center border-b px-4">
+          <div className="flex flex-col">
+            <span className="text-sm font-bold tracking-tight">Qistara Inventory</span>
+            <span className="text-[11px] text-muted-foreground">Operations &amp; Traceability</span>
+          </div>
+        </div>
+        <nav className="flex-1 space-y-1 overflow-y-auto overscroll-contain p-3" aria-label="Main navigation">
+          <SidebarNav />
+        </nav>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="no-print fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-foreground/30"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 flex w-64 flex-col border-r bg-card">
+            <div className="flex h-14 items-center justify-between border-b px-4">
+              <span className="text-sm font-bold">Qistara Inventory</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close navigation menu"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <nav className="flex-1 space-y-1 overflow-y-auto overscroll-contain p-3">
+              <SidebarNav onNavigate={() => setMobileMenuOpen(false)} />
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="no-print flex h-14 items-center justify-between border-b bg-card px-4 md:px-6">
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="md:hidden"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+            >
+              <Menu className="h-4 w-4" />
+            </Button>
+            <span className="hidden text-sm font-medium text-muted-foreground sm:inline">
+              Internal Inventory &amp; Manufacturing System
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <NavLink to="/scanner">
+              <Button variant="outline" size="sm">
+                <QrCode className="h-3.5 w-3.5" />
+                Quick Scan
+              </Button>
+            </NavLink>
+            {user && (
+              <div className="flex items-center gap-2 border-l pl-3">
+                <div className="hidden text-right sm:block">
+                  <div className="text-xs font-medium leading-tight">{user.full_name}</div>
+                  <div className="text-[11px] text-muted-foreground">{user.username}</div>
+                </div>
+                <Badge variant="outline" className="capitalize">
+                  {user.role.replace("_", " ")}
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={logout}
+                  disabled={isLoggingOut}
+                  title="Sign out"
+                >
+                  <LogOut className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
+          </div>
+        </header>
+        <main className="flex-1 p-4 md:p-6">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,153 @@
+"""ORM models package. Import all models here so Alembic discovers metadata."""
+
+from app.core.database import Base
+from app.models.accounting import (
+    Account,
+    AccountingPeriod,
+    FiscalYear,
+    JournalEntry,
+    JournalLine,
+    OpeningImportBatch,
+)
+from app.models.attachments import DocumentAttachment
+from app.models.auth import LoginAttempt, User, UserSession
+from app.models.banking import BankReconciliation, BankReconciliationLine, BankTransaction
+from app.models.barcode import Barcode
+from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
+from app.models.catalogue import Category, InventoryItem, Location
+from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
+from app.models.fixed_assets import DepreciationEntry, DepreciationRun, FixedAsset
+from app.models.inventory import InventoryBalance, StockMovement
+from app.models.manufacturing import (
+    AssemblyBatch,
+    AssemblyConsumption,
+    IdempotencyKey,
+    SerialGenealogy,
+    SerialSequence,
+    SerialUnit,
+)
+from app.models.payables import (
+    Expense,
+    ExpenseLine,
+    PurchaseReturn,
+    PurchaseReturnLine,
+    VendorBill,
+    VendorBillLine,
+    VendorPayment,
+    VendorPaymentAllocation,
+)
+from app.models.purchasing import (
+    PurchaseOrder,
+    PurchaseOrderItem,
+    PurchaseOrderReceipt,
+    PurchaseOrderReceiptLine,
+)
+from app.models.recurring import RecurringRun, RecurringTemplate
+from app.models.sales import (
+    CustomerPayment,
+    CustomerPaymentAllocation,
+    Quotation,
+    QuotationLine,
+    SalesInvoice,
+    SalesInvoiceLine,
+    SalesReturn,
+    SalesReturnLine,
+)
+from app.models.service_subscription import ServiceSubscription
+from app.models.settings import AuditLog, SystemSetting
+from app.models.shipment import (
+    Recipient,
+    RecipientAddress,
+    Shipment,
+    ShipmentItem,
+    ShipmentReturn,
+    ShipmentReturnItem,
+    ShipmentSerial,
+    ShipmentTrackingEvent,
+)
+from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.transfer import (
+    StockTransfer,
+    StockTransferLine,
+    StockTransferReceipt,
+    StockTransferReceiptLine,
+)
+from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
+
+__all__ = [
+    "DepreciationEntry",
+    "DepreciationRun",
+    "FixedAsset",
+    "RecurringRun",
+    "RecurringTemplate",
+    "Account",
+    "BankReconciliation",
+    "BankReconciliationLine",
+    "BankTransaction",
+    "AccountingPeriod",
+    "AssemblyBatch",
+    "AssemblyConsumption",
+    "AuditLog",
+    "Barcode",
+    "Base",
+    "BomHeader",
+    "BomLine",
+    "Category",
+    "CustomerPayment",
+    "CustomerPaymentAllocation",
+    "DisassemblyRecord",
+    "DisassemblyRecovery",
+    "Expense",
+    "ExpenseLine",
+    "FactoryModuleComposition",
+    "FiscalYear",
+    "IdempotencyKey",
+    "InventoryBalance",
+    "InventoryItem",
+    "JournalEntry",
+    "JournalLine",
+    "Location",
+    "LoginAttempt",
+    "OpeningImportBatch",
+    "PurchaseOrder",
+    "PurchaseOrderItem",
+    "PurchaseOrderReceipt",
+    "PurchaseOrderReceiptLine",
+    "PurchaseReturn",
+    "PurchaseReturnLine",
+    "Quotation",
+    "QuotationLine",
+    "Recipient",
+    "RecipientAddress",
+    "SalesInvoice",
+    "SalesInvoiceLine",
+    "SalesReturn",
+    "SalesReturnLine",
+    "SerialGenealogy",
+    "SerialSequence",
+    "SerialUnit",
+    "ServiceSubscription",
+    "Shipment",
+    "ShipmentItem",
+    "ShipmentReturn",
+    "ShipmentReturnItem",
+    "ShipmentSerial",
+    "ShipmentTrackingEvent",
+    "StockAdjustment",
+    "StockAdjustmentLine",
+    "StockMovement",
+    "StockTransfer",
+    "StockTransferLine",
+    "StockTransferReceipt",
+    "StockTransferReceiptLine",
+    "VendorAdvance",
+    "DocumentAttachment",
+    "VendorAdvanceApplication",
+    "SystemSetting",
+    "User",
+    "UserSession",
+    "VendorBill",
+    "VendorBillLine",
+    "VendorPayment",
+    "VendorPaymentAllocation",
+]

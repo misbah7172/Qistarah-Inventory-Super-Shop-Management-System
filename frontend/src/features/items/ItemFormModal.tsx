@@ -1,0 +1,1440 @@
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Copy, ExternalLink, GitBranch, Plus, QrCode, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+
+import {
+  CategorySelectField,
+  LocationSelectField,
+  UnitSelectField,
+} from "@/components/common/QuickAddSelects";
+import { SerialInputList } from "@/components/common/SerialInputList";
+import {
+  formatCurrency,
+  formatItemType,
+  formatNumber,
+} from "@/components/common/StockStatusBadge";
+import {
+  bomChildTypes,
+  ItemQuickAddSelect,
+  refreshEntityLists,
+} from "@/components/common/QuickAddEntity";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/features/auth/useAuth";
+import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
+import { ApiError, apiRequest } from "@/lib/api";
+import { useCurrency } from "@/lib/currency";
+import type { QrItemPrefill } from "@/lib/qrItemParser";
+import {
+  PRODUCT_SPEC_PRESETS,
+  SERVICE_SPEC_PRESETS,
+  extractSafeHref,
+  formatSpecLabel,
+  isUrlSpecKey,
+  normalizeSpecKey,
+  normalizeSpecValueOnSave,
+} from "@/lib/specUtils";
+import type {
+  BomHeader,
+  Category,
+  FactoryCompositionLine,
+  InventoryItem,
+  ItemSuggestions,
+  ItemType,
+  ItemWithStock,
+  Location,
+  PaginatedResponse,
+  SystemSetting,
+} from "@/types/api";
+
+interface ItemFormSaveInfo {
+  item: InventoryItem;
+  isNew: boolean;
+  bomLineCount?: number;
+  barcodeLinked?: string;
+  barcodeError?: string;
+  receivedQuantity?: string;
+  receiveError?: string;
+}
+
+interface ItemFormSubmitPayload {
+  values: ItemFormValues;
+  keepOpen?: boolean;
+}
+
+interface ItemFormModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  existingItem?: ItemWithStock | null;
+  cloneFromItem?: ItemWithStock | null;
+  defaultItemType?: ItemType;
+  initialPrefill?: QrItemPrefill | null;
+  onSaved?: (info: ItemFormSaveInfo) => void;
+}
+
+const itemSchema = z.object({
+  sku: z.string().trim().min(1, "SKU is required").max(64),
+  name: z.string().trim().min(1, "Name is required").max(160),
+  item_type: z.enum([
+    "component",
+    "factory_module",
+    "custom_module",
+    "finished_device",
+    "service",
+  ]),
+  category_id: z.string().optional(),
+  brand: z.string().optional(),
+  supplier: z.string().optional(),
+  part_number: z.string().optional(),
+  unit_of_measure: z.string().min(1),
+  min_stock_threshold: z.string().refine((v) => Number(v) >= 0, "Must be >= 0"),
+  unit_cost: z
+    .string()
+    .optional()
+    .refine((v) => !v || (!Number.isNaN(Number(v)) && Number(v) >= 0), "Must be >= 0"),
+  selling_price: z
+    .string()
+    .optional()
+    .refine((v) => !v || (!Number.isNaN(Number(v)) && Number(v) >= 0), "Must be >= 0"),
+  is_serialized: z.boolean(),
+  is_recurring: z.boolean(),
+  billing_period_months: z
+    .string()
+    .optional()
+    .refine(
+      (v) => !v || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 120),
+      "Enter 1 to 120 months"
+    ),
+  description: z.string().optional(),
+  notes: z.string().optional(),
+  qr_barcode_value: z.string().max(128, "Barcode max 128 chars").optional(),
+  initial_quantity: z
+    .string()
+    .optional()
+    .refine(
+      (v) => !v || (!Number.isNaN(Number(v)) && Number(v) >= 0),
+      "Initial quantity must be >= 0"
+    ),
+  initial_location_id: z.string().optional(),
+});
+
+type ItemFormValues = z.infer<typeof itemSchema>;
+
+export function ItemFormModal({
+  open,
+  onOpenChange,
+  existingItem,
+  cloneFromItem,
+  defaultItemType = "component",
+  initialPrefill,
+  onSaved,
+}: ItemFormModalProps) {
+  const { hasPermission } = useAuth();
+  const { symbol } = useCurrency();
+  const queryClient = useQueryClient();
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const skuInputRef = useRef<HTMLInputElement | null>(null);
+  const prevTypeRef = useRef<ItemType>(defaultItemType);
+  const cloneBomAppliedRef = useRef<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [similarSavedNotice, setSimilarSavedNotice] = useState<string | null>(null);
+  const [similarAddedCount, setSimilarAddedCount] = useState(0);
+  const [specRows, setSpecRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [withBom, setWithBom] = useState(false);
+  const [bomInStockOnly, setBomInStockOnly] = useState(false);
+  const [initialSerials, setInitialSerials] = useState<string[]>([]);
+  const [bomLines, setBomLines] = useState<Array<{ child_item_id: string; quantity_per_unit: string }>>([
+    { child_item_id: "", quantity_per_unit: "1" },
+  ]);
+  const [bomNotes, setBomNotes] = useState("");
+  const canWriteBarcodes = hasPermission("barcodes:write");
+  const canReceiveStock = hasPermission("stock:receive");
+  const canWriteBoms = hasPermission("boms:write");
+  const cloneSource = !existingItem ? (cloneFromItem ?? null) : null;
+
+  const categoriesQuery = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => apiRequest<Category[]>("/categories"),
+    enabled: open,
+  });
+
+  const locationsQuery = useQuery({
+    queryKey: ["locations"],
+    queryFn: () => apiRequest<Location[]>("/locations"),
+    enabled: open && !existingItem && canReceiveStock,
+  });
+
+  const childItemsQuery = useQuery({
+    queryKey: ["items", "bom-candidates"],
+    queryFn: () => apiRequest<PaginatedResponse<ItemWithStock>>("/items?page=1&page_size=200"),
+    enabled: open && !existingItem && canWriteBoms,
+  });
+
+  const cloneBomQuery = useQuery({
+    queryKey: ["boms", "clone-source", cloneSource?.id],
+    queryFn: () =>
+      apiRequest<BomHeader[]>(`/boms?output_item_id=${cloneSource?.id}&active_only=true`),
+    enabled:
+      open &&
+      Boolean(cloneSource) &&
+      canWriteBoms &&
+      (cloneSource?.item_type === "custom_module" ||
+        cloneSource?.item_type === "finished_device"),
+  });
+
+  const cloneFactoryCompQuery = useQuery({
+    queryKey: ["boms", "factory-composition", "clone-source", cloneSource?.id],
+    queryFn: () =>
+      apiRequest<FactoryCompositionLine[]>(`/boms/factory-composition/${cloneSource?.id}`),
+    enabled:
+      open &&
+      Boolean(cloneSource) &&
+      canWriteBoms &&
+      cloneSource?.item_type === "factory_module",
+  });
+
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => apiRequest<SystemSetting>("/settings"),
+    enabled: open,
+  });
+
+  const suggestionsQuery = useQuery({
+    queryKey: ["items", "suggestions"],
+    queryFn: () => apiRequest<ItemSuggestions>("/items/suggestions"),
+    enabled: open,
+  });
+
+  const {
+    register,
+    handleSubmit,
+    reset,
+    watch,
+    getValues,
+    setValue,
+    formState: { errors },
+  } = useForm<ItemFormValues>({
+    resolver: zodResolver(itemSchema),
+    defaultValues: {
+      sku: "",
+      name: "",
+      item_type: defaultItemType,
+      category_id: "",
+      unit_of_measure: "pcs",
+      min_stock_threshold: "0",
+      unit_cost: "0",
+      selling_price: "",
+      is_serialized: defaultItemType === "custom_module" || defaultItemType === "finished_device",
+      is_recurring: false,
+      billing_period_months: "12",
+      qr_barcode_value: "",
+      initial_quantity: "0",
+      initial_location_id: "",
+    },
+  });
+
+  const selectedType = watch("item_type");
+  const skuField = register("sku");
+
+  useEffect(() => {
+    if (existingItem) {
+      prevTypeRef.current = selectedType;
+      return;
+    }
+
+    const typeChanged = prevTypeRef.current !== selectedType;
+    prevTypeRef.current = selectedType;
+
+    if (typeChanged) {
+      setValue(
+        "is_serialized",
+        selectedType === "custom_module" || selectedType === "finished_device"
+      );
+    }
+
+    if (selectedType === "component" || selectedType === "service") {
+      if (typeChanged) {
+        setWithBom(false);
+      }
+      if (selectedType === "service") {
+        if (typeChanged) {
+          setValue("min_stock_threshold", "0");
+          setValue("initial_quantity", "0");
+          if (getValues("unit_of_measure") === "pcs" && !initialPrefill?.unit_of_measure) {
+            setValue("unit_of_measure", "service");
+          }
+        }
+      } else if (typeChanged && getValues("unit_of_measure") === "service") {
+        setValue("unit_of_measure", "pcs");
+      }
+    } else {
+      if (typeChanged && getValues("unit_of_measure") === "service") {
+        setValue("unit_of_measure", "pcs");
+      }
+      setBomLines((prev) =>
+        prev.map((line) => {
+          if (!line.child_item_id) return line;
+          const child = (childItemsQuery.data?.items ?? []).find(
+            (i) => i.id === line.child_item_id
+          );
+          if (!child) return line;
+          if (selectedType === "factory_module" && child.item_type !== "component") {
+            return { ...line, child_item_id: "" };
+          }
+          if (selectedType === "custom_module" && child.item_type === "finished_device") {
+            return { ...line, child_item_id: "" };
+          }
+          return line;
+        })
+      );
+    }
+  }, [selectedType, existingItem, getValues, setValue, initialPrefill?.unit_of_measure, childItemsQuery.data]);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => {
+        if (contentRef.current) {
+          contentRef.current.scrollTop = 0;
+        }
+      }, 0);
+      setSimilarSavedNotice(null);
+      setSimilarAddedCount(0);
+      cloneBomAppliedRef.current = null;
+      if (existingItem) {
+        prevTypeRef.current = existingItem.item_type;
+        reset({
+          sku: existingItem.sku,
+          name: existingItem.name,
+          item_type: existingItem.item_type,
+          category_id: existingItem.category_id ?? "",
+          brand: existingItem.brand ?? "",
+          supplier: existingItem.supplier ?? "",
+          part_number: existingItem.part_number ?? "",
+          unit_of_measure: existingItem.unit_of_measure,
+          min_stock_threshold: existingItem.min_stock_threshold,
+          unit_cost: existingItem.unit_cost ?? "0",
+          selling_price: existingItem.selling_price ?? "",
+          is_serialized: existingItem.is_serialized,
+          is_recurring: existingItem.is_recurring ?? false,
+          billing_period_months: String(existingItem.billing_period_months ?? 12),
+          description: existingItem.description ?? "",
+          notes: existingItem.notes ?? "",
+          qr_barcode_value: "",
+          initial_quantity: "0",
+          initial_location_id: "",
+        });
+        const existingSpecs = Object.entries(existingItem.attributes ?? {}).map(
+          ([key, value]) => ({ key: formatSpecLabel(key), value })
+        );
+        setSpecRows(existingSpecs);
+      } else if (cloneFromItem) {
+        prevTypeRef.current = cloneFromItem.item_type;
+        reset({
+          sku: "",
+          name: cloneFromItem.name,
+          item_type: cloneFromItem.item_type,
+          category_id: cloneFromItem.category_id ?? "",
+          brand: cloneFromItem.brand ?? "",
+          supplier: cloneFromItem.supplier ?? "",
+          part_number: "",
+          unit_of_measure: cloneFromItem.unit_of_measure,
+          min_stock_threshold: cloneFromItem.min_stock_threshold,
+          unit_cost: cloneFromItem.unit_cost ?? "0",
+          selling_price: cloneFromItem.selling_price ?? "",
+          is_serialized: cloneFromItem.is_serialized,
+          is_recurring: cloneFromItem.is_recurring ?? false,
+          billing_period_months: String(cloneFromItem.billing_period_months ?? 12),
+          description: cloneFromItem.description ?? "",
+          notes: cloneFromItem.notes ?? "",
+          qr_barcode_value: "",
+          initial_quantity: "0",
+          initial_location_id: "",
+        });
+        const clonedSpecs = Object.entries(cloneFromItem.attributes ?? {}).map(
+          ([key, value]) => ({ key: formatSpecLabel(key), value })
+        );
+        setSpecRows(clonedSpecs);
+        setTimeout(() => skuInputRef.current?.focus(), 40);
+      } else {
+        const preType = initialPrefill?.item_type ?? defaultItemType;
+        prevTypeRef.current = preType;
+        reset({
+          sku: initialPrefill?.sku ?? "",
+          name: initialPrefill?.name ?? "",
+          item_type: preType,
+          category_id: "",
+          brand: initialPrefill?.brand ?? "",
+          supplier: initialPrefill?.supplier ?? "",
+          part_number: initialPrefill?.part_number ?? "",
+          unit_of_measure:
+            initialPrefill?.unit_of_measure ?? (preType === "service" ? "service" : "pcs"),
+          min_stock_threshold: initialPrefill?.min_stock_threshold ?? "0",
+          unit_cost: "0",
+          selling_price: "",
+          is_serialized: preType === "custom_module" || preType === "finished_device",
+          is_recurring: initialPrefill?.is_recurring ?? false,
+          billing_period_months: initialPrefill?.billing_period_months ?? "12",
+          description: initialPrefill?.description ?? "",
+          notes: initialPrefill?.notes ?? "",
+          qr_barcode_value: initialPrefill?.barcodeValue ?? "",
+          initial_quantity: initialPrefill?.initial_quantity ?? "0",
+          initial_location_id: "",
+        });
+        const preSpecs: Array<{ key: string; value: string }> = [];
+        const seenKeys = new Set<string>();
+        const pushSpec = (k: string, v: string) => {
+          const norm = normalizeSpecKey(k);
+          if (!norm || seenKeys.has(norm) || !v.trim()) return;
+          seenKeys.add(norm);
+          preSpecs.push({ key: formatSpecLabel(k), value: v });
+        };
+        if (initialPrefill?.voltage) pushSpec("Voltage", initialPrefill.voltage);
+        if (initialPrefill?.frequency) pushSpec("Frequency", initialPrefill.frequency);
+        if (initialPrefill?.interface) pushSpec("Interface", initialPrefill.interface);
+        if (initialPrefill?.datasheet_url) {
+          pushSpec("Reference URL", initialPrefill.datasheet_url);
+        }
+        for (const extra of initialPrefill?.extraSpecs ?? []) {
+          pushSpec(extra.key, extra.value);
+        }
+        setSpecRows(preSpecs);
+      }
+      setWithBom(false);
+      setBomInStockOnly(false);
+      setInitialSerials([]);
+      setBomLines([{ child_item_id: "", quantity_per_unit: "1" }]);
+      setBomNotes("");
+    }
+  }, [open, existingItem, cloneFromItem, defaultItemType, initialPrefill, reset]);
+
+  useEffect(() => {
+    if (!open || !cloneSource || !canWriteBoms) return;
+    if (cloneBomAppliedRef.current === cloneSource.id) return;
+
+    if (
+      cloneSource.item_type === "custom_module" ||
+      cloneSource.item_type === "finished_device"
+    ) {
+      if (!cloneBomQuery.data) return;
+      cloneBomAppliedRef.current = cloneSource.id;
+      const activeBom = cloneBomQuery.data.find((b) => b.is_active) ?? cloneBomQuery.data[0];
+      if (activeBom && activeBom.lines.length > 0) {
+        setWithBom(true);
+        setBomLines(
+          activeBom.lines.map((l) => ({
+            child_item_id: l.child_item_id,
+            quantity_per_unit: String(Number(l.quantity_per_unit)),
+          }))
+        );
+        setBomNotes(activeBom.notes ?? "");
+      }
+    } else if (cloneSource.item_type === "factory_module") {
+      if (!cloneFactoryCompQuery.data) return;
+      cloneBomAppliedRef.current = cloneSource.id;
+      if (cloneFactoryCompQuery.data.length > 0) {
+        setWithBom(true);
+        setBomLines(
+          cloneFactoryCompQuery.data.map((l) => ({
+            child_item_id: l.component_item_id,
+            quantity_per_unit: String(Number(l.quantity_per_module)),
+          }))
+        );
+        setBomNotes(cloneFactoryCompQuery.data[0]?.notes ?? "");
+      }
+    }
+  }, [open, cloneSource, canWriteBoms, cloneBomQuery.data, cloneFactoryCompQuery.data]);
+
+  const allChildCandidates = childItemsQuery.data?.items ?? [];
+  const allowedBomChildren = allChildCandidates.filter((item) => {
+    if (item.item_type === "service") return false;
+    if (bomInStockOnly && Number(item.total_available) <= 0) return false;
+    if (selectedType === "factory_module") return item.item_type === "component";
+    if (selectedType === "custom_module") return item.item_type !== "finished_device";
+    return true;
+  });
+
+  const estimatedBomCost = bomLines.reduce((sum, line) => {
+    const child = allChildCandidates.find((i) => i.id === line.child_item_id);
+    if (!child) return sum;
+    return sum + Number(child.unit_cost || 0) * Number(line.quantity_per_unit || 0);
+  }, 0);
+
+  const mutation = useMutation<ItemFormSaveInfo & { keepOpen?: boolean }, ApiError, ItemFormSubmitPayload>({
+    onMutate: () => {
+      setSimilarSavedNotice(null);
+    },
+    mutationFn: async ({ values, keepOpen }) => {
+      const attributes: Record<string, string> = {};
+      for (const row of specRows) {
+        const cleanKey = normalizeSpecKey(row.key);
+        const cleanVal = normalizeSpecValueOnSave(cleanKey, row.value);
+        if (cleanKey && cleanVal) {
+          attributes[cleanKey] = cleanVal;
+        }
+      }
+
+      if (existingItem) {
+        const updated = await apiRequest<InventoryItem>(`/items/${existingItem.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: values.name,
+            category_id: values.category_id || null,
+            brand: values.brand || null,
+            supplier: values.supplier || null,
+            part_number: values.part_number || null,
+            unit_of_measure: values.unit_of_measure,
+            min_stock_threshold: values.min_stock_threshold,
+            unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
+            selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
+            is_serialized: values.is_serialized,
+            is_recurring: existingItem.item_type === "service" ? values.is_recurring : false,
+            billing_period_months:
+              existingItem.item_type === "service" && values.is_recurring
+                ? Number(values.billing_period_months || "12")
+                : null,
+            description: values.description || null,
+            notes: values.notes || null,
+            attributes,
+          }),
+        });
+        return { item: updated, isNew: false };
+      }
+
+      const validBomLines = withBom
+        ? bomLines
+            .filter((l) => l.child_item_id)
+            .map((l) => ({
+              child_item_id: l.child_item_id,
+              quantity_per_unit: l.quantity_per_unit,
+            }))
+        : [];
+
+      if (withBom && validBomLines.length === 0) {
+        throw new Error(
+          "Select at least one component or module for the BOM, or switch to Item Only."
+        );
+      }
+      if (withBom && validBomLines.some((l) => Number(l.quantity_per_unit) <= 0)) {
+        throw new Error("Every BOM line quantity must be greater than 0.");
+      }
+
+      const created = await apiRequest<InventoryItem>("/items", {
+        method: "POST",
+        body: JSON.stringify({
+          sku: values.sku,
+          name: values.name,
+          item_type: values.item_type,
+          category_id: values.category_id || null,
+          brand: values.brand || null,
+          supplier: values.supplier || null,
+          part_number: values.part_number || null,
+          unit_of_measure: values.unit_of_measure,
+          min_stock_threshold: values.min_stock_threshold,
+          unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
+          selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
+          is_serialized: values.is_serialized,
+          is_recurring: values.item_type === "service" ? values.is_recurring : false,
+          billing_period_months:
+            values.item_type === "service" && values.is_recurring
+              ? Number(values.billing_period_months || "12")
+              : null,
+          description: values.description || null,
+          notes: values.notes || null,
+          attributes,
+          bom_lines: validBomLines,
+          bom_notes: withBom && bomNotes.trim() ? bomNotes.trim() : null,
+        }),
+      });
+
+      let barcodeLinked: string | undefined;
+      let barcodeError: string | undefined;
+      const qrVal = values.qr_barcode_value?.trim();
+      if (qrVal && qrVal.length >= 2 && canWriteBarcodes) {
+        try {
+          await apiRequest("/barcodes", {
+            method: "POST",
+            body: JSON.stringify({
+              barcode_value: qrVal,
+              symbology: "QR",
+              entity_type: "item",
+              item_id: created.id,
+            }),
+          });
+          barcodeLinked = qrVal;
+        } catch (err) {
+          barcodeError = err instanceof Error ? err.message : "Could not link QR barcode";
+        }
+      }
+
+      let receivedQuantity: string | undefined;
+      let receiveError: string | undefined;
+      const initQty = Number(values.initial_quantity || "0");
+      if (values.item_type !== "service" && initQty > 0 && canReceiveStock) {
+        try {
+          await apiRequest("/inventory/receive", {
+            method: "POST",
+            body: JSON.stringify({
+              item_id: created.id,
+              location_id: values.initial_location_id || null,
+              quantity: String(values.initial_quantity),
+              unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : null,
+              scanned_barcode: barcodeLinked || qrVal || null,
+              serial_numbers: values.is_serialized ? initialSerials : [],
+              reason: initialPrefill ? "Initial stock via QR item scan" : "Initial stock",
+            }),
+          });
+          receivedQuantity = String(values.initial_quantity);
+        } catch (err) {
+          receiveError = err instanceof Error ? err.message : "Could not receive initial stock";
+        }
+      }
+
+      return {
+        item: created,
+        isNew: true,
+        bomLineCount: withBom
+          ? bomLines.filter((l) => l.child_item_id).length
+          : undefined,
+        barcodeLinked,
+        barcodeError,
+        receivedQuantity,
+        receiveError,
+        keepOpen,
+      };
+    },
+    onSuccess: (result) => {
+      const { keepOpen, ...info } = result;
+      queryClient.invalidateQueries({ queryKey: ["items"] });
+      queryClient.invalidateQueries({ queryKey: ["item"] });
+      queryClient.invalidateQueries({ queryKey: ["barcodes"] });
+      queryClient.invalidateQueries({ queryKey: ["balances"] });
+      queryClient.invalidateQueries({ queryKey: ["movements"] });
+      queryClient.invalidateQueries({ queryKey: ["boms"] });
+      queryClient.invalidateQueries({ queryKey: ["bom-accounting"] });
+      queryClient.invalidateQueries({ queryKey: ["serials"] });
+      queryClient.invalidateQueries({ queryKey: ["items", "suggestions"] });
+      void refreshEntityLists(queryClient, "item");
+
+      if (keepOpen && info.isNew) {
+        const current = getValues();
+        reset({
+          ...current,
+          sku: "",
+          part_number: "",
+          qr_barcode_value: "",
+          initial_quantity: "0",
+        });
+        setInitialSerials([]);
+        setSimilarAddedCount((prev) => prev + 1);
+        const notes: string[] = [];
+        if (info.bomLineCount) notes.push(`${info.bomLineCount} BOM line(s)`);
+        if (info.receivedQuantity) notes.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
+        if (info.barcodeError) notes.push(`QR note: ${info.barcodeError}`);
+        if (info.receiveError) notes.push(`Stock note: ${info.receiveError}`);
+        const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
+        setSimilarSavedNotice(
+          `Saved ${info.item.sku} (${info.item.name})${suffix}. Enter the next Item Code / SKU and Model / Part Number below.`
+        );
+        setTimeout(() => {
+          if (contentRef.current) {
+            contentRef.current.scrollTop = 0;
+          }
+          skuInputRef.current?.focus();
+        }, 40);
+        onSaved?.(info);
+        return;
+      }
+
+      onOpenChange(false);
+      onSaved?.(info);
+    },
+  });
+
+  const isService = selectedType === "service";
+  const isRecurring = watch("is_recurring");
+  const currentUnit = watch("unit_of_measure");
+  const baseUnits = settingsQuery.data?.allowed_units ?? ["pcs", "m", "kg", "reel", "set"];
+  const units = Array.from(
+    new Set(
+      [
+        ...(isService
+          ? [...baseUnits, "service", "hr", "month", "year", "license"]
+          : baseUnits),
+        currentUnit,
+      ].filter(Boolean)
+    )
+  );
+  const supportsBom =
+    !existingItem &&
+    selectedType !== "component" &&
+    selectedType !== "service" &&
+    canWriteBoms;
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          ref={contentRef}
+          className={`max-h-[88vh] overflow-y-auto p-5 ${withBom ? "max-w-3xl" : "max-w-2xl"}`}
+        >
+          <DialogHeader>
+          <DialogTitle>
+            {existingItem
+              ? `Edit Item — ${existingItem.sku}`
+              : cloneSource
+                ? `Clone Item from ${cloneSource.sku}`
+                : initialPrefill
+                  ? "Add Item from Scanned QR Code"
+                  : "New Inventory Item"}
+            {!existingItem && similarAddedCount > 0 && (
+              <Badge variant="secondary" className="ml-2 font-mono text-xs">
+                +{similarAddedCount} added
+              </Badge>
+            )}
+          </DialogTitle>
+          <DialogDescription>
+            {cloneSource && !existingItem
+              ? `Shared details from "${cloneSource.name}" are pre-filled. Enter a new unique Item Code / SKU and Model / Part Number.`
+              : initialPrefill && !existingItem
+                ? "Review and edit the pre-filled details from the scanned QR code before adding to inventory."
+                : "Add or update item details, pricing, stock alerts, and optional specifications."}
+          </DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleSubmit((v) => mutation.mutate({ values: v, keepOpen: false }))} className="space-y-4">
+          {supportsBom && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2">
+              <div className="text-xs font-medium text-muted-foreground">
+                Creation Mode ({formatItemType(selectedType)})
+              </div>
+              <div className="inline-flex rounded-md border bg-background p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setWithBom(false)}
+                  className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                    !withBom
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Item Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWithBom(true);
+                    if (bomLines.length === 0) {
+                      setBomLines([{ child_item_id: "", quantity_per_unit: "1" }]);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-medium transition-colors ${
+                    withBom
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <GitBranch className="h-3.5 w-3.5" />
+                  With BOM
+                </button>
+              </div>
+            </div>
+          )}
+
+          {similarSavedNotice && <Alert variant="success">{similarSavedNotice}</Alert>}
+
+          {mutation.isError && <Alert variant="destructive">{mutation.error.message}</Alert>}
+
+          {initialPrefill && !existingItem && (
+            <div className="space-y-2 rounded-md border bg-muted/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-medium">
+                <QrCode className="h-3.5 w-3.5 text-primary" />
+                <span>Scanned QR Data</span>
+                <Badge variant="outline" className="max-w-full truncate font-mono text-[11px]">
+                  {initialPrefill.rawCode}
+                </Badge>
+              </div>
+              {canWriteBarcodes && (
+                <div className="space-y-1">
+                  <Label htmlFor="qr_barcode_value" className="text-xs">
+                    QR / Barcode Value to Link (optional, editable)
+                  </Label>
+                  <Input
+                    id="qr_barcode_value"
+                    className="h-8 font-mono text-xs"
+                    placeholder="Leave blank to use SKU only, or keep code to auto-link QR"
+                    {...register("qr_barcode_value")}
+                  />
+                  {errors.qr_barcode_value && (
+                    <p className="text-xs text-destructive">{errors.qr_barcode_value.message}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="sku">Item Code / SKU</Label>
+              <Input
+                id="sku"
+                disabled={Boolean(existingItem)}
+                placeholder="Enter SKU, S/N, or item code (any string)"
+                name={skuField.name}
+                onChange={skuField.onChange}
+                onBlur={skuField.onBlur}
+                ref={(el) => {
+                  skuField.ref(el);
+                  skuInputRef.current = el;
+                }}
+              />
+              {errors.sku && <p className="text-xs text-destructive">{errors.sku.message}</p>}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="item_type">Item Type</Label>
+              <Select
+                id="item_type"
+                disabled={Boolean(existingItem)}
+                {...register("item_type")}
+              >
+                <option value="component">Individual Component / Part</option>
+                <option value="factory_module">Factory-Made Module</option>
+                <option value="custom_module">Custom-Made Module</option>
+                <option value="finished_device">Finished Machine</option>
+                <option value="service">Service (Domain, Software, Support)</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="name">Item Name</Label>
+              <Input id="name" placeholder="Enter item name" {...register("name")} />
+              {errors.name && <p className="text-xs text-destructive">{errors.name.message}</p>}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="category_id">Category</Label>
+              <CategorySelectField
+                id="category_id"
+                value={watch("category_id") ?? ""}
+                onChange={(val) => setValue("category_id", val, { shouldDirty: true })}
+                categories={categoriesQuery.data ?? []}
+              />
+            </div>
+          </div>
+
+          {supportsBom && withBom && (
+            <div className="space-y-3 rounded-md border border-primary/30 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <GitBranch className="h-4 w-4 text-primary" />
+                    {selectedType === "factory_module"
+                      ? "Internal Component Composition (Informational)"
+                      : "Bill of Materials (BOM) — Components & Modules per 1 Unit"}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {selectedType === "factory_module"
+                      ? "Informational traceability of components pre-installed inside this module."
+                      : "Saved and activated automatically alongside this new item."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5 rounded border-input"
+                      checked={bomInStockOnly}
+                      onChange={(e) => setBomInStockOnly(e.target.checked)}
+                    />
+                    In-Stock Only
+                  </label>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    Est. BOM Cost: {formatCurrency(estimatedBomCost, symbol)}
+                  </Badge>
+                  {estimatedBomCost > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => setValue("unit_cost", estimatedBomCost.toFixed(2))}
+                    >
+                      Use as Unit Cost
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {bomLines.map((line, idx) => {
+                  const chosen = allChildCandidates.find((i) => i.id === line.child_item_id);
+                  const selectedElsewhere = new Set(
+                    bomLines
+                      .filter((l, i) => i !== idx && Boolean(l.child_item_id))
+                      .map((l) => l.child_item_id)
+                  );
+                  const rowCandidates = allowedBomChildren.filter(
+                    (it) => it.id === line.child_item_id || !selectedElsewhere.has(it.id)
+                  );
+                  const rowCost = chosen
+                    ? Number(chosen.unit_cost || 0) * Number(line.quantity_per_unit || 0)
+                    : 0;
+                  return (
+                    <div key={idx} className="flex flex-wrap items-center gap-2">
+                      <ItemQuickAddSelect
+                        allowedTypes={bomChildTypes(selectedType)} allowAdd={!bomInStockOnly}
+                        className="min-w-[220px] flex-1 bg-background"
+                        value={line.child_item_id}
+                        onChange={(v) =>
+                          setBomLines((prev) =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, child_item_id: v } : l
+                            )
+                          )
+                        }
+                      >
+                        <option value="">
+                          {rowCandidates.length === 0
+                            ? "All eligible items already added"
+                            : selectedType === "factory_module"
+                              ? "Select component..."
+                              : "Select component or module..."}
+                        </option>
+                        {rowCandidates.map((it) => (
+                          <option key={it.id} value={it.id}>
+                            [{formatItemType(it.item_type)}] {it.sku} — {it.name} (Avail:{" "}
+                            {formatNumber(it.total_available)} {it.unit_of_measure} |{" "}
+                            {formatCurrency(it.unit_cost, symbol)})
+                          </option>
+                        ))}
+                      </ItemQuickAddSelect>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="any"
+                        className="w-24 bg-background text-right font-mono"
+                        placeholder="Qty"
+                        value={line.quantity_per_unit}
+                        onChange={(e) =>
+                          setBomLines((prev) =>
+                            prev.map((l, i) =>
+                              i === idx ? { ...l, quantity_per_unit: e.target.value } : l
+                            )
+                          )
+                        }
+                      />
+                      <span className="w-20 text-right font-mono text-xs text-muted-foreground">
+                        {formatCurrency(rowCost, symbol)}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={bomLines.length <= 1}
+                        onClick={() =>
+                          setBomLines((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label="Remove BOM line"
+                      >
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 bg-background"
+                  disabled={
+                    allowedBomChildren.length > 0 &&
+                    bomLines.filter((l) => Boolean(l.child_item_id)).length >=
+                      allowedBomChildren.length
+                  }
+                  onClick={() =>
+                    setBomLines((prev) => [
+                      ...prev,
+                      { child_item_id: "", quantity_per_unit: "1" },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add BOM Line
+                </Button>
+                {selectedType !== "factory_module" && (
+                  <Input
+                    className="h-8 flex-1 bg-background text-xs"
+                    placeholder="Optional BOM notes (e.g. Initial recipe)"
+                    value={bomNotes}
+                    onChange={(e) => setBomNotes(e.target.value)}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="brand">
+                {isService ? "Service Platform / Brand" : "Brand / Manufacturer"}
+              </Label>
+              <Input
+                id="brand"
+                list="qistara-brand-suggestions"
+                placeholder={isService ? "e.g. Cloudflare, AWS, Custom" : "Enter brand or manufacturer"}
+                {...register("brand")}
+              />
+              <datalist id="qistara-brand-suggestions">
+                {(suggestionsQuery.data?.brands ?? []).map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="supplier">{isService ? "Provider / Vendor" : "Supplier"}</Label>
+              <Input
+                id="supplier"
+                list="qistara-supplier-suggestions"
+                placeholder={isService ? "Enter service provider or vendor" : "Enter supplier name"}
+                {...register("supplier")}
+              />
+              <datalist id="qistara-supplier-suggestions">
+                {(suggestionsQuery.data?.suppliers ?? []).map((s) => (
+                  <option key={s} value={s} />
+                ))}
+              </datalist>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="part_number">
+                {isService ? "Plan / Service Code" : "Model / Part Number"}
+              </Label>
+              <Input
+                id="part_number"
+                placeholder={isService ? "e.g. Yearly Renewal, Pro Plan" : "Enter model or part number"}
+                {...register("part_number")}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="unit_of_measure">
+                {isService ? "Billing / Service Unit" : "Unit of Measure"}
+              </Label>
+              <UnitSelectField
+                id="unit_of_measure"
+                value={currentUnit}
+                onChange={(val) =>
+                  setValue("unit_of_measure", val, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  })
+                }
+                units={units}
+              />
+            </div>
+            {!isService && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="min_stock_threshold">Min Stock Alert</Label>
+                  <Input id="min_stock_threshold" type="number" min="0" step="any" {...register("min_stock_threshold")} />
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-input"
+                      disabled={
+                        Boolean(existingItem) &&
+                        (Number(existingItem?.total_on_hand ?? 0) > 0 ||
+                          Number(existingItem?.total_reserved ?? 0) > 0)
+                      }
+                      {...register("is_serialized")}
+                    />
+                    Individually Serialized
+                  </label>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="unit_cost">
+                {isService ? "Service Cost (optional)" : "Unit Cost (Avg / Standard)"}
+              </Label>
+              <Input
+                id="unit_cost"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="0.00"
+                {...register("unit_cost")}
+              />
+              {errors.unit_cost && (
+                <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="selling_price">
+                {isService ? "Service Price / Rate (optional)" : "Selling Price (optional)"}
+              </Label>
+              <Input
+                id="selling_price"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="0.00"
+                {...register("selling_price")}
+              />
+              {errors.selling_price && (
+                <p className="text-xs text-destructive">{errors.selling_price.message}</p>
+              )}
+            </div>
+          </div>
+
+          {isService && (
+            <div className="space-y-3 rounded-md border bg-muted/30 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-input"
+                    checked={isRecurring}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setValue("is_recurring", next);
+                      if (next && !getValues("billing_period_months")) {
+                        setValue("billing_period_months", "12");
+                      }
+                      if (next && getValues("unit_of_measure") === "service") {
+                        setValue("unit_of_measure", "year");
+                      }
+                    }}
+                  />
+                  Recurring Service (Periodic Renewal)
+                </label>
+                {isRecurring && (
+                  <Badge variant="outline" className="font-mono text-xs">
+                    Every {watch("billing_period_months") || "12"} month(s)
+                  </Badge>
+                )}
+              </div>
+
+              {isRecurring ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="billing_period_preset" className="text-xs">
+                      Billing Period Preset
+                    </Label>
+                    <Select
+                      id="billing_period_preset"
+                      value={
+                        ["1", "3", "6", "12", "24", "36"].includes(
+                          watch("billing_period_months") || "12"
+                        )
+                          ? watch("billing_period_months") || "12"
+                          : "custom"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value !== "custom") {
+                          setValue("billing_period_months", e.target.value);
+                          if (e.target.value === "12") setValue("unit_of_measure", "year");
+                          if (e.target.value === "1") setValue("unit_of_measure", "month");
+                        }
+                      }}
+                    >
+                      <option value="12">12 Months (Annual / 1 Year)</option>
+                      <option value="6">6 Months (Half-Yearly)</option>
+                      <option value="3">3 Months (Quarterly)</option>
+                      <option value="1">1 Month (Monthly)</option>
+                      <option value="24">24 Months (2 Years)</option>
+                      <option value="36">36 Months (3 Years)</option>
+                      <option value="custom">Custom Period</option>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="billing_period_months" className="text-xs">
+                      Recurring Period (Months)
+                    </Label>
+                    <Input
+                      id="billing_period_months"
+                      type="number"
+                      min="1"
+                      max="120"
+                      step="1"
+                      {...register("billing_period_months")}
+                    />
+                    {errors.billing_period_months && (
+                      <p className="text-xs text-destructive">
+                        {errors.billing_period_months.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          <div className="space-y-2.5 rounded-md border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                {isService
+                  ? "Service Specifications & Links (optional)"
+                  : "Product Specifications & Reference Links (optional)"}
+              </Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => setSpecRows((prev) => [...prev, { key: "", value: "" }])}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Custom Field
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(isService ? SERVICE_SPEC_PRESETS : PRODUCT_SPEC_PRESETS).map((preset) => {
+                const alreadyAdded = specRows.some(
+                  (r) => normalizeSpecKey(r.key) === normalizeSpecKey(preset.key)
+                );
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    disabled={alreadyAdded}
+                    onClick={() =>
+                      setSpecRows((prev) => [...prev, { key: preset.key, value: "" }])
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      alreadyAdded
+                        ? "border-muted bg-muted/50 text-muted-foreground opacity-60"
+                        : "border-border bg-background text-foreground hover:border-primary/50 hover:bg-muted/60"
+                    }`}
+                  >
+                    <Plus className="h-3 w-3" />
+                    {preset.key}
+                  </button>
+                );
+              })}
+            </div>
+
+            {specRows.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {isService
+                  ? "Click a preset above or add custom details like Reference URL, Portal URL, Domain Name, Service Tier, SLA, or Support URL. Valid URLs render as clickable links."
+                  : "Click a preset above or add specs like Reference URL, Datasheet URL, Size, Color, Weight, or Rating. Valid URLs render as clickable links."}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {specRows.map((row, idx) => {
+                  const activePresets = isService
+                    ? SERVICE_SPEC_PRESETS
+                    : PRODUCT_SPEC_PRESETS;
+                  const matchedPreset = activePresets.find(
+                    (p) => normalizeSpecKey(p.key) === normalizeSpecKey(row.key)
+                  );
+                  const urlLikeKey = isUrlSpecKey(row.key);
+                  const liveHref = extractSafeHref(row.value, row.key);
+                  return (
+                    <div key={idx} className="flex items-center gap-2">
+                      <Input
+                        className="flex-1"
+                        placeholder={
+                          isService
+                            ? "Attribute (e.g. Domain Name, SLA, Reference URL)"
+                            : "Attribute (e.g. Size, Color, Reference URL)"
+                        }
+                        value={row.key}
+                        onChange={(e) =>
+                          setSpecRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r))
+                          )
+                        }
+                      />
+                      <Input
+                        className="flex-1"
+                        type={urlLikeKey ? "url" : "text"}
+                        placeholder={
+                          matchedPreset?.placeholder ??
+                          (urlLikeKey ? "https://..." : "Value")
+                        }
+                        value={row.value}
+                        onChange={(e) =>
+                          setSpecRows((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r))
+                          )
+                        }
+                      />
+                      {liveHref && (
+                        <a
+                          href={liveHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Open ${liveHref}`}
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-input bg-background text-primary hover:bg-muted"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() =>
+                          setSpecRows((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label="Remove specification"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="description">Description</Label>
+              <Textarea
+                id="description"
+                placeholder="Optional item description..."
+                {...register("description")}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="notes">Notes (optional)</Label>
+              <Textarea
+                id="notes"
+                placeholder="Optional internal notes..."
+                {...register("notes")}
+              />
+            </div>
+          </div>
+
+          {!existingItem && canReceiveStock && !isService && (
+            <div className="space-y-3 rounded-md border p-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="initial_quantity">Initial Stock Quantity (optional)</Label>
+                  <Input
+                    id="initial_quantity"
+                    type="number"
+                    min="0"
+                    step={watch("is_serialized") ? "1" : "any"}
+                    placeholder="0"
+                    {...register("initial_quantity")}
+                  />
+                  {errors.initial_quantity && (
+                    <p className="text-xs text-destructive">{errors.initial_quantity.message}</p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="initial_location_id">Receiving Location</Label>
+                  <LocationSelectField
+                    id="initial_location_id"
+                    value={watch("initial_location_id") ?? ""}
+                    onChange={(val) =>
+                      setValue("initial_location_id", val, { shouldDirty: true })
+                    }
+                    locations={locationsQuery.data ?? []}
+                    emptyLabel="Default (MAIN)"
+                  />
+                </div>
+              </div>
+              {watch("is_serialized") && (
+                <SerialInputList
+                  serials={initialSerials}
+                  onChange={(nextSerials) => {
+                    setInitialSerials(nextSerials);
+                    if (nextSerials.length > 0) {
+                      setValue("initial_quantity", String(nextSerials.length), {
+                        shouldValidate: true,
+                      });
+                    }
+                  }}
+                  expectedQuantity={Number(watch("initial_quantity") || "0")}
+                  helperText="Optional: scan each physical unit's S/N now (e.g. S/N:R22611030165). Quantity auto-updates per scan, or type Quantity and leave blank to auto-generate serials."
+                />
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="sm:justify-between">
+            <div>
+              {existingItem && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setDeleteOpen(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </Button>
+              )}
+            </div>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              {!existingItem && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={mutation.isPending}
+                  onClick={handleSubmit((v) => mutation.mutate({ values: v, keepOpen: true }))}
+                  title="Save this item and keep shared fields open to add the next model/variant"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {mutation.isPending ? "Saving..." : "Save & Add Similar"}
+                </Button>
+              )}
+              <Button type="submit" disabled={mutation.isPending}>
+                {mutation.isPending
+                  ? "Saving..."
+                  : existingItem
+                    ? "Save Changes"
+                    : initialPrefill
+                      ? "Save & Add Item"
+                      : "Create Item"}
+              </Button>
+            </div>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+
+    <ItemDeleteDialog
+      open={deleteOpen}
+      onOpenChange={setDeleteOpen}
+      item={existingItem ?? null}
+      onCompleted={() => onOpenChange(false)}
+    />
+  </>
+  );
+}

@@ -1,0 +1,217 @@
+"""Schemas for Chart of Accounts, Fiscal Periods, Journal Entries, and Opening Imports."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.domain.enums import (
+    AccountSubtype,
+    AccountType,
+    JournalSourceType,
+    JournalStatus,
+    NormalBalance,
+    OpeningImportType,
+    PeriodStatus,
+)
+
+
+class AccountCreateRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9._-]+$")
+    name: str = Field(min_length=1, max_length=160)
+    account_type: AccountType
+    account_subtype: AccountSubtype
+    parent_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+
+
+class AccountUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    parent_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+    is_active: bool | None = None
+
+
+class AccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    account_type: AccountType
+    account_subtype: AccountSubtype
+    normal_balance: NormalBalance
+    parent_id: uuid.UUID | None
+    description: str | None
+    current_balance: Decimal
+    is_system: bool
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class FiscalYearCreateRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    start_month: int = Field(default=1, ge=1, le=12)
+    name: str | None = Field(default=None, max_length=64)
+
+
+class AccountingPeriodOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    fiscal_year_id: uuid.UUID
+    period_number: int
+    name: str
+    start_date: date
+    end_date: date
+    status: PeriodStatus
+    closed_by: uuid.UUID | None
+    closed_at: datetime | None
+
+
+class FiscalYearOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    start_date: date
+    end_date: date
+    status: PeriodStatus
+    closed_by: uuid.UUID | None
+    closed_at: datetime | None
+    periods: list[AccountingPeriodOut]
+
+
+class PeriodActionRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class JournalLineInput(BaseModel):
+    account_id: uuid.UUID
+    debit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    credit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    recipient_id: uuid.UUID | None = None
+    location_id: uuid.UUID | None = None
+    item_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_single_sided(self) -> "JournalLineInput":
+        if (self.debit > 0 and self.credit > 0) or (self.debit == 0 and self.credit == 0):
+            raise ValueError(
+                "Each journal line must have either a positive debit or a positive credit"
+            )
+        return self
+
+
+class JournalEntryCreateRequest(BaseModel):
+    entry_date: date
+    memo: str = Field(min_length=3, max_length=1000)
+    post_immediately: bool = True
+    is_opening: bool = False
+    source_reference: str | None = Field(default=None, max_length=128)
+    lines: list[JournalLineInput] = Field(min_length=2, max_length=200)
+
+
+class JournalEntryReverseRequest(BaseModel):
+    reversal_date: date | None = None
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class JournalLineOut(BaseModel):
+    id: uuid.UUID
+    line_no: int
+    account_id: uuid.UUID
+    account_code: str
+    account_name: str
+    account_type: str
+    recipient_id: uuid.UUID | None
+    location_id: uuid.UUID | None
+    item_id: uuid.UUID | None
+    description: str | None
+    debit: Decimal
+    credit: Decimal
+
+
+class JournalEntryOut(BaseModel):
+    id: uuid.UUID
+    entry_number: str
+    entry_date: date
+    period_id: uuid.UUID
+    period_name: str
+    status: JournalStatus | str
+    source_type: JournalSourceType | str
+    source_id: str
+    source_reference: str | None
+    reversed_entry_id: uuid.UUID | None
+    is_opening: bool
+    memo: str
+    total_debit: Decimal
+    total_credit: Decimal
+    created_by: uuid.UUID
+    created_by_username: str
+    posted_by: uuid.UUID | None = None
+    posted_by_username: str | None = None
+    posted_at: datetime | None = None
+    created_at: datetime
+    lines: list[JournalLineOut]
+
+
+class AccountLedgerDiscrepancy(BaseModel):
+    account_id: uuid.UUID
+    account_code: str
+    account_name: str
+    projected_balance: Decimal
+    ledger_balance: Decimal
+    difference: Decimal
+
+
+class GlReconciliationOut(BaseModel):
+    is_balanced: bool
+    total_posted_debits: Decimal
+    total_posted_credits: Decimal
+    accounts_reconciled: bool
+    account_discrepancies: list[AccountLedgerDiscrepancy]
+    inventory_subledger_value: Decimal
+    inventory_gl_balance: Decimal
+    inventory_gl_variance: Decimal
+
+
+class CsvTextImportRequest(BaseModel):
+    csv_content: str = Field(min_length=1, max_length=5_000_000)
+    file_name: str | None = Field(default=None, max_length=255)
+    as_of_date: date | None = None
+
+
+class OpeningAccountRowInput(BaseModel):
+    account_code: str = Field(min_length=1, max_length=32)
+    debit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    credit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    description: str | None = Field(default=None, max_length=500)
+
+
+class OpeningAccountBalanceImportRequest(BaseModel):
+    as_of_date: date
+    auto_balance_opening_equity: bool = True
+    file_name: str | None = Field(default=None, max_length=255)
+    csv_content: str | None = Field(default=None, max_length=5_000_000)
+    rows: list[OpeningAccountRowInput] = Field(default_factory=list)
+
+
+class OpeningImportBatchOut(BaseModel):
+    id: uuid.UUID
+    batch_code: str
+    import_type: OpeningImportType | str
+    file_name: str | None
+    as_of_date: date | None
+    row_count: int
+    total_value: Decimal
+    journal_entry_id: uuid.UUID | None
+    journal_entry_number: str | None = None
+    summary: dict[str, Any]
+    imported_by: uuid.UUID
+    imported_by_username: str
+    created_at: datetime

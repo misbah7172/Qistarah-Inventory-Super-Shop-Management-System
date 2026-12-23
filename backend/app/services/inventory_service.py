@@ -1,0 +1,1486 @@
+"""Transactional inventory ledger, balance projection, and reconciliation service."""
+
+import uuid
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.enums import (
+    ItemType,
+    JournalSourceType,
+    JournalStatus,
+    MovementReferenceType,
+    MovementType,
+    SerialStatus,
+)
+from app.models.accounting import JournalEntry
+from app.models.auth import User
+from app.models.barcode import Barcode
+from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import InventoryBalance, StockMovement
+from app.models.manufacturing import SerialUnit
+from app.schemas.accounting import JournalLineInput
+from app.schemas.inventory import (
+    AdjustStockRequest,
+    BalanceOut,
+    ReceiveStockRequest,
+    ReconciliationDiscrepancy,
+    ReconciliationResponse,
+    StockMovementOut,
+    TransferStockRequest,
+)
+from app.services.accounting_service import (
+    create_and_post_journal_entry,
+    get_settings_for_account_resolution,
+    quantize_money,
+    validate_non_control_account,
+)
+from app.services.audit_service import record_audit
+from app.services.catalogue_service import get_default_location
+from app.services.sequence_service import next_sequence_codes
+from app.services.settings_service import get_system_settings
+
+RAW_REVERSAL_BLOCKED_TYPES = frozenset(
+    {
+        MovementType.ASSEMBLY_CONSUMPTION.value,
+        MovementType.ASSEMBLY_OUTPUT.value,
+        MovementType.SHIPMENT_OUT.value,
+        MovementType.PURCHASE_RETURN_OUT.value,
+        MovementType.SALES_OUT.value,
+        MovementType.REVERSAL.value,
+    }
+)
+
+DELETE_BLOCKED_MOVEMENT_TYPES = frozenset(
+    {
+        MovementType.ASSEMBLY_CONSUMPTION.value,
+        MovementType.ASSEMBLY_OUTPUT.value,
+        MovementType.SHIPMENT_OUT.value,
+        MovementType.PURCHASE_RETURN_OUT.value,
+        MovementType.SALES_OUT.value,
+        MovementType.DISASSEMBLY_OUT.value,
+        MovementType.DISASSEMBLY_RECOVERY.value,
+        MovementType.RETURN_TO_STOCK.value,
+        MovementType.DEFECT_SCRAP.value,
+    }
+)
+
+
+def quantize_cost(value: Decimal) -> Decimal:
+    """Round cost/value deterministically to 4 decimal places."""
+    return value.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+
+def get_warehouse_unit_cost(
+    db: Session, *, item: InventoryItem, location_id: uuid.UUID
+) -> Decimal:
+    """Return warehouse-specific moving WAC (fallback to item reference cost)."""
+    bal = db.scalar(
+        select(InventoryBalance).where(
+            InventoryBalance.item_id == item.id,
+            InventoryBalance.location_id == location_id,
+        )
+    )
+    if bal is not None and (bal.quantity_on_hand > Decimal("0") or bal.unit_cost > Decimal("0")):
+        return quantize_cost(bal.unit_cost)
+    return quantize_cost(item.unit_cost)
+
+
+def sync_item_blended_unit_cost(db: Session, item: InventoryItem) -> Decimal:
+    """Keep item.unit_cost aligned as blended WAC across warehouses with stock > 0."""
+    if item.item_type == ItemType.SERVICE.value:
+        return item.unit_cost
+    rows = db.execute(
+        select(InventoryBalance.quantity_on_hand, InventoryBalance.unit_cost).where(
+            InventoryBalance.item_id == item.id,
+            InventoryBalance.quantity_on_hand > 0,
+        )
+    ).all()
+    total_qty = sum((Decimal(r[0]) for r in rows), Decimal("0"))
+    if total_qty <= Decimal("0"):
+        return item.unit_cost
+    total_val = sum((Decimal(r[0]) * Decimal(r[1]) for r in rows), Decimal("0"))
+    item.unit_cost = quantize_cost(total_val / total_qty)
+    return item.unit_cost
+
+
+def get_total_item_on_hand(db: Session, item_id: uuid.UUID) -> Decimal:
+    """Return total quantity on hand across all storage locations."""
+    total = db.scalar(
+        select(func.coalesce(func.sum(InventoryBalance.quantity_on_hand), 0)).where(
+            InventoryBalance.item_id == item_id
+        )
+    )
+    return Decimal(total or 0)
+
+
+def update_weighted_average_cost(
+    db: Session,
+    *,
+    item: InventoryItem,
+    added_qty: Decimal,
+    incoming_unit_cost: Decimal,
+    location_id: uuid.UUID | None = None,
+) -> Decimal:
+    """Recalculate per-warehouse moving weighted-average cost BEFORE adding added_qty."""
+    if added_qty <= Decimal("0"):
+        return (
+            get_warehouse_unit_cost(db, item=item, location_id=location_id)
+            if location_id is not None
+            else item.unit_cost
+        )
+
+    clean_incoming = quantize_cost(incoming_unit_cost)
+    if location_id is not None:
+        bal = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+        prev_qty = max(Decimal("0"), bal.quantity_on_hand)
+        if prev_qty == Decimal("0"):
+            new_wh_cost = clean_incoming
+        else:
+            total_wh_val = (prev_qty * bal.unit_cost) + (added_qty * clean_incoming)
+            new_wh_cost = quantize_cost(total_wh_val / (prev_qty + added_qty))
+        bal.unit_cost = new_wh_cost
+
+        # Compute updated blended item reference cost across all warehouses
+        all_bals = db.scalars(
+            select(InventoryBalance).where(InventoryBalance.item_id == item.id)
+        ).all()
+        blended_qty = Decimal("0")
+        blended_val = Decimal("0")
+        for b in all_bals:
+            q = (prev_qty + added_qty) if b.location_id == location_id else b.quantity_on_hand
+            c = new_wh_cost if b.location_id == location_id else b.unit_cost
+            if q > Decimal("0"):
+                blended_qty += q
+                blended_val += q * c
+        if blended_qty > Decimal("0"):
+            item.unit_cost = quantize_cost(blended_val / blended_qty)
+        else:
+            item.unit_cost = new_wh_cost
+        return new_wh_cost
+
+    prev_qty = max(Decimal("0"), get_total_item_on_hand(db, item.id))
+    if prev_qty == Decimal("0"):
+        new_cost = clean_incoming
+    else:
+        total_val = (prev_qty * item.unit_cost) + (added_qty * clean_incoming)
+        new_cost = quantize_cost(total_val / (prev_qty + added_qty))
+    item.unit_cost = new_cost
+    return new_cost
+
+
+def unwind_weighted_average_cost(
+    db: Session,
+    *,
+    item: InventoryItem,
+    removed_qty: Decimal,
+    removed_unit_cost: Decimal | None,
+    location_id: uuid.UUID | None = None,
+) -> None:
+    """Recompute per-warehouse weighted-average cost BEFORE deducting a reversed/deleted receipt."""
+    if removed_qty <= Decimal("0") or removed_unit_cost is None:
+        return
+
+    if location_id is not None:
+        bal = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+        prev_qty = bal.quantity_on_hand
+        remaining_qty = prev_qty - removed_qty
+        if remaining_qty > Decimal("0"):
+            remaining_val = (prev_qty * bal.unit_cost) - (removed_qty * removed_unit_cost)
+            if remaining_val >= Decimal("0"):
+                bal.unit_cost = quantize_cost(remaining_val / remaining_qty)
+        elif remaining_qty == Decimal("0"):
+            bal.unit_cost = Decimal("0")
+
+        all_bals = db.scalars(
+            select(InventoryBalance).where(InventoryBalance.item_id == item.id)
+        ).all()
+        blended_qty = Decimal("0")
+        blended_val = Decimal("0")
+        for b in all_bals:
+            q = (
+                max(Decimal("0"), remaining_qty)
+                if b.location_id == location_id
+                else b.quantity_on_hand
+            )
+            if q > Decimal("0"):
+                blended_qty += q
+                blended_val += q * b.unit_cost
+        if blended_qty > Decimal("0"):
+            item.unit_cost = quantize_cost(blended_val / blended_qty)
+        return
+
+    prev_qty = get_total_item_on_hand(db, item.id)
+    remaining_qty = prev_qty - removed_qty
+    if remaining_qty <= Decimal("0"):
+        return
+    remaining_val = (prev_qty * item.unit_cost) - (removed_qty * removed_unit_cost)
+    if remaining_val >= Decimal("0"):
+        item.unit_cost = quantize_cost(remaining_val / remaining_qty)
+
+
+def validate_quantity_for_item(item: InventoryItem, quantity: Decimal) -> None:
+    """Enforce positive numeric quantities and whole-unit checks for 'pcs' items."""
+    if quantity <= Decimal("0"):
+        raise ValidationDomainError("Quantity must be strictly positive")
+    if item.unit_of_measure.lower() == "pcs" and quantity != quantity.to_integral_value():
+        raise ValidationDomainError(
+            f"Item '{item.sku}' uses whole-unit 'pcs' and cannot use fractional quantity {quantity}"
+        )
+
+
+def ensure_stock_tracked_item(item: InventoryItem, action: str) -> None:
+    if item.item_type == ItemType.SERVICE.value:
+        raise ValidationDomainError(
+            f"Service item '{item.sku}' is non-stock and cannot be used for {action}"
+        )
+
+
+def _serial_prefix_for_item(db: Session, item: InventoryItem) -> str:
+    sys_settings = get_system_settings(db)
+    if item.item_type == ItemType.CUSTOM_MODULE.value:
+        return sys_settings.serial_prefix_custom_module
+    if item.item_type == ItemType.FINISHED_DEVICE.value:
+        return sys_settings.serial_prefix_finished_device
+    if item.item_type == ItemType.FACTORY_MODULE.value:
+        return "QST-FM"
+    return "QST-CMP"
+
+
+def normalize_serial_list(raw_serials: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen_lower: set[str] = set()
+    for entry in raw_serials:
+        sn = entry.strip()
+        if not sn:
+            continue
+        if len(sn) > 64 or any(ord(ch) < 32 for ch in sn):
+            raise ValidationDomainError(f"Invalid serial number '{sn}'")
+        low = sn.lower()
+        if low in seen_lower:
+            raise ValidationDomainError(f"Duplicate serial number '{sn}' in submission")
+        seen_lower.add(low)
+        cleaned.append(sn)
+    return cleaned
+
+
+def validate_received_serials(
+    db: Session,
+    *,
+    item: InventoryItem,
+    quantity: Decimal,
+    serial_numbers: list[str],
+) -> list[str]:
+    """Validate incoming serial numbers without mutating balances or sequence counters."""
+    cleaned = normalize_serial_list(serial_numbers)
+    if not item.is_serialized:
+        if cleaned:
+            raise ValidationDomainError(
+                f"Item '{item.sku}' is not individually serialized and cannot accept serial numbers"
+            )
+        return []
+
+    if quantity != quantity.to_integral_value():
+        raise ValidationDomainError(
+            f"Serialized item '{item.sku}' requires a whole-unit quantity"
+        )
+    expected_count = int(quantity)
+    if not cleaned:
+        return []
+
+    if len(cleaned) != expected_count:
+        raise ValidationDomainError(
+            f"Expected {expected_count} serial number(s) for '{item.sku}', got {len(cleaned)}"
+        )
+
+    lower_values = [s.lower() for s in cleaned]
+    existing_su = db.scalar(
+        select(SerialUnit.serial_number)
+        .where(func.lower(SerialUnit.serial_number).in_(lower_values))
+        .limit(1)
+    )
+    if existing_su is not None:
+        raise ConflictError(f"Serial number '{existing_su}' is already registered")
+    existing_bc = db.scalar(
+        select(Barcode.barcode_value)
+        .where(func.lower(Barcode.barcode_value).in_(lower_values))
+        .limit(1)
+    )
+    if existing_bc is not None:
+        raise ConflictError(f"Barcode / serial '{existing_bc}' is already registered")
+    return cleaned
+
+
+def create_received_serial_units(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location: Location,
+    quantity: Decimal,
+    serial_numbers: list[str],
+    source_movement_id: uuid.UUID,
+    actor_id: uuid.UUID,
+) -> list[SerialUnit]:
+    """Create SerialUnit + Barcode rows for incoming serialized stock (scanned or auto)."""
+    cleaned = validate_received_serials(
+        db, item=item, quantity=quantity, serial_numbers=serial_numbers
+    )
+    if not item.is_serialized:
+        return []
+
+    expected_count = int(quantity)
+    final_serials = (
+        cleaned
+        if cleaned
+        else next_sequence_codes(db, prefix=_serial_prefix_for_item(db, item), count=expected_count)
+    )
+
+    created: list[SerialUnit] = []
+    for sn in final_serials:
+        su = SerialUnit(
+            serial_number=sn,
+            item_id=item.id,
+            batch_id=None,
+            source_movement_id=source_movement_id,
+            current_location_id=location.id,
+            status=SerialStatus.IN_STOCK.value,
+        )
+        db.add(su)
+        db.flush()
+        created.append(su)
+        db.add(
+            Barcode(
+                barcode_value=sn,
+                symbology="CODE128",
+                entity_type="serial_unit",
+                serial_unit_id=su.id,
+                is_active=True,
+                created_by=actor_id,
+            )
+        )
+    return created
+
+
+def pick_in_stock_serials_for_location(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location: Location,
+    quantity: Decimal,
+    requested_serials: list[str],
+) -> list[SerialUnit]:
+    if not item.is_serialized:
+        return []
+    if quantity != quantity.to_integral_value():
+        raise ValidationDomainError(
+            f"Serialized item '{item.sku}' requires whole-unit quantity"
+        )
+    req_count = int(quantity)
+    cleaned = normalize_serial_list(requested_serials)
+    if cleaned:
+        if len(cleaned) != req_count:
+            raise ValidationDomainError(
+                f"Expected {req_count} serial number(s) for '{item.sku}', got {len(cleaned)}"
+            )
+        serial_objs = list(
+            db.scalars(
+                select(SerialUnit)
+                .where(func.lower(SerialUnit.serial_number).in_([s.lower() for s in cleaned]))
+                .order_by(SerialUnit.id.asc())
+                .with_for_update()
+            ).all()
+        )
+        if len(serial_objs) != req_count:
+            raise NotFoundError(f"One or more serial numbers for '{item.sku}' were not found")
+        for su in serial_objs:
+            if (
+                su.item_id != item.id
+                or su.current_location_id != location.id
+                or su.status != SerialStatus.IN_STOCK.value
+            ):
+                raise ConflictError(
+                    f"Serial '{su.serial_number}' is unavailable at {location.code} "
+                    f"(status: {su.status})"
+                )
+        return serial_objs
+
+    serial_objs = list(
+        db.scalars(
+            select(SerialUnit)
+            .where(
+                SerialUnit.item_id == item.id,
+                SerialUnit.current_location_id == location.id,
+                SerialUnit.status == SerialStatus.IN_STOCK.value,
+            )
+            .order_by(SerialUnit.created_at.asc(), SerialUnit.serial_number.asc())
+            .limit(req_count)
+            .with_for_update()
+        ).all()
+    )
+    if len(serial_objs) != req_count:
+        raise ConflictError(
+            f"Only {len(serial_objs)} in-stock serial unit(s) available for '{item.sku}' "
+            f"at {location.code}, need {req_count}"
+        )
+    return serial_objs
+
+
+def lock_or_create_balance(
+    db: Session, *, item_id: uuid.UUID, location_id: uuid.UUID
+) -> InventoryBalance:
+    """Safely ensure balance row exists and acquire a PostgreSQL FOR UPDATE row lock."""
+    stmt = (
+        pg_insert(InventoryBalance)
+        .values(
+            id=uuid.uuid4(),
+            item_id=item_id,
+            location_id=location_id,
+            quantity_on_hand=Decimal("0"),
+            quantity_reserved=Decimal("0"),
+            quantity_quarantined=Decimal("0"),
+        )
+        .on_conflict_do_nothing(constraint="uq_inventory_balances_item_location")
+    )
+    db.execute(stmt)
+    balance = db.scalar(
+        select(InventoryBalance)
+        .where(
+            InventoryBalance.item_id == item_id,
+            InventoryBalance.location_id == location_id,
+        )
+        .with_for_update()
+    )
+    if balance is None:
+        raise RuntimeError("Failed to lock inventory balance row")
+    return balance
+
+
+def apply_stock_movement(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location_id: uuid.UUID,
+    quantity_delta: Decimal,
+    movement_type: MovementType,
+    performed_by: uuid.UUID,
+    source_location_id: uuid.UUID | None = None,
+    dest_location_id: uuid.UUID | None = None,
+    reference_type: MovementReferenceType | None = None,
+    reference_id: str | None = None,
+    reversed_movement_id: uuid.UUID | None = None,
+    scanned_barcode: str | None = None,
+    reason: str | None = None,
+    unit_cost: Decimal | None = None,
+    total_cost: Decimal | None = None,
+    journal_entry_id: uuid.UUID | None = None,
+    lock_already_held: bool = False,
+) -> StockMovement:
+    """Append a ledger movement and update balance within the caller's DB transaction."""
+    if quantity_delta == Decimal("0"):
+        raise ValidationDomainError("Movement delta cannot be zero")
+
+    balance = (
+        db.scalar(
+            select(InventoryBalance).where(
+                InventoryBalance.item_id == item.id,
+                InventoryBalance.location_id == location_id,
+            )
+        )
+        if lock_already_held
+        else lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+    )
+    if balance is None:
+        balance = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+
+    new_on_hand = balance.quantity_on_hand + quantity_delta
+    if new_on_hand < Decimal("0") or new_on_hand < balance.quantity_reserved:
+        available = balance.quantity_on_hand - balance.quantity_reserved
+        raise ConflictError(
+            f"Insufficient available stock for {item.sku}: available {available}, "
+            f"requested deduction {abs(quantity_delta)}"
+        )
+
+    fallback_cost = (
+        balance.unit_cost
+        if (balance.quantity_on_hand > Decimal("0") or balance.unit_cost > Decimal("0"))
+        else item.unit_cost
+    )
+    eff_unit_cost = (
+        quantize_cost(unit_cost)
+        if unit_cost is not None
+        else quantize_cost(fallback_cost)
+    )
+    eff_total_cost = (
+        quantize_cost(total_cost)
+        if total_cost is not None
+        else quantize_cost(quantity_delta * eff_unit_cost)
+    )
+
+    balance.quantity_on_hand = new_on_hand
+    movement = StockMovement(
+        item_id=item.id,
+        location_id=location_id,
+        quantity_delta=quantity_delta,
+        unit_of_measure=item.unit_of_measure,
+        unit_cost=eff_unit_cost,
+        total_cost=eff_total_cost,
+        movement_type=movement_type.value,
+        source_location_id=source_location_id,
+        dest_location_id=dest_location_id,
+        reference_type=reference_type.value if reference_type else None,
+        reference_id=reference_id,
+        reversed_movement_id=reversed_movement_id,
+        journal_entry_id=journal_entry_id,
+        scanned_barcode=scanned_barcode,
+        reason=reason,
+        performed_by=performed_by,
+    )
+    db.add(movement)
+    db.flush()
+    sync_item_blended_unit_cost(db, item)
+    return movement
+
+
+def _resolve_active_item_and_location(
+    db: Session, *, item_id: uuid.UUID, location_id: uuid.UUID | None
+) -> tuple[InventoryItem, Location]:
+    item = db.get(InventoryItem, item_id)
+    if item is None:
+        raise NotFoundError("Inventory item not found")
+    if item.is_archived:
+        raise ValidationDomainError(f"Item '{item.sku}' is archived and cannot receive stock")
+
+    if location_id is None:
+        resolved_location = get_default_location(db)
+    else:
+        found_location = db.get(Location, location_id)
+        if found_location is None or not found_location.is_active:
+            raise NotFoundError("Active storage location not found")
+        resolved_location = found_location
+
+    return item, resolved_location
+
+
+def receive_stock(
+    db: Session, payload: ReceiveStockRequest, *, actor_id: uuid.UUID
+) -> StockMovementOut:
+    """Record incoming stock (opening balance, purchase receipt, or return to stock)."""
+    allowed_receive_types = {
+        MovementType.OPENING_BALANCE,
+        MovementType.PURCHASE_RECEIVE,
+        MovementType.RETURN_TO_STOCK,
+    }
+    if payload.movement_type not in allowed_receive_types:
+        raise ValidationDomainError(
+            f"Movement type '{payload.movement_type.value}' is not valid for stock receiving"
+        )
+
+    item, location = _resolve_active_item_and_location(
+        db, item_id=payload.item_id, location_id=payload.location_id
+    )
+    ensure_stock_tracked_item(item, "stock receiving")
+    validate_quantity_for_item(item, payload.quantity)
+    cleaned_serials = validate_received_serials(
+        db, item=item, quantity=payload.quantity, serial_numbers=payload.serial_numbers
+    )
+
+    ref_type = (
+        MovementReferenceType.OPENING
+        if payload.movement_type == MovementType.OPENING_BALANCE
+        else MovementReferenceType.RECEIPT
+    )
+
+    lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+    eff_unit_cost = (
+        quantize_cost(payload.unit_cost)
+        if payload.unit_cost is not None
+        else get_warehouse_unit_cost(db, item=item, location_id=location.id)
+    )
+    update_weighted_average_cost(
+        db,
+        item=item,
+        added_qty=payload.quantity,
+        incoming_unit_cost=eff_unit_cost,
+        location_id=location.id,
+    )
+
+    movement = apply_stock_movement(
+        db,
+        item=item,
+        location_id=location.id,
+        quantity_delta=payload.quantity,
+        movement_type=payload.movement_type,
+        performed_by=actor_id,
+        dest_location_id=location.id,
+        reference_type=ref_type,
+        reference_id=payload.reference_id,
+        scanned_barcode=payload.scanned_barcode,
+        reason=payload.reason,
+        unit_cost=eff_unit_cost,
+        total_cost=quantize_cost(payload.quantity * eff_unit_cost),
+        lock_already_held=True,
+    )
+    db.flush()
+    create_received_serial_units(
+        db,
+        item=item,
+        location=location,
+        quantity=payload.quantity,
+        serial_numbers=cleaned_serials,
+        source_movement_id=movement.id,
+        actor_id=actor_id,
+    )
+    db.commit()
+    return _load_movement_out(db, movement.id)
+
+
+def post_adjustment_line(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location: Location,
+    direction: str,
+    quantity: Decimal,
+    serial_numbers: list[str],
+    reason: str,
+    actor_id: uuid.UUID,
+    reference_id: str | None = None,
+    scanned_barcode: str | None = None,
+    lock_already_held: bool = False,
+) -> StockMovement:
+    """Apply a single validated adjustment movement (increase, decrease, or defect/scrap)."""
+    movement, _ = post_adjustment_line_with_serials(
+        db,
+        item=item,
+        location=location,
+        direction=direction,
+        quantity=quantity,
+        serial_numbers=serial_numbers,
+        reason=reason,
+        actor_id=actor_id,
+        reference_id=reference_id,
+        scanned_barcode=scanned_barcode,
+        lock_already_held=lock_already_held,
+    )
+    return movement
+
+
+def post_adjustment_line_with_serials(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location: Location,
+    direction: str,
+    quantity: Decimal,
+    serial_numbers: list[str],
+    reason: str,
+    actor_id: uuid.UUID,
+    reference_id: str | None = None,
+    scanned_barcode: str | None = None,
+    lock_already_held: bool = False,
+) -> tuple[StockMovement, list[str]]:
+    """Apply an adjustment movement and return (movement, affected_serial_numbers)."""
+    ensure_stock_tracked_item(item, "stock adjustment")
+    validate_quantity_for_item(item, quantity)
+
+    if direction == "increase":
+        movement_type = MovementType.MANUAL_ADJUST_INCREASE
+        delta = quantity
+        ref_type = MovementReferenceType.ADJUSTMENT
+    elif direction == "decrease":
+        movement_type = MovementType.MANUAL_ADJUST_DECREASE
+        delta = -quantity
+        ref_type = MovementReferenceType.ADJUSTMENT
+    elif direction == "defect_scrap":
+        movement_type = MovementType.DEFECT_SCRAP
+        delta = -quantity
+        ref_type = MovementReferenceType.DEFECT
+    else:
+        raise ValidationDomainError(f"Unsupported adjustment direction '{direction}'")
+
+    affected_serials: list[SerialUnit] = []
+    cleaned_increase_serials: list[str] = []
+    if direction == "increase" and item.is_serialized:
+        cleaned_increase_serials = validate_received_serials(
+            db, item=item, quantity=quantity, serial_numbers=serial_numbers
+        )
+    elif direction != "increase" and item.is_serialized:
+        affected_serials = pick_in_stock_serials_for_location(
+            db,
+            item=item,
+            location=location,
+            quantity=quantity,
+            requested_serials=serial_numbers,
+        )
+    elif serial_numbers:
+        raise ValidationDomainError(
+            f"Item '{item.sku}' is not individually serialized and cannot accept serial numbers"
+        )
+
+    bal = (
+        db.scalar(
+            select(InventoryBalance).where(
+                InventoryBalance.item_id == item.id,
+                InventoryBalance.location_id == location.id,
+            )
+        )
+        if lock_already_held
+        else lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+    )
+    if bal is None:
+        bal = lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+
+    if (
+        direction == "increase"
+        and bal.quantity_on_hand == Decimal("0")
+        and bal.unit_cost == Decimal("0")
+    ):
+        eff_in_cost = quantize_cost(item.unit_cost)
+        if eff_in_cost > Decimal("0"):
+            bal.unit_cost = eff_in_cost
+
+    movement = apply_stock_movement(
+        db,
+        item=item,
+        location_id=location.id,
+        quantity_delta=delta,
+        movement_type=movement_type,
+        performed_by=actor_id,
+        reference_type=ref_type,
+        reference_id=reference_id,
+        scanned_barcode=scanned_barcode,
+        reason=reason,
+        lock_already_held=True,
+    )
+    db.flush()
+    recorded_serial_numbers: list[str] = []
+    if direction == "increase" and item.is_serialized:
+        created_units = create_received_serial_units(
+            db,
+            item=item,
+            location=location,
+            quantity=quantity,
+            serial_numbers=cleaned_increase_serials,
+            source_movement_id=movement.id,
+            actor_id=actor_id,
+        )
+        recorded_serial_numbers = [su.serial_number for su in created_units]
+    elif affected_serials:
+        next_status = (
+            SerialStatus.DAMAGED.value
+            if direction == "defect_scrap"
+            else SerialStatus.SCRAPPED.value
+        )
+        for su in affected_serials:
+            su.status = next_status
+            su.current_location_id = None
+            su.notes = reason
+            recorded_serial_numbers.append(su.serial_number)
+
+    return movement, recorded_serial_numbers
+
+
+def adjust_stock(
+    db: Session, payload: AdjustStockRequest, *, actor_id: uuid.UUID
+) -> StockMovementOut:
+    """Perform an admin-controlled manual stock adjustment or defect/scrap write-off with GL."""
+    acc_defaults = get_settings_for_account_resolution(db)
+    item = db.get(InventoryItem, payload.item_id)
+    if item is None:
+        raise NotFoundError("Inventory item not found")
+    location = (
+        get_default_location(db)
+        if payload.location_id is None
+        else db.get(Location, payload.location_id)
+    )
+    if location is None or not location.is_active:
+        raise NotFoundError("Active storage location not found")
+
+    offset_acc_id = payload.offset_account_id or acc_defaults["inventory_adj"]
+    if payload.offset_account_id is not None:
+        validate_non_control_account(db, payload.offset_account_id)
+    elif offset_acc_id is None:
+        raise ValidationDomainError(
+            "Default Inventory Adjustment & Shrinkage account not configured"
+        )
+
+    movement = post_adjustment_line(
+        db,
+        item=item,
+        location=location,
+        direction=payload.direction,
+        quantity=payload.quantity,
+        serial_numbers=payload.serial_numbers,
+        reason=payload.reason,
+        actor_id=actor_id,
+        scanned_barcode=payload.scanned_barcode,
+    )
+    amt = quantize_money(abs(movement.total_cost or Decimal("0")))
+    if amt > Decimal("0") and offset_acc_id is not None:
+        inv_acc_id = (
+            item.inventory_account_id
+            or location.inventory_account_id
+            or acc_defaults["inventory"]
+        )
+        if inv_acc_id is None:
+            raise ValidationDomainError("Default Inventory Asset account not configured")
+        if movement.quantity_delta > Decimal("0"):
+            je_lines = [
+                JournalLineInput(
+                    account_id=inv_acc_id,
+                    debit=amt,
+                    credit=Decimal("0"),
+                    location_id=location.id,
+                    item_id=item.id,
+                    description=f"Stock adjustment + {item.sku} @ {location.code}",
+                ),
+                JournalLineInput(
+                    account_id=offset_acc_id,
+                    debit=Decimal("0"),
+                    credit=amt,
+                    location_id=location.id,
+                    item_id=item.id,
+                    description=f"Stock adjustment offset: {payload.reason}",
+                ),
+            ]
+        else:
+            je_lines = [
+                JournalLineInput(
+                    account_id=offset_acc_id,
+                    debit=amt,
+                    credit=Decimal("0"),
+                    location_id=location.id,
+                    item_id=item.id,
+                    description=f"Stock adjustment ({payload.direction}): {payload.reason}",
+                ),
+                JournalLineInput(
+                    account_id=inv_acc_id,
+                    debit=Decimal("0"),
+                    credit=amt,
+                    location_id=location.id,
+                    item_id=item.id,
+                    description=f"Stock adjustment - {item.sku} @ {location.code}",
+                ),
+            ]
+        je = create_and_post_journal_entry(
+            db,
+            entry_date=datetime.now(UTC).date(),
+            memo=f"Stock Adjustment {item.sku} ({payload.direction}): {payload.reason}",
+            lines=je_lines,
+            source_type=JournalSourceType.STOCK_ADJUSTMENT,
+            source_id=str(movement.id),
+            source_reference=item.sku,
+            actor_id=actor_id,
+            commit=False,
+        )
+        movement.journal_entry_id = je.id
+
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="stock.adjust",
+        entity_type="stock_movement",
+        entity_id=str(movement.id),
+        details={
+            "sku": item.sku,
+            "location": location.code,
+            "movement_type": movement.movement_type,
+            "delta": str(movement.quantity_delta),
+            "reason": payload.reason,
+            "journal_entry_id": (
+                str(movement.journal_entry_id) if movement.journal_entry_id else None
+            ),
+        },
+    )
+    db.commit()
+    return _load_movement_out(db, movement.id)
+
+
+def transfer_stock(
+    db: Session, payload: TransferStockRequest, *, actor_id: uuid.UUID
+) -> tuple[StockMovementOut, StockMovementOut]:
+    """Atomically transfer loose stock between two storage locations."""
+    if payload.source_location_id == payload.dest_location_id:
+        raise ValidationDomainError("Source and destination locations must be different")
+
+    item = db.get(InventoryItem, payload.item_id)
+    if item is None:
+        raise NotFoundError("Inventory item not found")
+    ensure_stock_tracked_item(item, "stock transfer")
+    source_loc = db.get(Location, payload.source_location_id)
+    dest_loc = db.get(Location, payload.dest_location_id)
+    if source_loc is None or not source_loc.is_active:
+        raise NotFoundError("Source storage location not found")
+    if dest_loc is None or not dest_loc.is_active:
+        raise NotFoundError("Destination storage location not found")
+
+    validate_quantity_for_item(item, payload.quantity)
+
+    # Lock both location balance rows in deterministic UUID order to prevent deadlocks.
+    ordered_loc_ids = sorted([source_loc.id, dest_loc.id])
+    for loc_id in ordered_loc_ids:
+        lock_or_create_balance(db, item_id=item.id, location_id=loc_id)
+
+    moved_serials = pick_in_stock_serials_for_location(
+        db,
+        item=item,
+        location=source_loc,
+        quantity=payload.quantity,
+        requested_serials=payload.serial_numbers,
+    )
+
+    transfer_ref = str(uuid.uuid4())
+    src_unit_cost = get_warehouse_unit_cost(db, item=item, location_id=source_loc.id)
+    out_move = apply_stock_movement(
+        db,
+        item=item,
+        location_id=source_loc.id,
+        quantity_delta=-payload.quantity,
+        movement_type=MovementType.TRANSFER_OUT,
+        performed_by=actor_id,
+        source_location_id=source_loc.id,
+        dest_location_id=dest_loc.id,
+        reference_type=MovementReferenceType.TRANSFER,
+        reference_id=transfer_ref,
+        unit_cost=src_unit_cost,
+        total_cost=quantize_cost(-payload.quantity * src_unit_cost),
+        reason=payload.reason,
+        lock_already_held=True,
+    )
+    update_weighted_average_cost(
+        db,
+        item=item,
+        added_qty=payload.quantity,
+        incoming_unit_cost=src_unit_cost,
+        location_id=dest_loc.id,
+    )
+    in_move = apply_stock_movement(
+        db,
+        item=item,
+        location_id=dest_loc.id,
+        quantity_delta=payload.quantity,
+        movement_type=MovementType.TRANSFER_IN,
+        performed_by=actor_id,
+        source_location_id=source_loc.id,
+        dest_location_id=dest_loc.id,
+        reference_type=MovementReferenceType.TRANSFER,
+        reference_id=transfer_ref,
+        unit_cost=src_unit_cost,
+        total_cost=quantize_cost(payload.quantity * src_unit_cost),
+        reason=payload.reason,
+        lock_already_held=True,
+    )
+    for su in moved_serials:
+        su.current_location_id = dest_loc.id
+    db.flush()
+    db.commit()
+    return _load_movement_out(db, out_move.id), _load_movement_out(db, in_move.id)
+
+
+def reverse_movement(
+    db: Session, movement_id: uuid.UUID, *, reason: str, actor_id: uuid.UUID
+) -> StockMovementOut:
+    """Create a compensating reversal movement for an eligible historical movement."""
+    original = db.scalar(
+        select(StockMovement).where(StockMovement.id == movement_id).with_for_update()
+    )
+    if original is None:
+        raise NotFoundError("Stock movement not found")
+    if original.movement_type in RAW_REVERSAL_BLOCKED_TYPES:
+        raise ValidationDomainError(
+            f"Movement type '{original.movement_type}' cannot be reversed directly; "
+            "use its domain workflow"
+        )
+
+    from app.models.stock_adjustment import StockAdjustmentLine
+
+    if db.scalar(
+        select(StockAdjustmentLine.id)
+        .where(StockAdjustmentLine.movement_id == original.id)
+        .limit(1)
+    ):
+        raise ConflictError(
+            "Movement is tied to an approved Stock Adjustment document; "
+            "use POST /api/inventory/adjustments/{id}/reverse instead."
+        )
+
+    from app.models.purchasing import PurchaseOrderReceiptLine
+
+    if db.scalar(
+        select(PurchaseOrderReceiptLine.id)
+        .where(PurchaseOrderReceiptLine.stock_movement_id == original.id)
+        .limit(1)
+    ):
+        raise ConflictError(
+            "Movement belongs to a purchase order receipt; record a purchase return "
+            "instead so the receipt, GRNI and warehouse cost stay in sync."
+        )
+
+    if original.journal_entry_id is not None:
+        linked_je = db.get(JournalEntry, original.journal_entry_id)
+        shared_je = db.scalar(
+            select(StockMovement.id)
+            .where(
+                StockMovement.journal_entry_id == original.journal_entry_id,
+                StockMovement.id != original.id,
+            )
+            .limit(1)
+        )
+        if (
+            linked_je is not None
+            and linked_je.source_type != JournalSourceType.STOCK_ADJUSTMENT.value
+        ) or shared_je is not None:
+            raise ConflictError(
+                "Movement was posted to the GL by a document "
+                f"({linked_je.source_type if linked_je else 'shared journal'}); "
+                "reverse it through that document's workflow."
+            )
+
+    existing_reversal = db.scalar(
+        select(StockMovement).where(StockMovement.reversed_movement_id == original.id)
+    )
+    if existing_reversal is not None:
+        raise ConflictError("This stock movement has already been reversed")
+
+    item = db.get(InventoryItem, original.item_id)
+    if item is None:
+        raise NotFoundError("Referenced inventory item not found")
+
+    orig_unit_cost = original.unit_cost if original.unit_cost is not None else item.unit_cost
+    if (
+        original.movement_type
+        in {MovementType.PURCHASE_RECEIVE.value, MovementType.OPENING_BALANCE.value}
+        and original.quantity_delta > Decimal("0")
+    ):
+        unwind_weighted_average_cost(
+            db,
+            item=item,
+            removed_qty=original.quantity_delta,
+            removed_unit_cost=original.unit_cost,
+            location_id=original.location_id,
+        )
+
+    orig_serials = list(
+        db.scalars(
+            select(SerialUnit)
+            .where(SerialUnit.source_movement_id == original.id)
+            .with_for_update()
+        ).all()
+    )
+    for su in orig_serials:
+        if (
+            su.status != SerialStatus.IN_STOCK.value
+            or su.current_location_id != original.location_id
+        ):
+            raise ConflictError(
+                f"Cannot reverse movement because serial '{su.serial_number}' "
+                f"is '{su.status}' or moved from its receiving location."
+            )
+
+    rev_je_id: uuid.UUID | None = None
+    if original.journal_entry_id is not None:
+        orig_je = db.scalar(
+            select(JournalEntry)
+            .options(joinedload(JournalEntry.lines))
+            .where(JournalEntry.id == original.journal_entry_id)
+        )
+        if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
+            rev_je_lines = [
+                JournalLineInput(
+                    account_id=ln.account_id,
+                    debit=ln.credit,
+                    credit=ln.debit,
+                    recipient_id=ln.recipient_id,
+                    location_id=ln.location_id,
+                    item_id=ln.item_id,
+                    description=(
+                        f"Reversal of {orig_je.entry_number}: {ln.description or ''}"
+                    ).strip(),
+                )
+                for ln in orig_je.lines
+            ]
+            if rev_je_lines:
+                rev_je = create_and_post_journal_entry(
+                    db,
+                    entry_date=datetime.now(UTC).date(),
+                    memo=f"Reversal of movement {original.id} ({orig_je.entry_number}): {reason}",
+                    lines=rev_je_lines,
+                    source_type=JournalSourceType.REVERSAL,
+                    source_id=str(original.id),
+                    source_reference=orig_je.entry_number,
+                    reversed_entry_id=orig_je.id,
+                    actor_id=actor_id,
+                    commit=False,
+                )
+                orig_je.status = JournalStatus.REVERSED.value
+                rev_je_id = rev_je.id
+
+    reversal = apply_stock_movement(
+        db,
+        item=item,
+        location_id=original.location_id,
+        quantity_delta=-original.quantity_delta,
+        movement_type=MovementType.REVERSAL,
+        performed_by=actor_id,
+        reference_type=MovementReferenceType.REVERSAL,
+        reference_id=str(original.id),
+        reversed_movement_id=original.id,
+        unit_cost=orig_unit_cost,
+        total_cost=quantize_cost(-original.quantity_delta * orig_unit_cost),
+        journal_entry_id=rev_je_id,
+        reason=reason,
+    )
+    if orig_serials:
+        orig_su_ids = [su.id for su in orig_serials]
+        for su in orig_serials:
+            su.status = SerialStatus.SCRAPPED.value
+            su.current_location_id = None
+            su.notes = f"Reversed receipt: {reason}"
+        for bc in db.scalars(
+            select(Barcode).where(Barcode.serial_unit_id.in_(orig_su_ids))
+        ).all():
+            bc.is_active = False
+    db.flush()
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="stock.reverse",
+        entity_type="stock_movement",
+        entity_id=str(reversal.id),
+        details={
+            "reversed_movement_id": str(original.id),
+            "delta": str(reversal.quantity_delta),
+            "reason": reason,
+        },
+    )
+    db.commit()
+    return _load_movement_out(db, reversal.id)
+
+
+def delete_movement(
+    db: Session, movement_id: uuid.UUID, *, actor_id: uuid.UUID
+) -> None:
+    """Admin-only deletion of standalone ledger movements while keeping balances reconciled."""
+    movement = db.scalar(
+        select(StockMovement).where(StockMovement.id == movement_id).with_for_update()
+    )
+    if movement is None:
+        raise NotFoundError("Stock movement not found")
+    if movement.movement_type in DELETE_BLOCKED_MOVEMENT_TYPES:
+        raise ConflictError(
+            f"Movement type '{movement.movement_type}' is tied to an assembly, shipment, "
+            "or disassembly; reverse or cancel that workflow instead."
+        )
+
+    from app.models.stock_adjustment import StockAdjustmentLine
+
+    if db.scalar(
+        select(StockAdjustmentLine.id)
+        .where(StockAdjustmentLine.movement_id == movement.id)
+        .limit(1)
+    ):
+        raise ConflictError(
+            "Movement is tied to an approved Stock Adjustment document; use Reversal instead."
+        )
+    if movement.journal_entry_id is not None:
+        raise ConflictError(
+            "Posted financial/accounting ledger movements cannot be deleted; use Reversal instead."
+        )
+
+    referenced_by_reversal = db.scalar(
+        select(StockMovement.id)
+        .where(StockMovement.reversed_movement_id == movement.id)
+        .limit(1)
+    )
+    if referenced_by_reversal is not None:
+        raise ConflictError("Delete the compensating reversal movement first.")
+
+    bal = lock_or_create_balance(
+        db, item_id=movement.item_id, location_id=movement.location_id
+    )
+    new_on_hand = bal.quantity_on_hand - movement.quantity_delta
+    if new_on_hand < Decimal("0") or new_on_hand < bal.quantity_reserved:
+        raise ConflictError(
+            "Cannot delete this movement because that stock has already been used or reserved."
+        )
+
+    del_item = db.get(InventoryItem, movement.item_id)
+    if (
+        del_item is not None
+        and movement.movement_type
+        in {MovementType.PURCHASE_RECEIVE.value, MovementType.OPENING_BALANCE.value}
+        and movement.quantity_delta > Decimal("0")
+    ):
+        unwind_weighted_average_cost(
+            db,
+            item=del_item,
+            removed_qty=movement.quantity_delta,
+            removed_unit_cost=movement.unit_cost,
+            location_id=movement.location_id,
+        )
+
+    linked_serials = list(
+        db.scalars(
+            select(SerialUnit)
+            .where(SerialUnit.source_movement_id == movement.id)
+            .with_for_update()
+        ).all()
+    )
+    for su in linked_serials:
+        if (
+            su.status != SerialStatus.IN_STOCK.value
+            or su.current_location_id != movement.location_id
+        ):
+            raise ConflictError(
+                f"Cannot delete movement because serial '{su.serial_number}' "
+                f"has status '{su.status}' or moved location."
+            )
+
+    if linked_serials:
+        from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
+        from app.models.manufacturing import AssemblyConsumption, SerialGenealogy
+        from app.models.shipment import ShipmentReturnItem, ShipmentSerial
+
+        linked_su_ids = [su.id for su in linked_serials]
+        has_history = (
+            db.scalar(
+                select(AssemblyConsumption.id)
+                .where(AssemblyConsumption.consumed_serial_id.in_(linked_su_ids))
+                .limit(1)
+            )
+            or db.scalar(
+                select(SerialGenealogy.id)
+                .where(
+                    (SerialGenealogy.parent_serial_id.in_(linked_su_ids))
+                    | (SerialGenealogy.child_serial_id.in_(linked_su_ids))
+                )
+                .limit(1)
+            )
+            or db.scalar(
+                select(DisassemblyRecord.id)
+                .where(DisassemblyRecord.source_serial_id.in_(linked_su_ids))
+                .limit(1)
+            )
+            or db.scalar(
+                select(DisassemblyRecovery.id)
+                .where(DisassemblyRecovery.recovered_serial_id.in_(linked_su_ids))
+                .limit(1)
+            )
+            or db.scalar(
+                select(ShipmentSerial.id)
+                .where(ShipmentSerial.serial_unit_id.in_(linked_su_ids))
+                .limit(1)
+            )
+            or db.scalar(
+                select(ShipmentReturnItem.id)
+                .where(ShipmentReturnItem.serial_unit_id.in_(linked_su_ids))
+                .limit(1)
+            )
+        )
+        if has_history is not None:
+            raise ConflictError(
+                "Cannot delete receipt movement because its serial numbers are referenced "
+                "by assembly, disassembly, or shipment history; use Reverse instead."
+            )
+        db.execute(delete(Barcode).where(Barcode.serial_unit_id.in_(linked_su_ids)))
+        db.execute(delete(SerialUnit).where(SerialUnit.id.in_(linked_su_ids)))
+
+    bal.quantity_on_hand = new_on_hand
+    if del_item is not None:
+        sync_item_blended_unit_cost(db, del_item)
+    delta_str = str(movement.quantity_delta)
+    item_id_str = str(movement.item_id)
+    db.delete(movement)
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="stock.delete",
+        entity_type="stock_movement",
+        entity_id=str(movement_id),
+        details={"item_id": item_id_str, "delta": delta_str},
+    )
+    db.commit()
+
+
+def list_item_balances(
+    db: Session, *, item_id: uuid.UUID | None = None, location_id: uuid.UUID | None = None
+) -> list[BalanceOut]:
+    stmt = (
+        select(InventoryBalance, InventoryItem, Location)
+        .join(InventoryItem, InventoryBalance.item_id == InventoryItem.id)
+        .join(Location, InventoryBalance.location_id == Location.id)
+        .order_by(InventoryItem.name.asc(), Location.code.asc())
+    )
+    if item_id is not None:
+        stmt = stmt.where(InventoryBalance.item_id == item_id)
+    if location_id is not None:
+        stmt = stmt.where(InventoryBalance.location_id == location_id)
+
+    rows = db.execute(stmt).all()
+    return [
+        BalanceOut(
+            item_id=item.id,
+            item_sku=item.sku,
+            item_name=item.name,
+            item_type=item.item_type,
+            unit_of_measure=item.unit_of_measure,
+            location_id=loc.id,
+            location_code=loc.code,
+            location_name=loc.name,
+            quantity_on_hand=bal.quantity_on_hand,
+            quantity_reserved=bal.quantity_reserved,
+            quantity_available=bal.quantity_on_hand - bal.quantity_reserved,
+            quantity_quarantined=bal.quantity_quarantined,
+            quantity_in_transit=bal.quantity_in_transit,
+            unit_cost=bal.unit_cost,
+            stock_value=quantize_cost(bal.quantity_on_hand * bal.unit_cost),
+            updated_at=bal.updated_at,
+        )
+        for bal, item, loc in rows
+    ]
+
+
+def list_movements(
+    db: Session,
+    *,
+    item_id: uuid.UUID | None = None,
+    location_id: uuid.UUID | None = None,
+    movement_type: str | None = None,
+    performed_by: uuid.UUID | None = None,
+    reference_id: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> tuple[list[StockMovementOut], int]:
+    filters = []
+    if item_id is not None:
+        filters.append(StockMovement.item_id == item_id)
+    if location_id is not None:
+        filters.append(StockMovement.location_id == location_id)
+    if movement_type:
+        filters.append(StockMovement.movement_type == movement_type)
+    if performed_by is not None:
+        filters.append(StockMovement.performed_by == performed_by)
+    if reference_id and reference_id.strip():
+        filters.append(StockMovement.reference_id.ilike(f"%{reference_id.strip()}%"))
+    if date_from is not None:
+        filters.append(StockMovement.created_at >= date_from)
+    if date_to is not None:
+        filters.append(StockMovement.created_at <= date_to)
+
+    count_stmt = select(func.count()).select_from(StockMovement)
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+    total = int(db.scalar(count_stmt) or 0)
+
+    stmt = (
+        select(StockMovement, InventoryItem, Location, User)
+        .join(InventoryItem, StockMovement.item_id == InventoryItem.id)
+        .join(Location, StockMovement.location_id == Location.id)
+        .join(User, StockMovement.performed_by == User.id)
+    )
+    if filters:
+        stmt = stmt.where(*filters)
+    rows = db.execute(
+        stmt.order_by(StockMovement.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    return [_row_to_movement_out(m, item, loc, user) for m, item, loc, user in rows], total
+
+
+def reconcile_balances(db: Session) -> ReconciliationResponse:
+    """Verify every (item_id, location_id) balance matches SUM(stock_movements.quantity_delta)."""
+    ledger_rows = db.execute(
+        select(
+            StockMovement.item_id,
+            StockMovement.location_id,
+            func.coalesce(func.sum(StockMovement.quantity_delta), 0).label("ledger_sum"),
+        ).group_by(StockMovement.item_id, StockMovement.location_id)
+    ).all()
+    ledger_map: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
+        (r[0], r[1]): Decimal(r[2]) for r in ledger_rows
+    }
+
+    balance_rows = db.scalars(select(InventoryBalance)).all()
+    balance_map: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
+        (b.item_id, b.location_id): b.quantity_on_hand for b in balance_rows
+    }
+
+    all_keys = set(ledger_map.keys()) | set(balance_map.keys())
+    items_by_id = {
+        i.id: i for i in db.scalars(select(InventoryItem)).all()
+    }
+    locs_by_id = {
+        loc.id: loc for loc in db.scalars(select(Location)).all()
+    }
+
+    discrepancies: list[ReconciliationDiscrepancy] = []
+    for key in sorted(all_keys, key=lambda pair: (str(pair[0]), str(pair[1]))):
+        bal_qty = balance_map.get(key, Decimal("0"))
+        ledger_qty = ledger_map.get(key, Decimal("0"))
+        if bal_qty != ledger_qty:
+            item = items_by_id.get(key[0])
+            loc = locs_by_id.get(key[1])
+            discrepancies.append(
+                ReconciliationDiscrepancy(
+                    item_id=key[0],
+                    item_sku=item.sku if item else "UNKNOWN",
+                    location_id=key[1],
+                    location_code=loc.code if loc else "UNKNOWN",
+                    balance_on_hand=bal_qty,
+                    ledger_sum=ledger_qty,
+                    difference=bal_qty - ledger_qty,
+                )
+            )
+
+    return ReconciliationResponse(
+        is_reconciled=len(discrepancies) == 0,
+        checked_pairs=len(all_keys),
+        discrepancies=discrepancies,
+    )
+
+
+def _load_movement_out(db: Session, movement_id: uuid.UUID) -> StockMovementOut:
+    row = db.execute(
+        select(StockMovement, InventoryItem, Location, User)
+        .join(InventoryItem, StockMovement.item_id == InventoryItem.id)
+        .join(Location, StockMovement.location_id == Location.id)
+        .join(User, StockMovement.performed_by == User.id)
+        .where(StockMovement.id == movement_id)
+    ).one()
+    return _row_to_movement_out(*row)
+
+
+def _row_to_movement_out(
+    m: StockMovement, item: InventoryItem, loc: Location, user: User
+) -> StockMovementOut:
+    return StockMovementOut(
+        id=m.id,
+        item_id=m.item_id,
+        item_sku=item.sku,
+        item_name=item.name,
+        location_id=m.location_id,
+        location_code=loc.code,
+        quantity_delta=m.quantity_delta,
+        unit_of_measure=m.unit_of_measure,
+        unit_cost=m.unit_cost,
+        total_cost=m.total_cost,
+        movement_type=m.movement_type,
+        source_location_id=m.source_location_id,
+        dest_location_id=m.dest_location_id,
+        reference_type=m.reference_type,
+        reference_id=m.reference_id,
+        reversed_movement_id=m.reversed_movement_id,
+        scanned_barcode=m.scanned_barcode,
+        reason=m.reason,
+        performed_by=m.performed_by,
+        performed_by_username=user.username,
+        created_at=m.created_at,
+    )
