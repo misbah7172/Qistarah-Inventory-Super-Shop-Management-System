@@ -2,6 +2,7 @@ import { LogOut, Menu, QrCode, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 
+import { BranchSelector } from "@/components/layout/BranchSelector";
 import { SidebarNav } from "@/components/layout/SidebarNav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -70,6 +71,7 @@ export function AppShell() {
             </span>
           </div>
           <div className="flex items-center gap-3">
+            <BranchSelector />
             <NavLink to="/scanner">
               <Button variant="outline" size="sm">
                 <QrCode className="h-3.5 w-3.5" />

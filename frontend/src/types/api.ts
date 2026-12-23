@@ -20,9 +20,39 @@ export interface User {
   updated_at: string;
 }
 
+export interface BranchSummary {
+  id: string;
+  code: string;
+  name: string;
+  is_head_office: boolean;
+}
+
+export interface Branch extends BranchSummary {
+  name_bn: string | null;
+  address: string | null;
+  phone: string | null;
+  invoice_prefix: string | null;
+  vat_bin: string | null;
+  price_lock: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserBranchAssignment {
+  user_id: string;
+  branch_ids: string[];
+  default_branch_id: string | null;
+  branches: BranchSummary[];
+}
+
 export interface AuthMeResponse {
   user: User;
   permissions: string[];
+  /** Active branches the user may work in. */
+  branches: BranchSummary[];
+  default_branch_id: string | null;
+  can_view_all_branches: boolean;
 }
 
 export interface PaginatedResponse<T> {
@@ -47,6 +77,7 @@ export interface Location {
   name: string;
   location_type: LocationType;
   parent_id: string | null;
+  branch_id: string;
   inventory_account_id: string | null;
   description: string | null;
   is_active: boolean;

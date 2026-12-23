@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { ApiError, apiRequest } from "@/lib/api";
+import { reconcileActiveBranch, setActiveBranch } from "@/lib/branch";
 import type { AuthMeResponse } from "@/types/api";
 
 export const AUTH_QUERY_KEY = ["auth", "me"] as const;
@@ -12,24 +13,35 @@ export function useAuth() {
 
   const meQuery = useQuery<AuthMeResponse, ApiError>({
     queryKey: AUTH_QUERY_KEY,
-    queryFn: () => apiRequest<AuthMeResponse>("/auth/me"),
+    queryFn: async () => {
+      const me = await apiRequest<AuthMeResponse>("/auth/me");
+      reconcileActiveBranch(me);
+      return me;
+    },
     retry: false,
   });
 
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest<void>("/auth/logout", { method: "POST" }),
     onSettled: () => {
+      setActiveBranch(null);
       queryClient.setQueryData(AUTH_QUERY_KEY, null);
       queryClient.clear();
     },
   });
 
   const user = meQuery.data?.user ?? null;
+  const branches = meQuery.data?.branches ?? [];
+  const defaultBranchId = meQuery.data?.default_branch_id ?? null;
+  const canViewAllBranches = meQuery.data?.can_view_all_branches ?? false;
   const permissions = new Set(meQuery.data?.permissions ?? []);
 
   return {
     user,
     permissions,
+    branches,
+    defaultBranchId,
+    canViewAllBranches,
     isLoading: meQuery.isLoading,
     hasPermission: (perm: string) => permissions.has(perm),
     logout: () => logoutMutation.mutate(),

@@ -1,3 +1,5 @@
+import { BRANCH_HEADER, getActiveBranch } from "@/lib/branch";
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -25,6 +27,11 @@ export async function apiRequest<T>(
 
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
+  }
+
+  const activeBranch = getActiveBranch();
+  if (activeBranch && !headers.has(BRANCH_HEADER)) {
+    headers.set(BRANCH_HEADER, activeBranch);
   }
 
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
