@@ -29,9 +29,9 @@ import type {
   Category,
   Location,
   LocationType,
+  Role,
   SystemSetting,
   User,
-  UserRole,
 } from "@/types/api";
 
 export function SettingsPage() {
@@ -55,7 +55,7 @@ export function SettingsPage() {
   const [newEmail, setNewEmail] = useState("");
   const [newFullName, setNewFullName] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [newRole, setNewRole] = useState<UserRole>("operator");
+  const [newRoleId, setNewRoleId] = useState("");
 
   const [companyName, setCompanyName] = useState("");
   const [cmPrefix, setCmPrefix] = useState("");
@@ -90,6 +90,16 @@ export function SettingsPage() {
     queryFn: () => apiRequest<User[]>("/users"),
     enabled: canManageUsers,
   });
+
+  // Role picker: GET /roles is allowed for users:manage as well as roles:manage.
+  const rolesQuery = useQuery({
+    queryKey: ["roles"],
+    queryFn: () => apiRequest<Role[]>("/roles"),
+    enabled: canManageUsers,
+  });
+  const activeRoles = (rolesQuery.data ?? []).filter((r) => r.is_active);
+  const defaultRoleId = activeRoles.find((r) => r.code === "cashier")?.id ?? activeRoles[0]?.id ?? "";
+  const selectedNewRoleId = newRoleId || defaultRoleId;
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -218,7 +228,7 @@ export function SettingsPage() {
           email: newEmail.trim(),
           full_name: newFullName.trim(),
           password: newPassword,
-          role: newRole,
+          role_id: selectedNewRoleId,
         }),
       }),
     onSuccess: () => {
@@ -230,7 +240,7 @@ export function SettingsPage() {
     },
   });
 
-  const updateUserMut = useMutation<User, ApiError, { id: string; is_active?: boolean; role?: UserRole }>({
+  const updateUserMut = useMutation<User, ApiError, { id: string; is_active?: boolean; role_id?: string }>({
     mutationFn: ({ id, ...body }) =>
       apiRequest<User>(`/users/${id}`, {
         method: "PATCH",
@@ -238,6 +248,7 @@ export function SettingsPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
+      queryClient.invalidateQueries({ queryKey: ["roles"] });
     },
   });
 
@@ -550,16 +561,19 @@ export function SettingsPage() {
                   />
                   <div className="flex gap-2">
                     <Select
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as UserRole)}
+                      aria-label="Role"
+                      value={selectedNewRoleId}
+                      onChange={(e) => setNewRoleId(e.target.value)}
                     >
-                      <option value="admin">Admin</option>
-                      <option value="inventory_manager">Inventory Manager</option>
-                      <option value="operator">Operator</option>
-                      <option value="viewer">Viewer</option>
+                      {activeRoles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
                     </Select>
                     <Button
                       disabled={
+                        !selectedNewRoleId ||
                         !newUsername.trim() ||
                         !newEmail.trim() ||
                         newPassword.length < 8 ||
@@ -574,6 +588,9 @@ export function SettingsPage() {
               </CardContent>
             </Card>
 
+            {updateUserMut.isError && (
+              <Alert variant="destructive">{updateUserMut.error.message}</Alert>
+            )}
             <Card>
               <CardContent className="p-0">
                 <Table>
@@ -595,18 +612,21 @@ export function SettingsPage() {
                         <TableCell className="text-muted-foreground">{u.email}</TableCell>
                         <TableCell>
                           <Select
-                            value={u.role}
+                            aria-label={`Role of ${u.username}`}
+                            value={u.role.id}
                             onChange={(e) =>
-                              updateUserMut.mutate({
-                                id: u.id,
-                                role: e.target.value as UserRole,
-                              })
+                              updateUserMut.mutate({ id: u.id, role_id: e.target.value })
                             }
                           >
-                            <option value="admin">Admin</option>
-                            <option value="inventory_manager">Inventory Manager</option>
-                            <option value="operator">Operator</option>
-                            <option value="viewer">Viewer</option>
+                            {/* Keep the current role selectable even if it is now inactive. */}
+                            {!activeRoles.some((r) => r.id === u.role.id) && (
+                              <option value={u.role.id}>{u.role.name}</option>
+                            )}
+                            {activeRoles.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
                           </Select>
                         </TableCell>
                         <TableCell>

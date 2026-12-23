@@ -243,8 +243,8 @@ export function BranchesPage() {
                       <div className="font-medium">{u.full_name}</div>
                       <div className="text-xs text-muted-foreground">{u.username}</div>
                     </TableCell>
-                    <TableCell className="capitalize text-xs">
-                      {u.role.replace("_", " ")}
+                    <TableCell className="text-xs">
+                      {u.role.name}
                       {!u.is_active && (
                         <Badge variant="outline" className="ml-2">
                           Inactive

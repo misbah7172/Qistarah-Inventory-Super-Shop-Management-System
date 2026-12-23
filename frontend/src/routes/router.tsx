@@ -47,6 +47,7 @@ import { CreateShipmentPage } from "@/features/shipments/CreateShipmentPage";
 import { RecipientsPage } from "@/features/shipments/RecipientsPage";
 import { ShipmentDetailPage } from "@/features/shipments/ShipmentDetailPage";
 import { ShipmentsListPage } from "@/features/shipments/ShipmentsListPage";
+import { RolesPage } from "@/features/users/RolesPage";
 import { SettingsPage } from "@/features/users/SettingsPage";
 import { isHiddenModulePath } from "@/lib/modules";
 
@@ -230,6 +231,10 @@ export const router = createBrowserRouter([
       {
         path: "branches",
         element: <BranchesPage />,
+      },
+      {
+        path: "roles",
+        element: <RolesPage />,
       },
       {
         path: "settings",

@@ -1,4 +1,62 @@
-export type UserRole = "admin" | "inventory_manager" | "operator" | "viewer";
+export type RoleDataScope = "all" | "assigned" | "single";
+
+export interface RoleSummary {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface RoleLimits {
+  max_line_discount_pct: string | null;
+  max_invoice_discount_pct: string | null;
+  max_discount_amount: string | null;
+}
+
+/** Role of the signed-in user as returned by /api/auth/me. */
+export interface AuthRole extends RoleSummary {
+  data_scope: RoleDataScope;
+  is_active: boolean;
+  limits: RoleLimits;
+}
+
+export interface Role extends RoleSummary, RoleLimits {
+  name_bn: string | null;
+  description: string | null;
+  is_system: boolean;
+  is_active: boolean;
+  data_scope: RoleDataScope;
+  permissions: string[];
+  user_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoleInput {
+  code?: string;
+  name?: string;
+  name_bn?: string | null;
+  description?: string | null;
+  is_active?: boolean;
+  data_scope?: RoleDataScope;
+  max_line_discount_pct?: string | null;
+  max_invoice_discount_pct?: string | null;
+  max_discount_amount?: string | null;
+  permissions?: string[];
+}
+
+export interface PermissionDef {
+  code: string;
+  module: string;
+  action: string;
+  label_en: string;
+  label_bn: string;
+  sensitive: boolean;
+}
+
+export interface PermissionModule {
+  module: string;
+  permissions: PermissionDef[];
+}
 
 export type ItemType =
   | "component"
@@ -14,7 +72,7 @@ export interface User {
   username: string;
   email: string;
   full_name: string;
-  role: UserRole;
+  role: RoleSummary;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -49,6 +107,7 @@ export interface UserBranchAssignment {
 export interface AuthMeResponse {
   user: User;
   permissions: string[];
+  role: AuthRole;
   /** Active branches the user may work in. */
   branches: BranchSummary[];
   default_branch_id: string | null;

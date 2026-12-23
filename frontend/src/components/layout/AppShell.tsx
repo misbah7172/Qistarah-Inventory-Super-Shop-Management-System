@@ -84,8 +84,8 @@ export function AppShell() {
                   <div className="text-xs font-medium leading-tight">{user.full_name}</div>
                   <div className="text-[11px] text-muted-foreground">{user.username}</div>
                 </div>
-                <Badge variant="outline" className="capitalize">
-                  {user.role.replace("_", " ")}
+                <Badge variant="outline">
+                  {user.role.name}
                 </Badge>
                 <Button
                   variant="ghost"

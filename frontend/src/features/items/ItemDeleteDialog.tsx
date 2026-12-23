@@ -19,11 +19,11 @@ export function ItemDeleteDialog({
   item,
   onCompleted,
 }: ItemDeleteDialogProps) {
-  const { user } = useAuth();
+  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [canFallback, setCanFallback] = useState(false);
-  const isAdmin = user?.role === "admin";
+  const isAdmin = hasPermission("items:force_delete");
 
   useEffect(() => {
     if (open) {
