@@ -4,6 +4,16 @@ All GL figures are computed from posted journal lines (status posted or reversed
 reversal is its own posted entry, so both sides are counted) filtered by entry date.
 There are no year-end closing entries: the Balance Sheet rolls income/expense from
 before the fiscal year into Retained Earnings and shows the current year as Net Income.
+
+Branches (Phase 1 part 2d): every report takes the request ``BranchScope`` (one branch, the
+user's allowed set, or all branches for ``branches:all``) and filters journal lines by
+``journal_lines.branch_id`` and documents by their ``branch_id``. The GL engine refuses any
+journal that does not balance per branch (inter-branch transfer receipts and cross-branch
+manual journals post through Inter-branch Clearing 1495), so a single branch's trial
+balance balances. **v1 reports branch P&L only: the balance sheet is
+consolidated** and is refused (422) unless 'All branches' is selected (which needs
+``branches:all``) or the company has a single branch (then that branch is the whole
+company). Payloads carry ``branch_scope`` so the UI can label them.
 """
 
 import uuid
@@ -16,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     AccountType,
@@ -27,6 +38,7 @@ from app.domain.enums import (
     VendorBillStatus,
 )
 from app.models.accounting import Account, FiscalYear, JournalEntry, JournalLine
+from app.models.branch import Branch
 from app.models.catalogue import InventoryItem
 from app.models.payables import (
     Expense,
@@ -55,6 +67,7 @@ from app.schemas.financial_reports import (
     TrialBalanceOut,
 )
 from app.services.accounting_service import bootstrap_accounting_defaults, quantize_money
+from app.services.branch_guard import describe_scope
 
 ZERO = Decimal("0")
 POSTED_JOURNAL = (JournalStatus.POSTED.value, JournalStatus.REVERSED.value)
@@ -67,6 +80,9 @@ LIVE_BILL = (
     VendorBillStatus.POSTED.value,
     VendorBillStatus.PARTIALLY_PAID.value,
     VendorBillStatus.PAID.value,
+)
+BALANCE_SHEET_CONSOLIDATED = (
+    "The balance sheet is consolidated (all branches) in v1; select 'All branches' to view it"
 )
 CREDIT_NORMAL_TYPES = {
     AccountType.LIABILITY.value,
@@ -85,9 +101,10 @@ def _check_range(start: date, end: date) -> None:
 
 
 def _movements(
-    db: Session, *, start: date | None, end: date
+    db: Session, *, start: date | None, end: date, scope: BranchScope
 ) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
-    """Sum of (debit, credit) per account for posted journals dated within [start, end]."""
+    """Sum of (debit, credit) per account for posted journal lines of the scope's branches
+    dated within [start, end]."""
     stmt = (
         select(
             JournalLine.account_id,
@@ -98,6 +115,7 @@ def _movements(
         .where(JournalEntry.status.in_(POSTED_JOURNAL), JournalEntry.entry_date <= end)
         .group_by(JournalLine.account_id)
     )
+    stmt = scope.filter(stmt, JournalLine.branch_id)
     if start is not None:
         stmt = stmt.where(JournalEntry.entry_date >= start)
     return {aid: (_q(d), _q(c)) for aid, d, c in db.execute(stmt).tuples().all()}
@@ -138,10 +156,12 @@ def _net_income(
 # ------------------------------------------------------------------ statements
 
 
-def profit_and_loss(db: Session, start: date, end: date) -> ProfitAndLossOut:
+def profit_and_loss(
+    db: Session, start: date, end: date, *, scope: BranchScope
+) -> ProfitAndLossOut:
     _check_range(start, end)
     accounts = _accounts(db)
-    mv = _movements(db, start=start, end=end)
+    mv = _movements(db, start=start, end=end, scope=scope)
     groups: dict[str, list[StatementLine]] = defaultdict(list)
     for acc in accounts:
         if acc.id not in mv:
@@ -194,14 +214,21 @@ def profit_and_loss(db: Session, start: date, end: date) -> ProfitAndLossOut:
         operating_profit=operating,
         total_other_income=other,
         net_income=_q(operating + other),
+        branch_scope=describe_scope(db, scope),
     )
 
 
-def balance_sheet(db: Session, as_of: date) -> BalanceSheetOut:
+def balance_sheet(db: Session, as_of: date, *, scope: BranchScope) -> BalanceSheetOut:
+    """Consolidated balance sheet: only under 'All branches', or for a single-branch company
+    (422 otherwise)."""
+    if not scope.is_all and (db.scalar(select(func.count(Branch.id))) or 0) > 1:
+        raise ValidationDomainError(BALANCE_SHEET_CONSOLIDATED)
     accounts = _accounts(db)
-    mv = _movements(db, start=None, end=as_of)
+    mv = _movements(db, start=None, end=as_of, scope=scope)
     fy_start = _fiscal_year_start(db, as_of)
-    before_fy = _movements(db, start=None, end=date.fromordinal(fy_start.toordinal() - 1))
+    before_fy = _movements(
+        db, start=None, end=date.fromordinal(fy_start.toordinal() - 1), scope=scope
+    )
     prior_earnings = _net_income(accounts, before_fy)
     current_earnings = _q(_net_income(accounts, mv) - prior_earnings)
 
@@ -254,12 +281,14 @@ def balance_sheet(db: Session, as_of: date) -> BalanceSheetOut:
         total_equity=equity,
         total_liabilities_and_equity=_q(liabilities + equity),
         is_balanced=assets == _q(liabilities + equity),
+        branch_scope=describe_scope(db, scope),
     )
 
 
-def trial_balance(db: Session, as_of: date) -> TrialBalanceOut:
+def trial_balance(db: Session, as_of: date, *, scope: BranchScope) -> TrialBalanceOut:
+    """Trial balance of the scope's journal lines; balances per branch as well."""
     accounts = _accounts(db)
-    mv = _movements(db, start=None, end=as_of)
+    mv = _movements(db, start=None, end=as_of, scope=scope)
     lines: list[TrialBalanceLine] = []
     for acc in accounts:
         d, c = mv.get(acc.id, (ZERO, ZERO))
@@ -277,12 +306,13 @@ def trial_balance(db: Session, as_of: date) -> TrialBalanceOut:
     td = _q(sum((ln.debit for ln in lines), ZERO))
     tc = _q(sum((ln.credit for ln in lines), ZERO))
     return TrialBalanceOut(
-        as_of=as_of, lines=lines, total_debit=td, total_credit=tc, is_balanced=td == tc
+        as_of=as_of, lines=lines, total_debit=td, total_credit=tc, is_balanced=td == tc,
+        branch_scope=describe_scope(db, scope),
     )
 
 
 def account_ledger(
-    db: Session, account_id: uuid.UUID, start: date, end: date
+    db: Session, account_id: uuid.UUID, start: date, end: date, *, scope: BranchScope
 ) -> AccountLedgerOut:
     _check_range(start, end)
     bootstrap_accounting_defaults(db)
@@ -290,20 +320,25 @@ def account_ledger(
     if acc is None:
         raise NotFoundError("Account not found")
     debit_normal = acc.normal_balance == "debit"
-    before = _movements(db, start=None, end=date.fromordinal(start.toordinal() - 1))
+    before = _movements(
+        db, start=None, end=date.fromordinal(start.toordinal() - 1), scope=scope
+    )
     od, oc = before.get(acc.id, (ZERO, ZERO))
     balance = _q(od - oc if debit_normal else oc - od)
     opening = balance
     rows = db.execute(
-        select(JournalLine, JournalEntry)
-        .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
-        .where(
-            JournalLine.account_id == acc.id,
-            JournalEntry.status.in_(POSTED_JOURNAL),
-            JournalEntry.entry_date >= start,
-            JournalEntry.entry_date <= end,
+        scope.filter(
+            select(JournalLine, JournalEntry)
+            .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+            .where(
+                JournalLine.account_id == acc.id,
+                JournalEntry.status.in_(POSTED_JOURNAL),
+                JournalEntry.entry_date >= start,
+                JournalEntry.entry_date <= end,
+            )
+            .order_by(JournalEntry.entry_date, JournalEntry.entry_number, JournalLine.line_no),
+            JournalLine.branch_id,
         )
-        .order_by(JournalEntry.entry_date, JournalEntry.entry_number, JournalLine.line_no)
     ).tuples().all()
     lines: list[LedgerLine] = []
     td = tc = ZERO
@@ -322,6 +357,7 @@ def account_ledger(
         account_id=acc.id, code=acc.code, name=acc.name, normal_balance=acc.normal_balance,
         start_date=start, end_date=end, opening_balance=opening, total_debit=_q(td),
         total_credit=_q(tc), closing_balance=balance, lines=lines,
+        branch_scope=describe_scope(db, scope),
     )
 
 
@@ -357,7 +393,12 @@ def _row_for(
 
 
 def _finish_aging(
-    kind: str, as_of: date, rows: dict[uuid.UUID, dict[str, Any]], gl_balance: Decimal
+    db: Session,
+    kind: str,
+    as_of: date,
+    rows: dict[uuid.UUID, dict[str, Any]],
+    gl_balance: Decimal,
+    scope: BranchScope,
 ) -> AgingReportOut:
     out_rows: list[AgingRow] = []
     totals = _empty_row(uuid.UUID(int=0), "Total")
@@ -377,25 +418,53 @@ def _finish_aging(
     return AgingReportOut(
         kind=kind, as_of=as_of, rows=out_rows, totals=total_row,
         control_account_balance=gl, ties_to_gl=total_row.total == gl,
+        branch_scope=describe_scope(db, scope),
     )
 
 
-def _control_balance(db: Session, subtype: str) -> Decimal:
-    return _q(
-        db.scalar(
-            select(func.coalesce(func.sum(Account.current_balance), 0)).where(
-                Account.account_subtype == subtype
+def _control_balance(db: Session, subtype: str, scope: BranchScope) -> Decimal:
+    """Control-account balance (natural sign) of the scope's branches: the accounts' running
+    balance under 'All branches', else the sum of the branches' posted journal lines."""
+    if scope.is_all:
+        return _q(
+            db.scalar(
+                select(func.coalesce(func.sum(Account.current_balance), 0)).where(
+                    Account.account_subtype == subtype
+                )
             )
         )
-    )
+    debit, credit = db.execute(
+        scope.filter(
+            select(
+                func.coalesce(func.sum(JournalLine.debit), 0),
+                func.coalesce(func.sum(JournalLine.credit), 0),
+            )
+            .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+            .join(Account, Account.id == JournalLine.account_id)
+            .where(
+                Account.account_subtype == subtype,
+                JournalEntry.status.in_(POSTED_JOURNAL),
+            ),
+            JournalLine.branch_id,
+        )
+    ).one()
+    if subtype == AccountSubtype.ACCOUNTS_PAYABLE.value:
+        return _q(Decimal(credit) - Decimal(debit))
+    return _q(Decimal(debit) - Decimal(credit))
 
 
-def receivables_aging(db: Session, as_of: date) -> AgingReportOut:
-    """Open customer balances (current state) bucketed by days past due at ``as_of``."""
+def receivables_aging(db: Session, as_of: date, *, scope: BranchScope) -> AgingReportOut:
+    """Open customer balances (current state) of the scope's branches, bucketed by days past
+    due at ``as_of``; tied to the AR lines of the same branches."""
     bootstrap_accounting_defaults(db)
     names = dict(db.execute(select(Recipient.id, Recipient.name)).tuples().all())
     rows: dict[uuid.UUID, dict[str, Any]] = {}
-    for inv in db.scalars(select(SalesInvoice).where(SalesInvoice.status.in_(LIVE_INVOICE))):
+    for inv in db.scalars(
+        scope.filter(
+            select(SalesInvoice).where(SalesInvoice.status.in_(LIVE_INVOICE)),
+            SalesInvoice.branch_id,
+        )
+    ):
         bal = _q(inv.total - inv.amount_paid - inv.amount_credited)
         if bal <= ZERO:
             continue
@@ -411,7 +480,10 @@ def receivables_aging(db: Session, as_of: date) -> AgingReportOut:
             )
         )
     for ret in db.scalars(
-        select(SalesReturn).where(SalesReturn.status == SalesReturnStatus.POSTED.value)
+        scope.filter(
+            select(SalesReturn).where(SalesReturn.status == SalesReturnStatus.POSTED.value),
+            SalesReturn.branch_id,
+        )
     ):
         credit = _q(ret.total_amount - ret.credit_applied_to_invoice)
         if credit <= ZERO:
@@ -426,15 +498,25 @@ def receivables_aging(db: Session, as_of: date) -> AgingReportOut:
             )
         )
     return _finish_aging(
-        "receivables", as_of, rows, _control_balance(db, AccountSubtype.ACCOUNTS_RECEIVABLE.value)
+        db,
+        "receivables",
+        as_of,
+        rows,
+        _control_balance(db, AccountSubtype.ACCOUNTS_RECEIVABLE.value, scope),
+        scope,
     )
 
 
-def payables_aging(db: Session, as_of: date) -> AgingReportOut:
+def payables_aging(db: Session, as_of: date, *, scope: BranchScope) -> AgingReportOut:
+    """Open vendor balances of the scope's branches; tied to the AP lines of those branches."""
     bootstrap_accounting_defaults(db)
     names = dict(db.execute(select(Recipient.id, Recipient.name)).tuples().all())
     rows: dict[uuid.UUID, dict[str, Any]] = {}
-    for bill in db.scalars(select(VendorBill).where(VendorBill.status.in_(LIVE_BILL))):
+    for bill in db.scalars(
+        scope.filter(
+            select(VendorBill).where(VendorBill.status.in_(LIVE_BILL)), VendorBill.branch_id
+        )
+    ):
         bal = _q(bill.total - bill.amount_paid - bill.amount_credited)
         if bal <= ZERO:
             continue
@@ -450,14 +532,17 @@ def payables_aging(db: Session, as_of: date) -> AgingReportOut:
             )
         )
     credits = db.execute(
-        select(PurchaseReturn, func.sum(PurchaseReturnLine.line_total))
-        .join(PurchaseReturnLine, PurchaseReturnLine.purchase_return_id == PurchaseReturn.id)
-        .where(
-            PurchaseReturn.status == PurchaseReturnStatus.POSTED.value,
-            PurchaseReturn.vendor_bill_id.is_(None),
-            PurchaseReturnLine.credit_target == "ap",
+        scope.filter(
+            select(PurchaseReturn, func.sum(PurchaseReturnLine.line_total))
+            .join(PurchaseReturnLine, PurchaseReturnLine.purchase_return_id == PurchaseReturn.id)
+            .where(
+                PurchaseReturn.status == PurchaseReturnStatus.POSTED.value,
+                PurchaseReturn.vendor_bill_id.is_(None),
+                PurchaseReturnLine.credit_target == "ap",
+            )
+            .group_by(PurchaseReturn.id),
+            PurchaseReturn.branch_id,
         )
-        .group_by(PurchaseReturn.id)
     ).tuples().all()
     for ret, amount in credits:
         credit = _q(amount)
@@ -473,7 +558,12 @@ def payables_aging(db: Session, as_of: date) -> AgingReportOut:
             )
         )
     return _finish_aging(
-        "payables", as_of, rows, _control_balance(db, AccountSubtype.ACCOUNTS_PAYABLE.value)
+        db,
+        "payables",
+        as_of,
+        rows,
+        _control_balance(db, AccountSubtype.ACCOUNTS_PAYABLE.value, scope),
+        scope,
     )
 
 
@@ -486,7 +576,9 @@ def _margin(profit: Decimal, sales: Decimal) -> Decimal | None:
     return (profit / sales * 100).quantize(Decimal("0.01"))
 
 
-def sales_by_customer(db: Session, start: date, end: date) -> list[SalesByCustomerRow]:
+def sales_by_customer(
+    db: Session, start: date, end: date, *, scope: BranchScope
+) -> list[SalesByCustomerRow]:
     _check_range(start, end)
     names = dict(db.execute(select(Recipient.id, Recipient.name)).tuples().all())
     agg: dict[uuid.UUID, dict[str, Any]] = defaultdict(
@@ -501,6 +593,7 @@ def sales_by_customer(db: Session, start: date, end: date) -> list[SalesByCustom
         .where(
             SalesInvoice.status.in_(LIVE_INVOICE),
             SalesInvoice.invoice_date >= start, SalesInvoice.invoice_date <= end,
+            scope.clause(SalesInvoice.branch_id),
         )
         .group_by(SalesInvoice.customer_id)
     ).tuples().all():
@@ -516,6 +609,7 @@ def sales_by_customer(db: Session, start: date, end: date) -> list[SalesByCustom
         .where(
             SalesReturn.status == SalesReturnStatus.POSTED.value,
             SalesReturn.return_date >= start, SalesReturn.return_date <= end,
+            scope.clause(SalesReturn.branch_id),
         )
         .group_by(SalesReturn.customer_id)
     ).tuples().all():
@@ -536,7 +630,9 @@ def sales_by_customer(db: Session, start: date, end: date) -> list[SalesByCustom
     return sorted(rows, key=lambda r: r.net_sales, reverse=True)
 
 
-def sales_by_item(db: Session, start: date, end: date) -> list[SalesByItemRow]:
+def sales_by_item(
+    db: Session, start: date, end: date, *, scope: BranchScope
+) -> list[SalesByItemRow]:
     _check_range(start, end)
     items = {
         i.id: (i.sku, i.name)
@@ -556,6 +652,7 @@ def sales_by_item(db: Session, start: date, end: date) -> list[SalesByItemRow]:
         .where(
             SalesInvoice.status.in_(LIVE_INVOICE),
             SalesInvoice.invoice_date >= start, SalesInvoice.invoice_date <= end,
+            scope.clause(SalesInvoice.branch_id),
         )
         .group_by(SalesInvoiceLine.item_id)
     ).tuples().all():
@@ -572,6 +669,7 @@ def sales_by_item(db: Session, start: date, end: date) -> list[SalesByItemRow]:
         .where(
             SalesReturn.status == SalesReturnStatus.POSTED.value,
             SalesReturn.return_date >= start, SalesReturn.return_date <= end,
+            scope.clause(SalesReturn.branch_id),
         )
         .group_by(SalesReturnLine.item_id)
     ).tuples().all():
@@ -594,7 +692,9 @@ def sales_by_item(db: Session, start: date, end: date) -> list[SalesByItemRow]:
     return sorted(rows, key=lambda r: r.net_sales, reverse=True)
 
 
-def purchases_by_vendor(db: Session, start: date, end: date) -> list[PurchasesByVendorRow]:
+def purchases_by_vendor(
+    db: Session, start: date, end: date, *, scope: BranchScope
+) -> list[PurchasesByVendorRow]:
     _check_range(start, end)
     names = dict(db.execute(select(Recipient.id, Recipient.name)).tuples().all())
     agg: dict[uuid.UUID, dict[str, Any]] = defaultdict(
@@ -605,7 +705,8 @@ def purchases_by_vendor(db: Session, start: date, end: date) -> list[PurchasesBy
         select(VendorBill.vendor_id, func.count(VendorBill.id),
                func.coalesce(func.sum(VendorBill.total), 0))
         .where(VendorBill.status.in_(LIVE_BILL),
-               VendorBill.bill_date >= start, VendorBill.bill_date <= end)
+               VendorBill.bill_date >= start, VendorBill.bill_date <= end,
+               scope.clause(VendorBill.branch_id))
         .group_by(VendorBill.vendor_id)
     ).tuples().all():
         agg[vid]["bills"], agg[vid]["bills_total"] = cnt, _q(total)
@@ -613,7 +714,8 @@ def purchases_by_vendor(db: Session, start: date, end: date) -> list[PurchasesBy
         select(Expense.vendor_id, func.count(Expense.id),
                func.coalesce(func.sum(Expense.total_amount), 0))
         .where(Expense.status == ExpenseStatus.POSTED.value, Expense.vendor_id.is_not(None),
-               Expense.expense_date >= start, Expense.expense_date <= end)
+               Expense.expense_date >= start, Expense.expense_date <= end,
+               scope.clause(Expense.branch_id))
         .group_by(Expense.vendor_id)
     ).tuples().all():
         if evid is not None:
@@ -621,7 +723,8 @@ def purchases_by_vendor(db: Session, start: date, end: date) -> list[PurchasesBy
     for vid, total in db.execute(
         select(PurchaseReturn.vendor_id, func.coalesce(func.sum(PurchaseReturn.total_amount), 0))
         .where(PurchaseReturn.status == PurchaseReturnStatus.POSTED.value,
-               PurchaseReturn.return_date >= start, PurchaseReturn.return_date <= end)
+               PurchaseReturn.return_date >= start, PurchaseReturn.return_date <= end,
+               scope.clause(PurchaseReturn.branch_id))
         .group_by(PurchaseReturn.vendor_id)
     ).tuples().all():
         agg[vid]["returns"] = _q(total)
@@ -630,11 +733,16 @@ def purchases_by_vendor(db: Session, start: date, end: date) -> list[PurchasesBy
                func.coalesce(func.sum(VendorPaymentAllocation.amount_applied), 0))
         .join(VendorPaymentAllocation, VendorPaymentAllocation.payment_id == VendorPayment.id)
         .where(VendorPayment.status == "posted",
-               VendorPayment.payment_date >= start, VendorPayment.payment_date <= end)
+               VendorPayment.payment_date >= start, VendorPayment.payment_date <= end,
+               scope.clause(VendorPayment.branch_id))
         .group_by(VendorPayment.vendor_id)
     ).tuples().all():
         agg[vid]["paid"] = _q(total)
-    for bill in db.scalars(select(VendorBill).where(VendorBill.status.in_(LIVE_BILL))):
+    for bill in db.scalars(
+        scope.filter(
+            select(VendorBill).where(VendorBill.status.in_(LIVE_BILL)), VendorBill.branch_id
+        )
+    ):
         if bill.vendor_id in agg:
             agg[bill.vendor_id]["open"] += _q(bill.total - bill.amount_paid - bill.amount_credited)
     rows = [

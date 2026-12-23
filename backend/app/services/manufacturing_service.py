@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     MovementReferenceType,
@@ -40,6 +41,8 @@ from app.schemas.manufacturing import (
     SerialUnitOut,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import assert_location_in_document_branch
+from app.services.branch_service import default_branch_id
 from app.services.catalogue_service import get_default_location
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
@@ -88,6 +91,8 @@ def _resolve_location(db: Session, location_id: uuid.UUID | None) -> Location:
     loc = db.get(Location, location_id)
     if loc is None or not loc.is_active:
         raise NotFoundError("Active storage location not found")
+    # Hidden module: head office only (manufacturing is not branch-aware).
+    assert_location_in_document_branch(loc, default_branch_id(db))
     return loc
 
 
@@ -625,9 +630,30 @@ def _resolve_root_ancestor(
     return root, chain
 
 
+def serial_visible(
+    scope: BranchScope | None,
+    location_branch_id: uuid.UUID | None,
+    *,
+    head_office_visible: bool,
+) -> bool:
+    """Serials follow their current location's branch; serials without a location (consumed,
+    shipped, scrapped by the head-office-only hidden modules) only while the head office is in
+    scope. Same rule as ``report_serial_traceability``."""
+    if scope is None:
+        return True
+    if location_branch_id is None:
+        return head_office_visible
+    return scope.is_visible(location_branch_id)
+
+
+def head_office_in_scope(db: Session, scope: BranchScope | None) -> bool:
+    return scope is None or scope.is_visible(default_branch_id(db))
+
+
 def list_serials(
     db: Session,
     *,
+    scope: BranchScope | None = None,
     item_id: uuid.UUID | None = None,
     item_type: ItemType | None = None,
     status_filter: str | None = None,
@@ -655,8 +681,13 @@ def list_serials(
 
     rows = db.execute(stmt).all()
     clean_search = search.strip().lower() if search and search.strip() else None
+    ho_visible = head_office_in_scope(db, scope)
     results: list[SerialUnitOut] = []
     for su, item, batch, loc, bc in rows:
+        if not serial_visible(
+            scope, loc.branch_id if loc else None, head_office_visible=ho_visible
+        ):
+            continue
         imm = parent_by_child.get(su.id)
         root_info, chain = _resolve_root_ancestor(su.id, parent_by_child)
         if clean_search:
@@ -700,7 +731,10 @@ def list_serials(
     return results
 
 
-def get_serial_detail(db: Session, serial_number: str) -> SerialDetailOut:
+def get_serial_detail(
+    db: Session, serial_number: str, *, scope: BranchScope | None = None
+) -> SerialDetailOut:
+    """Serial genealogy detail; with a scope a serial outside it is 404."""
     clean_sn = serial_number.strip()
     row = db.execute(
         select(SerialUnit, InventoryItem, AssemblyBatch, Location, Barcode)
@@ -718,6 +752,10 @@ def get_serial_detail(db: Session, serial_number: str) -> SerialDetailOut:
     if row is None:
         raise NotFoundError(f"Serial unit '{clean_sn}' not found")
     su, item, batch, loc, bc = row
+    if not serial_visible(
+        scope, loc.branch_id if loc else None, head_office_visible=head_office_in_scope(db, scope)
+    ):
+        raise NotFoundError(f"Serial unit '{clean_sn}' not found")
 
     parent_by_child, child_count_by_parent = _build_genealogy_lookup(db)
     imm = parent_by_child.get(su.id)

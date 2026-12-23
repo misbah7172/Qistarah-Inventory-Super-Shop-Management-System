@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     MovementReferenceType,
@@ -30,6 +31,11 @@ from app.schemas.disassembly import (
 )
 from app.schemas.manufacturing import AssemblyBatchOut, SerialUnitOut
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_location_in_document_branch,
+    assert_location_in_scope,
+)
+from app.services.branch_service import default_branch_id
 from app.services.catalogue_service import get_default_location
 from app.services.inventory_service import (
     apply_stock_movement,
@@ -64,6 +70,8 @@ def execute_disassembly(
     )
     if location is None or not location.is_active:
         raise NotFoundError("Active storage location not found")
+    # Hidden module: head office only (disassembly is not branch-aware).
+    assert_location_in_document_branch(location, default_branch_id(db))
 
     source_serial: SerialUnit | None = None
     qty_to_disassemble = payload.quantity
@@ -267,8 +275,13 @@ def mark_serial_defect_or_scrap(
     payload: SerialDefectRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> SerialUnitOut:
-    """Mark an in-stock serialized unit as damaged or scrapped and deduct available balance."""
+    """Mark an in-stock serialized unit as damaged or scrapped and deduct available balance.
+
+    With a scope the serial's location must be in the active write branch (404 for a branch
+    the user cannot access, 422 for another accessible branch); a serial without a location
+    is visible only while the head office is in scope."""
     su = db.scalar(
         select(SerialUnit)
         .where(SerialUnit.serial_number == serial_number.strip())
@@ -276,6 +289,17 @@ def mark_serial_defect_or_scrap(
     )
     if su is None:
         raise NotFoundError(f"Serial '{serial_number}' not found")
+    if scope is not None:
+        if su.current_location_id is not None:
+            assert_location_in_scope(
+                db,
+                scope,
+                su.current_location_id,
+                for_write=True,
+                message=f"Serial '{serial_number}' not found",
+            )
+        elif not scope.is_visible(default_branch_id(db)):
+            raise NotFoundError(f"Serial '{serial_number}' not found")
     if su.status != SerialStatus.IN_STOCK.value or su.current_location_id is None:
         raise ConflictError(
             f"Serial '{su.serial_number}' cannot be marked {payload.status} "

@@ -5,6 +5,20 @@ posting from any module (bill payments, expenses, customer receipts, bank
 transactions...) appears in that account's register. Reconciliation marks individual
 journal lines as cleared against a bank statement; a reconciliation can be completed
 only when the cleared balance equals the statement ending balance.
+
+Branches (Phase 1 part 2d): bank accounts stay shared GL accounts (``accounts.branch_id`` is a
+later phase). A bank transaction belongs to the active write branch and its journal (both
+lines, also for transfers between two bank accounts) posts on that branch. Registers and
+transaction lists cover the request scope's branches; the account list shows the company
+balance under "All branches" and otherwise the scope's net activity on the account
+(``balance_scope = "branch_activity"``), which is not a bank balance.
+
+**Bank reconciliation is company-wide in v1:** a bank statement covers the whole account, so
+sessions are per bank account, candidate lines come from every branch (each line carries its
+branch code), and every reconciliation endpoint (list, detail, start, clear, complete, void)
+needs ``branches:all`` (403 otherwise). "One in progress" and "last completed statement" are
+per account. ``bank_reconciliations.branch_id`` is metadata only (stamped with the head
+office).
 """
 
 import uuid
@@ -14,7 +28,13 @@ from decimal import Decimal
 from sqlalchemy import Select, and_, func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     BankReconciliationStatus,
@@ -48,6 +68,11 @@ from app.services.accounting_service import (
     validate_non_control_account,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_record_in_scope,
+    branch_codes,
+)
+from app.services.branch_service import default_branch_id
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -119,7 +144,28 @@ def _bank_lines_query(account_id: uuid.UUID) -> Select[JournalLine, JournalEntry
     )
 
 
+def _assert_txn_in_scope(
+    db: Session, scope: BranchScope, txn_id: uuid.UUID, *, for_write: bool
+) -> None:
+    branch_id = db.scalar(select(BankTransaction.branch_id).where(BankTransaction.id == txn_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Bank transaction not found"
+    )
+
+
+RECONCILIATION_NEEDS_ALL = (
+    "Bank reconciliation is company-wide; it needs the 'branches:all' permission"
+)
+
+
+def _require_company_wide(scope: BranchScope) -> None:
+    """Reconciliation reads and writes cover every branch's lines: ``branches:all`` (403)."""
+    if not scope.is_group:
+        raise ForbiddenError(RECONCILIATION_NEEDS_ALL)
+
+
 def _last_completed(db: Session, account_id: uuid.UUID) -> BankReconciliation | None:
+    """Latest completed statement of the account (company-wide)."""
     return db.scalar(
         select(BankReconciliation)
         .where(
@@ -134,8 +180,17 @@ def _last_completed(db: Session, account_id: uuid.UUID) -> BankReconciliation | 
 # ----------------------------------------------------------------- accounts & register
 
 
-def list_bank_accounts(db: Session) -> list[BankAccountSummaryOut]:
+def list_bank_accounts(db: Session, *, scope: BranchScope) -> list[BankAccountSummaryOut]:
+    """Shared bank accounts.
+
+    Under "All branches" (``branches:all``) ``gl_balance`` is the company balance of the
+    account. Otherwise it is the scope's **net activity** on the account
+    (``balance_scope = "branch_activity"``): a branch that pays from a shared account shows a
+    negative figure, which is not the bank balance, so the UI labels it. Uncleared counts follow
+    the same lines. Reconciliation fields are company-wide and only shown to group users.
+    """
     bootstrap_accounting_defaults(db)
+    company_view = scope.is_all and scope.is_group
     out: list[BankAccountSummaryOut] = []
     for acc in db.scalars(
         select(Account)
@@ -148,6 +203,7 @@ def list_bank_accounts(db: Session) -> list[BankAccountSummaryOut]:
             .where(
                 JournalLine.account_id == acc.id,
                 JournalEntry.status.in_(EFFECTIVE_JOURNAL_STATUSES),
+                scope.clause(JournalLine.branch_id),
             )
         )
         uncleared = db.scalar(
@@ -161,14 +217,19 @@ def list_bank_accounts(db: Session) -> list[BankAccountSummaryOut]:
                 JournalLine.account_id == acc.id,
                 JournalEntry.status.in_(EFFECTIVE_JOURNAL_STATUSES),
                 BankReconciliationLine.id.is_(None),
+                scope.clause(JournalLine.branch_id),
             )
         )
-        last = _last_completed(db, acc.id)
-        in_prog = db.scalar(
-            select(BankReconciliation.id).where(
-                BankReconciliation.bank_account_id == acc.id,
-                BankReconciliation.status == BankReconciliationStatus.IN_PROGRESS.value,
+        last = _last_completed(db, acc.id) if scope.is_group else None
+        in_prog = (
+            db.scalar(
+                select(BankReconciliation.id).where(
+                    BankReconciliation.bank_account_id == acc.id,
+                    BankReconciliation.status == BankReconciliationStatus.IN_PROGRESS.value,
+                )
             )
+            if scope.is_group
+            else None
         )
         out.append(
             BankAccountSummaryOut(
@@ -177,6 +238,7 @@ def list_bank_accounts(db: Session) -> list[BankAccountSummaryOut]:
                 name=acc.name,
                 is_active=acc.is_active,
                 gl_balance=quantize_money(Decimal(gl_balance or 0)),
+                balance_scope="company" if company_view else "branch_activity",
                 last_reconciled_date=last.statement_date if last else None,
                 last_reconciled_balance=last.statement_ending_balance if last else None,
                 uncleared_count=int(uncleared or 0),
@@ -192,7 +254,9 @@ def get_bank_register(
     *,
     date_from: date | None = None,
     date_to: date | None = None,
+    scope: BranchScope,
 ) -> BankRegisterOut:
+    """Register of the account's journal lines on the scope's branches."""
     acc = get_bank_account(db, account_id)
     opening = Decimal("0")
     if date_from is not None:
@@ -204,11 +268,12 @@ def get_bank_register(
                     JournalLine.account_id == acc.id,
                     JournalEntry.status.in_(EFFECTIVE_JOURNAL_STATUSES),
                     JournalEntry.entry_date < date_from,
+                    scope.clause(JournalLine.branch_id),
                 )
             )
             or 0
         )
-    stmt = _bank_lines_query(acc.id)
+    stmt = scope.filter(_bank_lines_query(acc.id), JournalLine.branch_id)
     if date_from is not None:
         stmt = stmt.where(JournalEntry.entry_date >= date_from)
     if date_to is not None:
@@ -256,9 +321,16 @@ def get_bank_register(
 # ------------------------------------------------------------------ bank transactions
 
 
-def _txn_out(db: Session, txn: BankTransaction, users: dict[uuid.UUID, str]) -> BankTransactionOut:
+def _txn_out(
+    db: Session,
+    txn: BankTransaction,
+    users: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
+) -> BankTransactionOut:
     return BankTransactionOut(
         id=txn.id,
+        branch_id=txn.branch_id,
+        branch_code=codes.get(txn.branch_id, ""),
         transaction_number=txn.transaction_number,
         transaction_type=txn.transaction_type,
         bank_account_id=txn.bank_account_id,
@@ -290,18 +362,30 @@ def _txn_out(db: Session, txn: BankTransaction, users: dict[uuid.UUID, str]) -> 
     )
 
 
-def get_bank_transaction(db: Session, txn_id: uuid.UUID) -> BankTransactionOut:
+def get_bank_transaction(
+    db: Session, txn_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> BankTransactionOut:
+    """One transaction; with a scope (API reads) a transaction of another branch is 404."""
+    if scope is not None:
+        _assert_txn_in_scope(db, scope, txn_id, for_write=False)
     txn = db.get(BankTransaction, txn_id)
     if txn is None:
         raise NotFoundError("Bank transaction not found")
-    return _txn_out(db, txn, _usernames(db))
+    return _txn_out(db, txn, _usernames(db), branch_codes(db))
 
 
 def list_bank_transactions(
-    db: Session, *, bank_account_id: uuid.UUID | None = None, limit: int = 200
+    db: Session,
+    *,
+    bank_account_id: uuid.UUID | None = None,
+    limit: int = 200,
+    scope: BranchScope,
 ) -> list[BankTransactionOut]:
-    stmt = select(BankTransaction).order_by(
-        BankTransaction.transaction_date.desc(), BankTransaction.created_at.desc()
+    stmt = scope.filter(
+        select(BankTransaction).order_by(
+            BankTransaction.transaction_date.desc(), BankTransaction.created_at.desc()
+        ),
+        BankTransaction.branch_id,
     )
     if bank_account_id is not None:
         stmt = stmt.where(
@@ -309,7 +393,8 @@ def list_bank_transactions(
             | (BankTransaction.to_bank_account_id == bank_account_id)
         )
     users = _usernames(db)
-    return [_txn_out(db, t, users) for t in db.scalars(stmt.limit(limit)).all()]
+    codes = branch_codes(db)
+    return [_txn_out(db, t, users, codes) for t in db.scalars(stmt.limit(limit)).all()]
 
 
 def create_bank_transaction(
@@ -317,9 +402,15 @@ def create_bank_transaction(
     payload: BankTransactionCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> BankTransactionOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Post a deposit / withdrawal / transfer on the active write branch. A transfer between
+    two (shared) bank accounts stays single-branch: both journal lines carry that branch."""
+    doc_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="bank_transaction_create", key=idempotency_key, request_hash=req_hash
     )
@@ -424,9 +515,11 @@ def create_bank_transaction(
         source_id=str(txn_id),
         source_reference=txn_number,
         actor_id=actor_id,
+        branch_id=doc_branch_id,
         commit=False,
     )
     txn = BankTransaction(
+        branch_id=doc_branch_id,
         id=txn_id,
         transaction_number=txn_number,
         transaction_type=ttype.value,
@@ -480,7 +573,9 @@ def reverse_bank_transaction(
     payload: BankTransactionReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> BankTransactionOut:
+    _assert_txn_in_scope(db, scope, txn_id, for_write=True)
     txn = db.scalar(
         select(BankTransaction).where(BankTransaction.id == txn_id).with_for_update()
     )
@@ -516,6 +611,7 @@ def reverse_bank_transaction(
                 debit=ln.credit,
                 credit=ln.debit,
                 recipient_id=ln.recipient_id,
+                branch_id=ln.branch_id,
                 description=f"Reversal of {txn.transaction_number}",
             )
             for ln in orig_lines
@@ -525,6 +621,7 @@ def reverse_bank_transaction(
         source_reference=txn.transaction_number,
         reversed_entry_id=txn.journal_entry_id,
         actor_id=actor_id,
+        branch_id=txn.branch_id,
         commit=False,
     )
     orig_je = db.get(JournalEntry, txn.journal_entry_id)
@@ -563,8 +660,16 @@ def _rec_totals(db: Session, rec: BankReconciliation) -> tuple[Decimal, Decimal]
 
 
 def get_reconciliation(
-    db: Session, rec_id: uuid.UUID, *, include_lines: bool = True
+    db: Session,
+    rec_id: uuid.UUID,
+    *,
+    include_lines: bool = True,
+    scope: BranchScope | None = None,
 ) -> ReconciliationOut:
+    """One session; with a scope (API reads) ``branches:all`` is required. Candidate lines are
+    the bank account's lines of every branch."""
+    if scope is not None:
+        _require_company_wide(scope)
     rec = db.get(BankReconciliation, rec_id)
     if rec is None:
         raise NotFoundError("Bank reconciliation not found")
@@ -606,6 +711,7 @@ def get_reconciliation(
             )
         ).tuples().all()
         payees = _recipient_names(db, {jl.recipient_id for jl, _ in rows if jl.recipient_id})
+        line_codes = branch_codes(db)
         for jl, je in rows:
             lines.append(
                 ReconciliationLineOut(
@@ -619,11 +725,15 @@ def get_reconciliation(
                     deposit=jl.debit,
                     payment=jl.credit,
                     cleared=jl.id in own_ids,
+                    branch_id=jl.branch_id,
+                    branch_code=line_codes.get(jl.branch_id, ""),
                 )
             )
 
     return ReconciliationOut(
         id=rec.id,
+        branch_id=rec.branch_id,
+        branch_code=branch_codes(db).get(rec.branch_id, ""),
         bank_account_id=acc.id,
         bank_account_code=acc.code,
         bank_account_name=acc.name,
@@ -646,8 +756,9 @@ def get_reconciliation(
 
 
 def list_reconciliations(
-    db: Session, *, bank_account_id: uuid.UUID | None = None
+    db: Session, *, bank_account_id: uuid.UUID | None = None, scope: BranchScope
 ) -> list[ReconciliationOut]:
+    _require_company_wide(scope)
     stmt = select(BankReconciliation).order_by(
         BankReconciliation.statement_date.desc(), BankReconciliation.started_at.desc()
     )
@@ -659,8 +770,17 @@ def list_reconciliations(
 
 
 def start_reconciliation(
-    db: Session, payload: ReconciliationStartRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: ReconciliationStartRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> ReconciliationOut:
+    """Start a company-wide session (one in progress per account; needs branches:all).
+
+    The row's ``branch_id`` is metadata: the head office."""
+    _require_company_wide(scope)
+    branch_id = default_branch_id(db)
     # Lock the bank account row to serialise reconciliation sessions per account.
     acc = get_bank_account(db, payload.bank_account_id, for_update=True)
     if db.scalar(
@@ -679,6 +799,7 @@ def start_reconciliation(
             f"({last.statement_date.isoformat()})"
         )
     rec = BankReconciliation(
+        branch_id=branch_id,
         bank_account_id=acc.id,
         statement_date=payload.statement_date,
         beginning_balance=last.statement_ending_balance if last else Decimal("0"),
@@ -717,12 +838,24 @@ def _lock_in_progress(db: Session, rec_id: uuid.UUID) -> BankReconciliation:
 
 
 def set_reconciliation_lines(
-    db: Session, rec_id: uuid.UUID, payload: ReconciliationClearRequest, *, actor_id: uuid.UUID
+    db: Session,
+    rec_id: uuid.UUID,
+    payload: ReconciliationClearRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> ReconciliationOut:
+    """Clear / unclear lines of the session's bank account (any branch; needs branches:all)."""
+    _require_company_wide(scope)
     rec = _lock_in_progress(db, rec_id)
     ids = list(dict.fromkeys(payload.journal_line_ids))
     rows = db.execute(
-        select(JournalLine.id, JournalLine.account_id, JournalEntry.entry_date, JournalEntry.status)
+        select(
+            JournalLine.id,
+            JournalLine.account_id,
+            JournalEntry.entry_date,
+            JournalEntry.status,
+        )
         .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
         .where(JournalLine.id.in_(ids))
     ).all()
@@ -765,8 +898,9 @@ def set_reconciliation_lines(
 
 
 def complete_reconciliation(
-    db: Session, rec_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, rec_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> ReconciliationOut:
+    _require_company_wide(scope)
     rec = _lock_in_progress(db, rec_id)
     deposits, payments = _rec_totals(db, rec)
     cleared_balance = quantize_money(rec.beginning_balance + deposits - payments)
@@ -798,9 +932,15 @@ def complete_reconciliation(
 
 
 def void_reconciliation(
-    db: Session, rec_id: uuid.UUID, payload: ReconciliationVoidRequest, *, actor_id: uuid.UUID
+    db: Session,
+    rec_id: uuid.UUID,
+    payload: ReconciliationVoidRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> ReconciliationOut:
-    """Cancel an in-progress session, or undo the LATEST completed reconciliation."""
+    """Cancel an in-progress session, or undo the account's LATEST completed reconciliation."""
+    _require_company_wide(scope)
     rec = db.scalar(
         select(BankReconciliation).where(BankReconciliation.id == rec_id).with_for_update()
     )

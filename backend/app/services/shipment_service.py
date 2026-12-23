@@ -66,6 +66,8 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import assert_location_in_document_branch
+from app.services.branch_service import default_branch_id
 from app.services.catalogue_service import get_default_location
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
@@ -241,6 +243,8 @@ def create_shipment(
     )
     if source_loc is None or not source_loc.is_active:
         raise NotFoundError("Active source location not found")
+    # Hidden module: head office only (shipments post on the head office).
+    assert_location_in_document_branch(source_loc, default_branch_id(db))
 
     rec_id, snap = _resolve_snapshot(
         db,
@@ -375,6 +379,14 @@ def update_draft_shipment(
     db.commit()
     db.expire_all()
     return get_shipment_detail(db, shipment.id)
+
+
+def _journal_branch_id(db: Session, journal_entry_id: uuid.UUID) -> uuid.UUID:
+    """Branch of an existing journal (reversals must post on the original's branch)."""
+    je = db.get(JournalEntry, journal_entry_id)
+    if je is None:
+        raise NotFoundError("Journal entry being reversed was not found")
+    return je.branch_id
 
 
 def confirm_shipment(
@@ -556,6 +568,8 @@ def confirm_shipment(
             source_id=str(shipment.id),
             source_reference=shipment.shipment_code,
             actor_id=actor_id,
+            # Shipments (hidden module) post on the head office.
+            branch_id=default_branch_id(db),
             commit=False,
         )
         shipment.journal_entry_id = je.id
@@ -872,6 +886,7 @@ def cancel_shipment(
                 source_reference=shipment.shipment_code,
                 reversed_entry_id=shipment.journal_entry_id,
                 actor_id=actor_id,
+                branch_id=_journal_branch_id(db, shipment.journal_entry_id),
                 commit=False,
             )
             orig_je = db.get(JournalEntry, shipment.journal_entry_id)
@@ -1121,6 +1136,8 @@ def release_returned_item(
     )
     if target_loc is None or not target_loc.is_active:
         raise NotFoundError("Target active storage location not found")
+    # Hidden module: head office only (shipments post on the head office).
+    assert_location_in_document_branch(target_loc, default_branch_id(db))
 
     # Release quarantine count from source location first
     quar_bal = lock_or_create_balance(
@@ -1223,6 +1240,8 @@ def release_returned_item(
                     source_id=str(ret_item.id),
                     source_reference=ret_item.shipment_return.return_code,
                     actor_id=actor_id,
+                    # Shipments (hidden module) post on the head office.
+                    branch_id=default_branch_id(db),
                     commit=False,
                 )
                 mv.journal_entry_id = je.id

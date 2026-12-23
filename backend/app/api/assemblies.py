@@ -5,7 +5,13 @@ import uuid
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import (
+    BranchScope,
+    head_office_listing,
+    head_office_read,
+    head_office_write,
+    require_permission,
+)
 from app.core.database import get_db
 from app.domain.enums import ItemType
 from app.models.auth import User
@@ -31,6 +37,7 @@ router = APIRouter(prefix="/assemblies", tags=["assemblies"])
 def preview_assembly_endpoint(
     payload: AssemblyPreviewRequest,
     _user: User = Depends(require_permission("assembly:execute")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AssemblyPreviewResponse:
     return preview_assembly(db, payload, expected_item_type=ItemType.FINISHED_DEVICE)
@@ -41,6 +48,7 @@ def execute_assembly_endpoint(
     payload: AssemblyExecuteRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(require_permission("assembly:execute")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AssemblyBatchOut:
     return execute_assembly(
@@ -56,8 +64,11 @@ def execute_assembly_endpoint(
 def list_assembly_batches_endpoint(
     output_item_id: uuid.UUID | None = None,
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    ho_visible: bool = Depends(head_office_listing),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AssemblyBatchOut]:
+    if not ho_visible:
+        return []  # hidden module: head office only
     return list_batches(
         db, batch_type=ItemType.FINISHED_DEVICE, output_item_id=output_item_id
     )
@@ -67,6 +78,7 @@ def list_assembly_batches_endpoint(
 def get_assembly_batch_endpoint(
     batch_id: uuid.UUID,
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AssemblyBatchOut:
     return get_batch_detail(db, batch_id)
@@ -77,6 +89,7 @@ def reverse_assembly_batch_endpoint(
     batch_id: uuid.UUID,
     payload: ReverseMovementRequest,
     current_user: User = Depends(require_permission("stock:reverse")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AssemblyBatchOut:
     return reverse_assembly_batch(

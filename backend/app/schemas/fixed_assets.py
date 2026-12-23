@@ -89,6 +89,9 @@ class ScheduleLineOut(BaseModel):
 
 class FixedAssetOut(BaseModel):
     id: uuid.UUID
+    # Branch of the asset (Phase 1); legacy assets without one count as head office.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     asset_number: str
     name: str
     description: str | None = None

@@ -3,6 +3,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +20,9 @@ class BankAccountSummaryOut(BaseModel):
     name: str
     is_active: bool
     gl_balance: Decimal
+    # "company": the account's company balance ("All branches"); "branch_activity": the
+    # scope's net activity on the shared account (not a bank balance; may be negative).
+    balance_scope: Literal["company", "branch_activity"] = "company"
     last_reconciled_date: date | None = None
     last_reconciled_balance: Decimal | None = None
     uncleared_count: int
@@ -72,6 +76,10 @@ class BankTransactionReverseRequest(BaseModel):
 
 class BankTransactionOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     transaction_number: str
     transaction_type: BankTransactionType | str
     bank_account_id: uuid.UUID
@@ -121,10 +129,15 @@ class ReconciliationLineOut(BaseModel):
     deposit: Decimal
     payment: Decimal
     cleared: bool
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
 
 
 class ReconciliationOut(BaseModel):
     id: uuid.UUID
+    # Metadata only (head office): reconciliation is company-wide in v1.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     bank_account_id: uuid.UUID
     bank_account_code: str
     bank_account_name: str

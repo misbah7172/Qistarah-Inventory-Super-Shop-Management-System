@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.domain.enums import ItemType
 from app.models.auth import User
@@ -25,6 +25,7 @@ def list_serials_endpoint(
     only_unattached: bool = False,
     search: str | None = None,
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[SerialUnitOut]:
     return list_serials(
@@ -34,6 +35,7 @@ def list_serials_endpoint(
         status_filter=status_filter,
         only_unattached=only_unattached,
         search=search,
+        scope=scope,
     )
 
 
@@ -41,15 +43,17 @@ def list_serials_endpoint(
 def lookup_serial_detail_endpoint(
     serial_number: str = Query(min_length=1, max_length=128),
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SerialDetailOut:
-    return get_serial_detail(db, serial_number)
+    return get_serial_detail(db, serial_number, scope=scope)
 
 
 @router.post("/defect", response_model=SerialUnitOut)
 def mark_serial_defect_by_body_endpoint(
     payload: SerialDefectByNumberRequest,
     current_user: User = Depends(require_permission("disassembly:execute")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SerialUnitOut:
     return mark_serial_defect_or_scrap(
@@ -57,6 +61,7 @@ def mark_serial_defect_by_body_endpoint(
         payload.serial_number,
         SerialDefectRequest(status=payload.status, reason=payload.reason),
         actor_id=current_user.id,
+        scope=scope,
     )
 
 
@@ -65,10 +70,11 @@ def mark_serial_defect_endpoint(
     serial_number: str,
     payload: SerialDefectRequest,
     current_user: User = Depends(require_permission("disassembly:execute")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SerialUnitOut:
     return mark_serial_defect_or_scrap(
-        db, serial_number, payload, actor_id=current_user.id
+        db, serial_number, payload, actor_id=current_user.id, scope=scope
     )
 
 
@@ -76,6 +82,7 @@ def mark_serial_defect_endpoint(
 def get_serial_detail_endpoint(
     serial_number: str,
     _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SerialDetailOut:
-    return get_serial_detail(db, serial_number)
+    return get_serial_detail(db, serial_number, scope=scope)

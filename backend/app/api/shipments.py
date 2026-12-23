@@ -6,7 +6,13 @@ from datetime import date
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import (
+    BranchScope,
+    head_office_listing,
+    head_office_read,
+    head_office_write,
+    require_permission,
+)
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.barcode import BarcodeResolveRequest
@@ -49,6 +55,7 @@ router = APIRouter(prefix="/shipments", tags=["shipments"])
 def scan_for_shipment_post_endpoint(
     payload: BarcodeResolveRequest,
     _user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentScanResolveResponse:
     """Resolve item/serial for shipment picking or retrieve a shipment by its barcode."""
@@ -59,6 +66,7 @@ def scan_for_shipment_post_endpoint(
 def scan_for_shipment_endpoint(
     barcode: str,
     _user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentScanResolveResponse:
     """Resolve item/serial for shipment picking or retrieve a shipment by its barcode."""
@@ -75,8 +83,11 @@ def list_shipments_endpoint(
     date_from: date | None = None,
     date_to: date | None = None,
     _user: User = Depends(require_permission("shipments:read")),  # noqa: B008
+    ho_visible: bool = Depends(head_office_listing),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[ShipmentSummaryOut]:
+    if not ho_visible:
+        return []  # hidden module: head office only
     return list_shipments(
         db,
         search=search,
@@ -93,6 +104,7 @@ def list_shipments_endpoint(
 def create_shipment_endpoint(
     payload: ShipmentCreateRequest,
     current_user: User = Depends(require_permission("shipments:prepare")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return create_shipment(db, payload, actor_id=current_user.id)
@@ -102,6 +114,7 @@ def create_shipment_endpoint(
 def get_shipment_endpoint(
     shipment_id: uuid.UUID,
     _user: User = Depends(require_permission("shipments:read")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return get_shipment_detail(db, shipment_id)
@@ -112,6 +125,7 @@ def update_draft_shipment_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentUpdateDraftRequest,
     current_user: User = Depends(require_permission("shipments:prepare")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return update_draft_shipment(db, shipment_id, payload, actor_id=current_user.id)
@@ -121,6 +135,7 @@ def update_draft_shipment_endpoint(
 def delete_draft_shipment_endpoint(
     shipment_id: uuid.UUID,
     current_user: User = Depends(require_permission("shipments:prepare")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
     delete_draft_shipment(db, shipment_id, actor_id=current_user.id)
@@ -131,6 +146,7 @@ def set_shipment_items_endpoint(
     shipment_id: uuid.UUID,
     items: list[ShipmentItemInput],
     current_user: User = Depends(require_permission("shipments:prepare")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return update_draft_shipment(
@@ -146,6 +162,7 @@ def confirm_shipment_endpoint(
     shipment_id: uuid.UUID,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(require_permission("shipments:confirm")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return confirm_shipment(
@@ -161,6 +178,7 @@ def dispatch_shipment_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentDispatchRequest,
     current_user: User = Depends(require_permission("shipments:dispatch")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return dispatch_shipment(db, shipment_id, payload, actor_id=current_user.id)
@@ -171,6 +189,7 @@ def update_shipment_status_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentStatusUpdateRequest,
     current_user: User = Depends(require_permission("shipments:tracking")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return update_shipment_status(db, shipment_id, payload, actor_id=current_user.id)
@@ -181,6 +200,7 @@ def add_tracking_update_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentTrackingAddRequest,
     current_user: User = Depends(require_permission("shipments:tracking")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return add_tracking_update(db, shipment_id, payload, actor_id=current_user.id)
@@ -191,6 +211,7 @@ def cancel_shipment_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentCancelRequest,
     current_user: User = Depends(require_permission("shipments:cancel")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return cancel_shipment(db, shipment_id, payload, actor_id=current_user.id)
@@ -200,6 +221,7 @@ def cancel_shipment_endpoint(
 def get_shipment_label_endpoint(
     shipment_id: uuid.UUID,
     _user: User = Depends(require_permission("shipments:read")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentLabelDataOut:
     return get_shipment_label_data(db, shipment_id)
@@ -210,6 +232,7 @@ def return_shipment_endpoint(
     shipment_id: uuid.UUID,
     payload: ShipmentReturnCreateRequest,
     current_user: User = Depends(require_permission("shipments:return")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return process_shipment_return(db, shipment_id, payload, actor_id=current_user.id)
@@ -224,6 +247,7 @@ def release_return_item_endpoint(
     return_item_id: uuid.UUID,
     payload: ShipmentReturnReleaseRequest,
     current_user: User = Depends(require_permission("shipments:release")),  # noqa: B008
+    _ho: BranchScope = Depends(head_office_write),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentDetailOut:
     return release_returned_item(

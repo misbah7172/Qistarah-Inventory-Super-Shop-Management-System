@@ -9,12 +9,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.domain.branch_scope import BranchScope
 from app.models.auth import User
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance
 from app.models.manufacturing import AssemblyBatch, AssemblyConsumption, SerialGenealogy, SerialUnit
 from app.services.bom_service import get_component_accounting_summary
+from app.services.branch_service import default_branch_id
 from app.services.catalogue_service import list_items_with_stock
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -48,8 +50,9 @@ def dict_rows_to_csv(rows: list[dict[str, Any]], fieldnames: list[str] | None = 
     return buf.getvalue()
 
 
-def report_loose_stock(db: Session) -> list[dict[str, Any]]:
-    items, _total = list_items_with_stock(db, page=1, page_size=5000)
+def report_loose_stock(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """Item stock totals of the scope's branches (location branch)."""
+    items, _total = list_items_with_stock(db, page=1, page_size=5000, scope=scope)
     return [
         {
             "item_id": str(i.id),
@@ -69,8 +72,8 @@ def report_loose_stock(db: Session) -> list[dict[str, Any]]:
     ]
 
 
-def report_low_stock(db: Session) -> list[dict[str, Any]]:
-    all_rows = report_loose_stock(db)
+def report_low_stock(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    all_rows = report_loose_stock(db, scope=scope)
     return [r for r in all_rows if r["stock_status"] in {"low_stock", "out_of_stock"}]
 
 
@@ -234,7 +237,10 @@ def report_where_used(db: Session, *, item_id: uuid.UUID | None = None) -> list[
     return rows
 
 
-def report_serial_traceability(db: Session) -> list[dict[str, Any]]:
+def report_serial_traceability(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """Serials whose current location is in the scope's branches; serials without a location
+    (consumed / shipped by the head-office-only hidden modules) while the head office is in
+    scope."""
     from app.services.manufacturing_service import (
         _build_genealogy_lookup,
         _resolve_root_ancestor,
@@ -249,6 +255,13 @@ def report_serial_traceability(db: Session) -> list[dict[str, Any]]:
         )
         .order_by(SerialUnit.created_at.desc())
     ).all()
+    head_office_visible = scope.is_visible(default_branch_id(db))
+    serials = [
+        su
+        for su in serials
+        if (su.current_location is None and head_office_visible)
+        or (su.current_location is not None and scope.is_visible(su.current_location.branch_id))
+    ]
 
     parent_by_child, _child_counts = _build_genealogy_lookup(db)
     children_by_parent: dict[uuid.UUID, list[str]] = {}
@@ -284,9 +297,9 @@ def report_serial_traceability(db: Session) -> list[dict[str, Any]]:
     return rows
 
 
-def report_inventory_valuation(db: Session) -> list[dict[str, Any]]:
-    """QuickBooks-style asset valuation report across all active items."""
-    items, _total = list_items_with_stock(db, page=1, page_size=5000)
+def report_inventory_valuation(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """QuickBooks-style asset valuation report across all active items (scope's stock)."""
+    items, _total = list_items_with_stock(db, page=1, page_size=5000, scope=scope)
     rows: list[dict[str, Any]] = []
     for i in items:
         retail_val = (
@@ -343,14 +356,18 @@ def report_embedded_valuation(db: Session) -> list[dict[str, Any]]:
     return rows
 
 
-def report_warehouse_valuation(db: Session) -> list[dict[str, Any]]:
-    """Warehouse-level inventory valuation using per-warehouse weighted-average cost."""
+def report_warehouse_valuation(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """Warehouse-level inventory valuation using per-warehouse weighted-average cost, for the
+    warehouses of the scope's branches."""
     rows_raw = db.execute(
-        select(InventoryBalance, InventoryItem, Location)
-        .join(InventoryItem, InventoryBalance.item_id == InventoryItem.id)
-        .join(Location, InventoryBalance.location_id == Location.id)
-        .where(InventoryItem.is_archived.is_(False), InventoryItem.item_type != "service")
-        .order_by(Location.code.asc(), InventoryItem.sku.asc())
+        scope.filter(
+            select(InventoryBalance, InventoryItem, Location)
+            .join(InventoryItem, InventoryBalance.item_id == InventoryItem.id)
+            .join(Location, InventoryBalance.location_id == Location.id)
+            .where(InventoryItem.is_archived.is_(False), InventoryItem.item_type != "service")
+            .order_by(Location.code.asc(), InventoryItem.sku.asc()),
+            Location.branch_id,
+        )
     ).all()
     rows: list[dict[str, Any]] = []
     for bal, item, loc in rows_raw:

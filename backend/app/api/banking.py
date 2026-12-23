@@ -6,7 +6,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.banking import (
@@ -41,9 +41,10 @@ router = APIRouter(prefix="/banking", tags=["banking"])
 @router.get("/accounts", response_model=list[BankAccountSummaryOut])
 def list_bank_accounts_endpoint(
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[BankAccountSummaryOut]:
-    return list_bank_accounts(db)
+    return list_bank_accounts(db, scope=scope)
 
 
 @router.get("/accounts/{account_id}/register", response_model=BankRegisterOut)
@@ -52,9 +53,12 @@ def bank_register_endpoint(
     date_from: date | None = None,
     date_to: date | None = None,
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> BankRegisterOut:
-    return get_bank_register(db, account_id, date_from=date_from, date_to=date_to)
+    return get_bank_register(
+        db, account_id, date_from=date_from, date_to=date_to, scope=scope
+    )
 
 
 @router.get("/transactions", response_model=list[BankTransactionOut])
@@ -62,18 +66,22 @@ def list_bank_transactions_endpoint(
     bank_account_id: uuid.UUID | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[BankTransactionOut]:
-    return list_bank_transactions(db, bank_account_id=bank_account_id, limit=limit)
+    return list_bank_transactions(
+        db, bank_account_id=bank_account_id, limit=limit, scope=scope
+    )
 
 
 @router.get("/transactions/{txn_id}", response_model=BankTransactionOut)
 def get_bank_transaction_endpoint(
     txn_id: uuid.UUID,
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> BankTransactionOut:
-    return get_bank_transaction(db, txn_id)
+    return get_bank_transaction(db, txn_id, scope=scope)
 
 
 @router.post(
@@ -82,11 +90,12 @@ def get_bank_transaction_endpoint(
 def create_bank_transaction_endpoint(
     payload: BankTransactionCreateRequest,
     current_user: User = Depends(require_permission("banking:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> BankTransactionOut:
     return create_bank_transaction(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -95,27 +104,32 @@ def reverse_bank_transaction_endpoint(
     txn_id: uuid.UUID,
     payload: BankTransactionReverseRequest,
     current_user: User = Depends(require_permission("banking:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> BankTransactionOut:
-    return reverse_bank_transaction(db, txn_id, payload, actor_id=current_user.id)
+    return reverse_bank_transaction(
+        db, txn_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.get("/reconciliations", response_model=list[ReconciliationOut])
 def list_reconciliations_endpoint(
     bank_account_id: uuid.UUID | None = None,
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[ReconciliationOut]:
-    return list_reconciliations(db, bank_account_id=bank_account_id)
+    return list_reconciliations(db, bank_account_id=bank_account_id, scope=scope)
 
 
 @router.get("/reconciliations/{rec_id}", response_model=ReconciliationOut)
 def get_reconciliation_endpoint(
     rec_id: uuid.UUID,
     _user: User = Depends(require_permission("banking:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationOut:
-    return get_reconciliation(db, rec_id)
+    return get_reconciliation(db, rec_id, scope=scope)
 
 
 @router.post(
@@ -124,9 +138,10 @@ def get_reconciliation_endpoint(
 def start_reconciliation_endpoint(
     payload: ReconciliationStartRequest,
     current_user: User = Depends(require_permission("banking:reconcile")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationOut:
-    return start_reconciliation(db, payload, actor_id=current_user.id)
+    return start_reconciliation(db, payload, actor_id=current_user.id, scope=scope)
 
 
 @router.put("/reconciliations/{rec_id}/lines", response_model=ReconciliationOut)
@@ -134,18 +149,22 @@ def set_reconciliation_lines_endpoint(
     rec_id: uuid.UUID,
     payload: ReconciliationClearRequest,
     current_user: User = Depends(require_permission("banking:reconcile")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationOut:
-    return set_reconciliation_lines(db, rec_id, payload, actor_id=current_user.id)
+    return set_reconciliation_lines(
+        db, rec_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.post("/reconciliations/{rec_id}/complete", response_model=ReconciliationOut)
 def complete_reconciliation_endpoint(
     rec_id: uuid.UUID,
     current_user: User = Depends(require_permission("banking:reconcile")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationOut:
-    return complete_reconciliation(db, rec_id, actor_id=current_user.id)
+    return complete_reconciliation(db, rec_id, actor_id=current_user.id, scope=scope)
 
 
 @router.post("/reconciliations/{rec_id}/void", response_model=ReconciliationOut)
@@ -153,6 +172,9 @@ def void_reconciliation_endpoint(
     rec_id: uuid.UUID,
     payload: ReconciliationVoidRequest,
     current_user: User = Depends(require_permission("banking:reconcile")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationOut:
-    return void_reconciliation(db, rec_id, payload, actor_id=current_user.id)
+    return void_reconciliation(
+        db, rec_id, payload, actor_id=current_user.id, scope=scope
+    )

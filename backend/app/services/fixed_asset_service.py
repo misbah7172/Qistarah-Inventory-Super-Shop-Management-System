@@ -21,11 +21,18 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     AccountType,
@@ -37,7 +44,6 @@ from app.domain.enums import (
 )
 from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.auth import User
-from app.models.catalogue import Location
 from app.models.fixed_assets import DepreciationEntry, DepreciationRun, FixedAsset
 from app.models.shipment import Recipient
 from app.schemas.accounting import JournalLineInput
@@ -61,6 +67,12 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_location_in_scope,
+    assert_record_in_scope,
+    branch_codes,
+)
+from app.services.branch_service import default_branch_id
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -76,6 +88,38 @@ DEFAULT_EXPENSE_ACCOUNT = "6200"
 DEFAULT_GAIN_LOSS_ACCOUNT = "4900"
 DEPRECIABLE_STATUSES = (FixedAssetStatus.ACTIVE.value,)
 LIVE_STATUSES = (FixedAssetStatus.ACTIVE.value, FixedAssetStatus.FULLY_DEPRECIATED.value)
+
+
+# Branches (Phase 1 part 2d): a new asset belongs to the active write branch and its
+# acquisition / disposal journals post there; ``fixed_assets.branch_id`` is nullable and a
+# legacy NULL counts as the head office (visibility and postings). A depreciation run is a
+# company-wide system action: it needs ``branches:all`` (any active branch header) plus
+# ``fixed_assets:depreciate``; its journal header sits on the head office and every line on
+# its asset's branch, so each branch's P&L carries its own depreciation. Run lists show only
+# the entries of assets in scope (totals recomputed from those entries).
+
+
+def _effective_branch_id(db: Session, a: FixedAsset) -> uuid.UUID:
+    return a.branch_id or default_branch_id(db)
+
+
+def _asset_branch_clause(db: Session, scope: BranchScope) -> Any:
+    return scope.clause(func.coalesce(FixedAsset.branch_id, default_branch_id(db)))
+
+
+def _assert_asset_in_scope(
+    db: Session, scope: BranchScope, asset_id: uuid.UUID, *, for_write: bool
+) -> None:
+    row = db.execute(select(FixedAsset.branch_id).where(FixedAsset.id == asset_id)).first()
+    branch_id = None if row is None else (row[0] or default_branch_id(db))
+    assert_record_in_scope(scope, branch_id, for_write=for_write, message="Fixed asset not found")
+
+
+def _require_company_wide(scope: BranchScope) -> None:
+    if not scope.is_group:
+        raise ForbiddenError(
+            "Depreciation runs are company-wide; permission 'branches:all' is required"
+        )
 
 
 # ------------------------------------------------------------------- date helpers
@@ -229,8 +273,11 @@ def _asset_out(db: Session, a: FixedAsset, *, with_entries: bool = False) -> Fix
     def label(acc: Account) -> str:
         return f"{acc.code} - {acc.name}"
 
+    branch_id = _effective_branch_id(db, a)
     return FixedAssetOut(
         id=a.id,
+        branch_id=branch_id,
+        branch_code=branch_codes(db).get(branch_id, ""),
         asset_number=a.asset_number,
         name=a.name,
         description=a.description,
@@ -272,18 +319,34 @@ def _asset_out(db: Session, a: FixedAsset, *, with_entries: bool = False) -> Fix
     )
 
 
-def _run_out(db: Session, r: DepreciationRun, users: dict[uuid.UUID, str]) -> DepreciationRunOut:
-    entries = db.scalars(
+def _run_out(
+    db: Session,
+    r: DepreciationRun,
+    users: dict[uuid.UUID, str],
+    scope: BranchScope | None = None,
+) -> DepreciationRunOut:
+    """A run; with a non-'all' scope only the entries of assets in scope (and their sum)."""
+    stmt = (
         select(DepreciationEntry)
         .options(selectinload(DepreciationEntry.run), selectinload(DepreciationEntry.asset))
         .where(DepreciationEntry.run_id == r.id)
-    ).all()
+    )
+    if scope is not None and not scope.is_all:
+        stmt = stmt.join(FixedAsset, FixedAsset.id == DepreciationEntry.asset_id).where(
+            _asset_branch_clause(db, scope)
+        )
+    entries = db.scalars(stmt).all()
+    partial = scope is not None and not scope.is_all
     return DepreciationRunOut(
         id=r.id,
         run_number=r.run_number,
         period_end=r.period_end,
-        total_amount=r.total_amount,
-        asset_count=r.asset_count,
+        total_amount=(
+            quantize_money(sum((e.amount for e in entries), Decimal("0")))
+            if partial
+            else r.total_amount
+        ),
+        asset_count=len(entries) if partial else r.asset_count,
         status=r.status,
         journal_entry_id=r.journal_entry_id,
         reversal_journal_entry_id=r.reversal_journal_entry_id,
@@ -304,18 +367,32 @@ def _load_asset(db: Session, asset_id: uuid.UUID, *, for_update: bool = False) -
     return a
 
 
-def list_assets(db: Session, *, status_filter: str | None = None) -> list[FixedAssetOut]:
-    stmt = select(FixedAsset).order_by(FixedAsset.asset_number)
+def list_assets(
+    db: Session, *, status_filter: str | None = None, scope: BranchScope
+) -> list[FixedAssetOut]:
+    stmt = (
+        select(FixedAsset)
+        .where(_asset_branch_clause(db, scope))
+        .order_by(FixedAsset.asset_number)
+    )
     if status_filter:
         stmt = stmt.where(FixedAsset.status == status_filter)
     return [_asset_out(db, a) for a in db.scalars(stmt).all()]
 
 
-def get_asset(db: Session, asset_id: uuid.UUID) -> FixedAssetOut:
+def get_asset(
+    db: Session, asset_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> FixedAssetOut:
+    """One asset; with a scope (API reads) an asset of another branch is 404."""
+    if scope is not None:
+        _assert_asset_in_scope(db, scope, asset_id, for_write=False)
     return _asset_out(db, _load_asset(db, asset_id), with_entries=True)
 
 
-def get_schedule(db: Session, asset_id: uuid.UUID) -> list[ScheduleLineOut]:
+def get_schedule(
+    db: Session, asset_id: uuid.UUID, *, scope: BranchScope
+) -> list[ScheduleLineOut]:
+    _assert_asset_in_scope(db, scope, asset_id, for_write=False)
     a = _load_asset(db, asset_id)
     lines: list[ScheduleLineOut] = []
     accumulated = Decimal("0")
@@ -367,9 +444,14 @@ def create_asset(
     payload: FixedAssetCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> FixedAssetOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Register an asset on the active write branch (its location must be in that branch)."""
+    doc_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="fixed_asset_create", key=idempotency_key, request_hash=req_hash
     )
@@ -417,14 +499,15 @@ def create_asset(
     if opening_through is not None and opening_through < month_end(in_service):
         raise ValidationDomainError("Opening depreciation cannot end before the in-service month")
 
-    if payload.location_id is not None and db.get(Location, payload.location_id) is None:
-        raise NotFoundError("Location not found")
+    if payload.location_id is not None:
+        assert_location_in_scope(db, scope, payload.location_id, for_write=True)
     if payload.vendor_id is not None and db.get(Recipient, payload.vendor_id) is None:
         raise NotFoundError("Vendor not found")
 
     asset_id = uuid.uuid4()
     number = next_sequence_codes(db, prefix=ASSET_PREFIX, count=1)[0]
     a = FixedAsset(
+        branch_id=doc_branch_id,
         id=asset_id,
         asset_number=number,
         name=payload.name.strip(),
@@ -494,6 +577,7 @@ def create_asset(
             source_id=str(asset_id),
             source_reference=number,
             actor_id=actor_id,
+            branch_id=doc_branch_id,
             commit=False,
         )
         a.acquisition_offset_account_id = offset.id
@@ -511,6 +595,7 @@ def create_asset(
             "cost": str(cost),
             "useful_life_months": payload.useful_life_months,
             "acquisition_mode": payload.acquisition_mode.value,
+            "branch_id": str(doc_branch_id),
         },
     )
     db.flush()
@@ -530,13 +615,19 @@ def create_asset(
 
 
 def update_asset(
-    db: Session, asset_id: uuid.UUID, payload: FixedAssetUpdateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    asset_id: uuid.UUID,
+    payload: FixedAssetUpdateRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> FixedAssetOut:
+    _assert_asset_in_scope(db, scope, asset_id, for_write=True)
     a = _load_asset(db, asset_id, for_update=True)
     changes = payload.model_dump(exclude_unset=True)
     if "location_id" in changes and payload.location_id is not None:
-        if db.get(Location, payload.location_id) is None:
-            raise NotFoundError("Location not found")
+        # The active branch is the asset's branch (checked above).
+        assert_location_in_scope(db, scope, payload.location_id, for_write=True)
     for field in ("name", "description", "category", "tag_number", "location_id"):
         if field in changes:
             value = changes[field]
@@ -562,6 +653,9 @@ def _reverse_journal(
         .where(JournalLine.journal_entry_id == je_id)
         .order_by(JournalLine.line_no)
     ).all()
+    orig_branch_id = db.scalar(select(JournalEntry.branch_id).where(JournalEntry.id == je_id))
+    if orig_branch_id is None:
+        raise NotFoundError("Journal entry being reversed was not found")
     rev = create_and_post_journal_entry(
         db,
         entry_date=entry_date,
@@ -572,6 +666,7 @@ def _reverse_journal(
                 debit=ln.credit,
                 credit=ln.debit,
                 recipient_id=ln.recipient_id,
+                branch_id=ln.branch_id,
                 description=f"Reversal: {ln.description or ''}".strip(),
             )
             for ln in orig_lines
@@ -581,6 +676,7 @@ def _reverse_journal(
         source_reference=reference,
         reversed_entry_id=je_id,
         actor_id=actor_id,
+        branch_id=orig_branch_id,
         commit=False,
     )
     orig = db.get(JournalEntry, je_id)
@@ -590,9 +686,15 @@ def _reverse_journal(
 
 
 def void_asset(
-    db: Session, asset_id: uuid.UUID, payload: FixedAssetVoidRequest, *, actor_id: uuid.UUID
+    db: Session,
+    asset_id: uuid.UUID,
+    payload: FixedAssetVoidRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> FixedAssetOut:
     """Cancel an asset entered by mistake (no depreciation posted yet)."""
+    _assert_asset_in_scope(db, scope, asset_id, for_write=True)
     a = _load_asset(db, asset_id, for_update=True)
     if a.status not in LIVE_STATUSES:
         raise ConflictError(f"Asset with status '{a.status}' cannot be voided")
@@ -630,11 +732,14 @@ def void_asset(
 # ------------------------------------------------------------------ depreciation
 
 
-def preview_depreciation(db: Session, through: date) -> DepreciationPreviewOut:
+def preview_depreciation(
+    db: Session, through: date, *, scope: BranchScope
+) -> DepreciationPreviewOut:
+    """Pending depreciation of the assets in scope ('All branches' = what a run posts)."""
     lines: list[DepreciationPreviewLine] = []
     for a in db.scalars(
         select(FixedAsset)
-        .where(FixedAsset.status.in_(DEPRECIABLE_STATUSES))
+        .where(FixedAsset.status.in_(DEPRECIABLE_STATUSES), _asset_branch_clause(db, scope))
         .order_by(FixedAsset.asset_number)
     ).all():
         for period, amount in pending_depreciation(a, through):
@@ -653,9 +758,14 @@ def preview_depreciation(db: Session, through: date) -> DepreciationPreviewOut:
 
 
 def run_depreciation(
-    db: Session, through: date, *, actor_id: uuid.UUID
+    db: Session, through: date, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> list[DepreciationRunOut]:
-    """Post all pending monthly depreciation up to ``through`` (one journal per month)."""
+    """Post all pending monthly depreciation up to ``through`` (one journal per month).
+
+    Company-wide: needs ``branches:all``; header on the head office, lines on each asset's
+    branch (legacy assets without a branch: head office)."""
+    _require_company_wide(scope)
+    head_office_id = default_branch_id(db)
     assets = list(
         db.scalars(
             select(FixedAsset)
@@ -685,6 +795,7 @@ def run_depreciation(
                 JournalLineInput(
                     account_id=a.depreciation_expense_account_id, debit=amount,
                     credit=Decimal("0"), location_id=a.location_id,
+                    branch_id=a.branch_id or head_office_id,
                     description=f"Depreciation {a.asset_number} {a.name}",
                 )
             )
@@ -692,6 +803,7 @@ def run_depreciation(
                 JournalLineInput(
                     account_id=a.accumulated_depreciation_account_id, debit=Decimal("0"),
                     credit=amount, location_id=a.location_id,
+                    branch_id=a.branch_id or head_office_id,
                     description=f"Depreciation {a.asset_number} {a.name}",
                 )
             )
@@ -705,6 +817,8 @@ def run_depreciation(
             source_id=str(run_id),
             source_reference=run_number,
             actor_id=actor_id,
+            # Company-wide system run: header on the head office, lines per asset branch.
+            branch_id=head_office_id,
             commit=False,
         )
         run = DepreciationRun(
@@ -750,21 +864,31 @@ def run_depreciation(
     ).all()]
 
 
-def list_runs(db: Session, *, limit: int = 100) -> list[DepreciationRunOut]:
+def list_runs(db: Session, *, limit: int = 100, scope: BranchScope) -> list[DepreciationRunOut]:
+    """Runs with at least one entry of an asset in scope ('All branches': every run)."""
     users = _usernames(db)
-    return [
-        _run_out(db, r, users)
-        for r in db.scalars(
-            select(DepreciationRun)
-            .order_by(DepreciationRun.period_end.desc(), DepreciationRun.created_at.desc())
-            .limit(limit)
-        ).all()
-    ]
+    stmt = select(DepreciationRun).order_by(
+        DepreciationRun.period_end.desc(), DepreciationRun.created_at.desc()
+    )
+    if not scope.is_all:
+        visible_runs = (
+            select(DepreciationEntry.run_id)
+            .join(FixedAsset, FixedAsset.id == DepreciationEntry.asset_id)
+            .where(_asset_branch_clause(db, scope))
+        )
+        stmt = stmt.where(DepreciationRun.id.in_(visible_runs))
+    return [_run_out(db, r, users, scope) for r in db.scalars(stmt.limit(limit)).all()]
 
 
 def reverse_run(
-    db: Session, run_id: uuid.UUID, payload: DepreciationRunReverseRequest, *, actor_id: uuid.UUID
+    db: Session,
+    run_id: uuid.UUID,
+    payload: DepreciationRunReverseRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> DepreciationRunOut:
+    _require_company_wide(scope)
     run = db.scalar(select(DepreciationRun).where(DepreciationRun.id == run_id).with_for_update())
     if run is None:
         raise NotFoundError("Depreciation run not found")
@@ -844,8 +968,14 @@ def reverse_run(
 
 
 def dispose_asset(
-    db: Session, asset_id: uuid.UUID, payload: FixedAssetDisposeRequest, *, actor_id: uuid.UUID
+    db: Session,
+    asset_id: uuid.UUID,
+    payload: FixedAssetDisposeRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> FixedAssetOut:
+    _assert_asset_in_scope(db, scope, asset_id, for_write=True)
     a = _load_asset(db, asset_id, for_update=True)
     if a.status not in LIVE_STATUSES:
         raise ConflictError(f"Asset with status '{a.status}' cannot be disposed")
@@ -912,6 +1042,7 @@ def dispose_asset(
         source_id=str(a.id),
         source_reference=a.asset_number,
         actor_id=actor_id,
+        branch_id=_effective_branch_id(db, a),
         commit=False,
     )
     a.status = FixedAssetStatus.DISPOSED.value
@@ -941,8 +1072,14 @@ def dispose_asset(
 
 
 def undo_disposal(
-    db: Session, asset_id: uuid.UUID, payload: FixedAssetVoidRequest, *, actor_id: uuid.UUID
+    db: Session,
+    asset_id: uuid.UUID,
+    payload: FixedAssetVoidRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> FixedAssetOut:
+    _assert_asset_in_scope(db, scope, asset_id, for_write=True)
     a = _load_asset(db, asset_id, for_update=True)
     if a.status != FixedAssetStatus.DISPOSED.value or a.disposal_journal_entry_id is None:
         raise ConflictError("Asset is not disposed")
