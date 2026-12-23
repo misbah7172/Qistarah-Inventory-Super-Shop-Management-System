@@ -14,7 +14,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { apiRequest } from "@/lib/api";
+import { apiRequestWithScope, downloadApiFile } from "@/lib/api";
+import { branchScopeLabel } from "@/lib/branch";
 
 export interface ReportOption {
   key: string;
@@ -117,19 +118,25 @@ const CORE_REPORTS: ReportOption[] = [
 export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption[] }) {
   const allReports = [...CORE_REPORTS, ...extraReports];
   const [selectedKey, setSelectedKey] = useState(allReports[0].key);
+  const [exportError, setExportError] = useState<string | null>(null);
   const current = allReports.find((r) => r.key === selectedKey) ?? allReports[0];
 
   const reportQuery = useQuery({
     queryKey: ["report", current.key],
-    queryFn: () => apiRequest<Array<Record<string, unknown>>>(current.endpoint),
+    queryFn: () => apiRequestWithScope<Array<Record<string, unknown>>>(current.endpoint),
   });
 
-  const rows = reportQuery.data ?? [];
+  const rows = reportQuery.data?.data ?? [];
+  const scopeLabel = branchScopeLabel(reportQuery.data?.branchScope);
   const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
 
+  // Fetch (not a plain link) so the export carries the active branch header.
   const downloadCsv = () => {
     const sep = current.endpoint.includes("?") ? "&" : "?";
-    window.location.href = `/api${current.endpoint}${sep}export=csv`;
+    setExportError(null);
+    void downloadApiFile(`${current.endpoint}${sep}export=csv`, `${current.key}.csv`).catch(
+      (err: Error) => setExportError(err.message)
+    );
   };
 
   return (
@@ -157,6 +164,7 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
         </div>
       </div>
 
+      {exportError && <Alert variant="destructive">{exportError}</Alert>}
       {reportQuery.isError && (
         <Alert variant="destructive">{reportQuery.error.message}</Alert>
       )}
@@ -164,6 +172,9 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
       <Card>
         <CardHeader>
           <CardTitle>{current.label}</CardTitle>
+          {scopeLabel && (
+            <p className="text-xs text-muted-foreground">Branches: {scopeLabel}</p>
+          )}
         </CardHeader>
         <CardContent className="p-0">
           <Table>

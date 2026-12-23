@@ -18,6 +18,7 @@ import {
   AttachmentsPanel,
   uploadAttachments,
 } from "@/components/common/Attachments";
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { AccountQuickAddSelect, PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
@@ -102,7 +103,7 @@ function billStatusVariant(
 
 export function VendorBillsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { hasPermission } = useAuth();
+  const { hasPermission, canViewAllBranches } = useAuth();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
@@ -170,6 +171,8 @@ export function VendorBillsPage() {
   const reconcileQuery = useQuery({
     queryKey: ["payables", "reconcile"],
     queryFn: () => apiRequest<PayablesReconciliationOut>("/payables/reconcile"),
+    // Company-wide check: needs branches:all (the endpoint is 403 otherwise).
+    enabled: canViewAllBranches,
   });
 
   const vendorsQuery = useQuery({
@@ -585,6 +588,7 @@ export function VendorBillsPage() {
                       <TableRow key={b.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {b.bill_number}
+                          <BranchBadge code={b.branch_code} />
                         </TableCell>
                         <TableCell>
                           <div className="font-medium">{b.vendor_name}</div>
@@ -718,6 +722,7 @@ export function VendorBillsPage() {
                       <TableRow key={p.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {p.payment_number}
+                          <BranchBadge code={p.branch_code} />
                         </TableCell>
                         <TableCell>{p.vendor_name}</TableCell>
                         <TableCell className="text-xs">

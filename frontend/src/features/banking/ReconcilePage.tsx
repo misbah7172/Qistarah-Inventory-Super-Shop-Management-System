@@ -33,10 +33,12 @@ import { useCurrency } from "@/lib/currency";
 import type { BankAccountSummary, ReconciliationOut } from "@/types/api";
 
 export function ReconcilePage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, canViewAllBranches } = useAuth();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
-  const canReconcile = hasPermission("banking:reconcile");
+  // Bank reconciliation is company-wide (v1): it needs branches:all.
+  const companyWide = canViewAllBranches;
+  const canReconcile = hasPermission("banking:reconcile") && companyWide;
 
   const [accountId, setAccountId] = useState("");
   const [statementDate, setStatementDate] = useState(() =>
@@ -50,6 +52,7 @@ export function ReconcilePage() {
   const accountsQuery = useQuery({
     queryKey: ["banking", "accounts"],
     queryFn: () => apiRequest<BankAccountSummary[]>("/banking/accounts"),
+    enabled: companyWide,
   });
   const accounts = accountsQuery.data ?? [];
   const selected = accounts.find((a) => a.id === accountId);
@@ -58,7 +61,7 @@ export function ReconcilePage() {
   const recQuery = useQuery({
     queryKey: ["banking", "reconciliation", recId],
     queryFn: () => apiRequest<ReconciliationOut>(`/banking/reconciliations/${recId}`),
-    enabled: Boolean(recId),
+    enabled: companyWide && Boolean(recId),
   });
   const rec = recQuery.data;
   const editing = rec?.status === "in_progress";
@@ -69,7 +72,7 @@ export function ReconcilePage() {
       apiRequest<ReconciliationOut[]>(
         `/banking/reconciliations?bank_account_id=${encodeURIComponent(accountId)}`
       ),
-    enabled: Boolean(accountId),
+    enabled: companyWide && Boolean(accountId),
   });
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["banking"] });
@@ -132,6 +135,24 @@ export function ReconcilePage() {
   const unclearedIds = lines.filter((l) => !l.cleared).map((l) => l.journal_line_id);
   const latestCompleted = (historyQuery.data ?? []).find((r) => r.status === "completed");
   const balanced = rec !== undefined && Number(rec.difference) === 0;
+
+  if (!companyWide) {
+    return (
+      <div className="space-y-6">
+        <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+          <ClipboardCheck className="h-5 w-5" />
+          Reconcile
+        </h1>
+        <Card>
+          <CardContent className="pt-6 text-sm text-muted-foreground">
+            Bank reconciliation is company-wide: a bank statement covers every branch&apos;s
+            postings on the account. It needs access to all branches; ask a head-office user
+            with that access to reconcile.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -326,7 +347,18 @@ export function ReconcilePage() {
                       </TableCell>
                       <TableCell className="font-mono text-xs">{ln.entry_date}</TableCell>
                       <TableCell className="text-xs">
-                        <div className="font-mono font-semibold">{ln.entry_number}</div>
+                        <div className="font-mono font-semibold">
+                          {ln.entry_number}
+                          {ln.branch_code && (
+                            <Badge
+                              variant="outline"
+                              className="ml-1 font-mono text-[10px]"
+                              title="Branch of the journal line"
+                            >
+                              {ln.branch_code}
+                            </Badge>
+                          )}
+                        </div>
                         <div className="capitalize text-muted-foreground">
                           {ln.source_type.replace(/_/g, " ")}
                           {ln.source_reference ? ` • ${ln.source_reference}` : ""}
@@ -378,7 +410,9 @@ export function ReconcilePage() {
                 ) : (
                   historyQuery.data?.map((r) => (
                     <TableRow key={r.id}>
-                      <TableCell className="font-mono text-xs">{r.statement_date}</TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {r.statement_date}
+                      </TableCell>
                       <TableCell className="text-right font-mono">
                         {formatCurrency(r.beginning_balance, symbol)}
                       </TableCell>

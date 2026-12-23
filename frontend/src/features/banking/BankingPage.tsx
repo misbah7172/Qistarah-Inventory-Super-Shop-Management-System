@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Landmark, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { AccountQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
@@ -232,8 +233,18 @@ export function BankingPage() {
             <div className="mt-2 font-mono text-lg font-semibold">
               {formatCurrency(b.gl_balance, symbol)}
             </div>
+            {b.balance_scope === "branch_activity" && (
+              <div
+                className="text-xs text-muted-foreground"
+                title="Net of this branch's postings on the shared account; the company bank balance is shown under All branches"
+              >
+                Branch net activity (not the bank balance)
+              </div>
+            )}
             <div className="mt-1 text-xs text-muted-foreground">
-              {b.last_reconciled_date
+              {b.balance_scope === "branch_activity"
+                ? "Reconciliation: company-wide (All branches)"
+                : b.last_reconciled_date
                 ? `Reconciled to ${b.last_reconciled_date} (${formatCurrency(
                     b.last_reconciled_balance,
                     symbol
@@ -370,6 +381,7 @@ export function BankingPage() {
                       <TableRow key={t.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {t.transaction_number}
+                          <BranchBadge code={t.branch_code} />
                         </TableCell>
                         <TableCell className="font-mono text-xs">{t.transaction_date}</TableCell>
                         <TableCell className="capitalize">{t.transaction_type}</TableCell>

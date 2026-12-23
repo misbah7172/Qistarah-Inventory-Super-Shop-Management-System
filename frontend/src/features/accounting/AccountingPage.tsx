@@ -59,7 +59,7 @@ function todayIso(): string {
 }
 
 export function AccountingPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, canViewAllBranches } = useAuth();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
@@ -139,7 +139,8 @@ export function AccountingPage() {
   const reconcileQuery = useQuery({
     queryKey: ["gl-reconcile"],
     queryFn: () => apiRequest<GlReconciliation>("/accounting/reconcile"),
-    enabled: canRead,
+    // Company-wide check: needs branches:all (the endpoint is 403 otherwise).
+    enabled: canRead && canViewAllBranches,
   });
 
   const createAccMut = useMutation<Account, ApiError>({
@@ -336,15 +337,17 @@ export function AccountingPage() {
           </h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => reconcileQuery.refetch()}
-            disabled={reconcileQuery.isFetching}
-          >
-            <ShieldCheck className="h-4 w-4" />
-            {reconcileQuery.isFetching ? "Verifying..." : "Verify GL Integrity"}
-          </Button>
+          {canViewAllBranches && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => reconcileQuery.refetch()}
+              disabled={reconcileQuery.isFetching}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {reconcileQuery.isFetching ? "Verifying..." : "Verify GL Integrity"}
+            </Button>
+          )}
           {canPostJe && (
             <Button
               variant="outline"
@@ -389,6 +392,14 @@ export function AccountingPage() {
               {formatCurrency(rec.inventory_gl_balance, symbol)} (Variance:{" "}
               {formatCurrency(rec.inventory_gl_variance, symbol)})
             </span>
+            {(rec.branch_imbalances ?? []).length > 0 && (
+              <span className="w-full font-mono">
+                Unbalanced branches:{" "}
+                {(rec.branch_imbalances ?? [])
+                  .map((b) => `${b.branch_code} ${formatCurrency(b.difference, symbol)}`)
+                  .join(", ")}
+              </span>
+            )}
           </div>
         </Alert>
       )}
@@ -668,6 +679,18 @@ export function AccountingPage() {
                                         </TableCell>
                                       </TableRow>
                                     ))}
+                                    {(je.hidden_lines_count ?? 0) > 0 && (
+                                      <TableRow>
+                                        <TableCell
+                                          colSpan={5}
+                                          className="text-xs italic text-muted-foreground"
+                                        >
+                                          {je.hidden_lines_count} line(s) of other branches
+                                          hidden (debits = credits ={" "}
+                                          {formatCurrency(je.hidden_total ?? "0", symbol)})
+                                        </TableCell>
+                                      </TableRow>
+                                    )}
                                   </TableBody>
                                 </Table>
                               </TableCell>

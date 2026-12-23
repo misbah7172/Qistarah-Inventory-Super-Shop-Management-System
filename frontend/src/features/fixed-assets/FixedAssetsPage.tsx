@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Building2, Calculator, Eye, Plus, Undo2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import {
   AccountQuickAddSelect,
@@ -422,6 +423,7 @@ export function FixedAssetsPage() {
                       <div className="text-xs text-muted-foreground">
                         {a.asset_number}
                         {a.tag_number ? ` · ${a.tag_number}` : ""}
+                        <BranchBadge code={a.branch_code} />
                       </div>
                     </TableCell>
                     <TableCell>{a.category ?? "—"}</TableCell>

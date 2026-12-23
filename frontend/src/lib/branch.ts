@@ -27,6 +27,14 @@ export function setActiveBranch(value: string | null): void {
   }
 }
 
+/** The single branch requests write to: the stored tab branch, else the user's default.
+ *  Returns null while "All branches" is selected (writes are rejected then). */
+export function resolveWriteBranch(defaultBranchId: string | null): string | null {
+  const stored = getActiveBranch();
+  if (stored === ALL_BRANCHES) return null;
+  return stored ?? defaultBranchId;
+}
+
 /** Drop a stored branch the user can no longer use, so requests fall back to the default. */
 export function reconcileActiveBranch(me: AuthMeResponse): void {
   const stored = getActiveBranch();
@@ -44,4 +52,10 @@ export function switchActiveBranch(queryClient: QueryClient, value: string): voi
   const notAuth = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] !== "auth";
   queryClient.removeQueries({ type: "inactive", predicate: notAuth });
   void queryClient.resetQueries({ type: "active", predicate: notAuth });
+}
+
+/** Human label of a report's branch scope (`X-Branch-Scope` header: codes or `all`). */
+export function branchScopeLabel(scope: string | null | undefined): string {
+  if (!scope) return "";
+  return scope === ALL_BRANCHES ? "All branches" : scope.split(",").join(", ");
 }

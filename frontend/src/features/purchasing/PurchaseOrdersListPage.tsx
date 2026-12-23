@@ -3,6 +3,7 @@ import { AlertTriangle, Plus, Search, ShoppingCart, Trash2 } from "lucide-react"
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
@@ -202,6 +203,7 @@ export function PurchaseOrdersListPage() {
                         <Link to={`/purchase-orders/${po.id}`} className="text-primary hover:underline">
                           {po.po_number}
                         </Link>
+                        <BranchBadge code={po.branch_code} />
                       </TableCell>
                       <TableCell>
                         <Badge variant={poStatusVariant(po.status)} className="capitalize">
