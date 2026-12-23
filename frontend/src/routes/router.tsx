@@ -1,4 +1,8 @@
-import { createBrowserRouter } from "react-router-dom";
+import {
+  createBrowserRouter,
+  Navigate,
+  type RouteObject,
+} from "react-router-dom";
 
 import { AppShell } from "@/components/layout/AppShell";
 import { AccountingPage } from "@/features/accounting/AccountingPage";
@@ -43,6 +47,18 @@ import { RecipientsPage } from "@/features/shipments/RecipientsPage";
 import { ShipmentDetailPage } from "@/features/shipments/ShipmentDetailPage";
 import { ShipmentsListPage } from "@/features/shipments/ShipmentsListPage";
 import { SettingsPage } from "@/features/users/SettingsPage";
+import { isHiddenModulePath } from "@/lib/modules";
+
+/** Out-of-scope modules (see lib/modules.ts) and unknown URLs redirect to the dashboard. */
+function withHiddenModulesRedirected(routes: RouteObject[]): RouteObject[] {
+  const home = <Navigate to="/" replace />;
+  return [
+    ...routes.map((route) =>
+      isHiddenModulePath(route.path) ? { ...route, element: home } : route,
+    ),
+    { path: "*", element: home },
+  ];
+}
 
 export const router = createBrowserRouter([
   {
@@ -56,7 +72,7 @@ export const router = createBrowserRouter([
         <AppShell />
       </ProtectedRoute>
     ),
-    children: [
+    children: withHiddenModulesRedirected([
       { index: true, element: <DashboardPage /> },
       {
         path: "scanner",
@@ -214,6 +230,6 @@ export const router = createBrowserRouter([
         path: "settings",
         element: <SettingsPage />,
       },
-    ],
+    ]),
   },
 ]);
