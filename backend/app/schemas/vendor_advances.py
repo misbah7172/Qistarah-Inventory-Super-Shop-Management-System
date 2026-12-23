@@ -61,6 +61,10 @@ class VendorAdvanceApplicationOut(BaseModel):
 
 class VendorAdvanceOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     advance_number: str
     vendor_id: uuid.UUID
     vendor_name: str

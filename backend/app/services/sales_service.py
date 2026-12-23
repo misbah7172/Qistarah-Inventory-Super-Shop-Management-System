@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     ItemType,
@@ -82,7 +83,13 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import get_default_location
+from app.services.branch_guard import (
+    assert_document_in_branch,
+    assert_location_in_scope,
+    assert_record_in_scope,
+    branch_codes,
+    default_location_for_branch,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -110,13 +117,50 @@ def _resolve_customer(db: Session, customer_id: uuid.UUID) -> Recipient:
     return customer
 
 
-def _resolve_location_opt(db: Session, location_id: uuid.UUID | None) -> Location:
+def _resolve_location_opt(
+    db: Session, scope: BranchScope, location_id: uuid.UUID | None
+) -> Location:
+    """Stock location of a sales document: it must be in the active write branch (404 for a
+    branch the user cannot access, 422 for another accessible one); default = the branch's
+    MAIN location."""
+    branch_id = scope.require_write_branch()
     if location_id is not None:
-        loc = db.get(Location, location_id)
-        if loc is None or not loc.is_active:
+        loc = assert_location_in_scope(
+            db, scope, location_id, for_write=True, message="Active warehouse location not found"
+        )
+        if not loc.is_active:
             raise NotFoundError("Active warehouse location not found")
         return loc
-    return get_default_location(db)
+    return default_location_for_branch(db, branch_id)
+
+
+def _assert_quotation_in_scope(
+    db: Session, scope: BranchScope, quotation_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for quotations outside the scope; mutations act only in the quotation's branch."""
+    branch_id = db.scalar(select(Quotation.branch_id).where(Quotation.id == quotation_id))
+    assert_record_in_scope(scope, branch_id, for_write=for_write, message="Quotation not found")
+
+
+def _assert_invoice_in_scope(
+    db: Session, scope: BranchScope, invoice_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for sales invoices outside the scope; mutations act only in the invoice's branch."""
+    branch_id = db.scalar(select(SalesInvoice.branch_id).where(SalesInvoice.id == invoice_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Sales invoice not found"
+    )
+
+
+def _assert_payment_in_scope(
+    db: Session, scope: BranchScope, payment_id: uuid.UUID, *, for_write: bool
+) -> None:
+    branch_id = db.scalar(
+        select(CustomerPayment.branch_id).where(CustomerPayment.id == payment_id)
+    )
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Customer payment not found"
+    )
 
 
 def _validate_deposit_bank_account(db: Session, account_id: uuid.UUID) -> Account:
@@ -184,6 +228,8 @@ def _compute_line_pricing(
 
 
 def _customer_open_ar_balance(db: Session, customer_id: uuid.UUID) -> Decimal:
+    """The customer's open AR across ALL branches (credit-limit exposure is company-wide:
+    customers are shared master data and one credit limit covers every branch)."""
     invs = db.scalars(
         select(SalesInvoice).where(
             SalesInvoice.customer_id == customer_id,
@@ -211,8 +257,13 @@ def _customer_open_ar_balance(db: Session, customer_id: uuid.UUID) -> Decimal:
 
 
 def list_customers_with_ar(
-    db: Session, *, search: str | None = None, include_archived: bool = False
+    db: Session,
+    *,
+    search: str | None = None,
+    include_archived: bool = False,
+    scope: BranchScope,
 ) -> list[CustomerSummaryOut]:
+    """Customers are shared master data; their AR figures cover the scope's branches."""
     stmt = (
         select(Recipient)
         .options(selectinload(Recipient.addresses))
@@ -233,25 +284,31 @@ def list_customers_with_ar(
         ]
 
     invs = db.scalars(
-        select(SalesInvoice).where(
-            SalesInvoice.status.in_(
-                [
-                    SalesInvoiceStatus.POSTED.value,
-                    SalesInvoiceStatus.PARTIALLY_PAID.value,
-                    SalesInvoiceStatus.PAID.value,
-                ]
-            )
+        scope.filter(
+            select(SalesInvoice).where(
+                SalesInvoice.status.in_(
+                    [
+                        SalesInvoiceStatus.POSTED.value,
+                        SalesInvoiceStatus.PARTIALLY_PAID.value,
+                        SalesInvoiceStatus.PAID.value,
+                    ]
+                )
+            ),
+            SalesInvoice.branch_id,
         )
     ).all()
     unapplied_rows = db.execute(
-        select(
-            SalesReturn.customer_id,
-            func.coalesce(
-                func.sum(SalesReturn.total_amount - SalesReturn.credit_applied_to_invoice), 0
-            ),
+        scope.filter(
+            select(
+                SalesReturn.customer_id,
+                func.coalesce(
+                    func.sum(SalesReturn.total_amount - SalesReturn.credit_applied_to_invoice), 0
+                ),
+            )
+            .where(SalesReturn.status == SalesReturnStatus.POSTED.value)
+            .group_by(SalesReturn.customer_id),
+            SalesReturn.branch_id,
         )
-        .where(SalesReturn.status == SalesReturnStatus.POSTED.value)
-        .group_by(SalesReturn.customer_id)
     ).all()
     unapplied_map: dict[uuid.UUID, Decimal] = {r[0]: Decimal(r[1]) for r in unapplied_rows}
 
@@ -304,9 +361,13 @@ def list_customers_with_ar(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _to_quotation_out(q: Quotation, users: dict[uuid.UUID, str]) -> QuotationOut:
+def _to_quotation_out(
+    q: Quotation, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+) -> QuotationOut:
     return QuotationOut(
         id=q.id,
+        branch_id=q.branch_id,
+        branch_code=codes.get(q.branch_id, ""),
         quotation_number=q.quotation_number,
         customer_id=q.customer_id,
         customer_name=q.customer.name,
@@ -347,7 +408,12 @@ def _to_quotation_out(q: Quotation, users: dict[uuid.UUID, str]) -> QuotationOut
     )
 
 
-def get_quotation(db: Session, quotation_id: uuid.UUID) -> QuotationOut:
+def get_quotation(
+    db: Session, quotation_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> QuotationOut:
+    """One quotation; with a scope (API reads) a quotation of another branch is 404."""
+    if scope is not None:
+        _assert_quotation_in_scope(db, scope, quotation_id, for_write=False)
     q = db.scalar(
         select(Quotation)
         .options(
@@ -360,7 +426,7 @@ def get_quotation(db: Session, quotation_id: uuid.UUID) -> QuotationOut:
     if q is None:
         raise NotFoundError("Quotation not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_quotation_out(q, users)
+    return _to_quotation_out(q, users, branch_codes(db))
 
 
 def list_quotations(
@@ -368,6 +434,7 @@ def list_quotations(
     *,
     customer_id: uuid.UUID | None = None,
     status_filter: str | None = None,
+    scope: BranchScope,
 ) -> list[QuotationOut]:
     stmt = (
         select(Quotation)
@@ -378,13 +445,15 @@ def list_quotations(
         )
         .order_by(Quotation.quote_date.desc(), Quotation.created_at.desc())
     )
+    stmt = scope.filter(stmt, Quotation.branch_id)
     if customer_id is not None:
         stmt = stmt.where(Quotation.customer_id == customer_id)
     if status_filter:
         stmt = stmt.where(Quotation.status == status_filter)
     quotes = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return [_to_quotation_out(q, users) for q in quotes]
+    codes = branch_codes(db)
+    return [_to_quotation_out(q, users, codes) for q in quotes]
 
 
 def _build_quotation_lines(
@@ -428,10 +497,12 @@ def _build_quotation_lines(
 
 
 def create_quotation(
-    db: Session, payload: QuotationCreateRequest, *, actor_id: uuid.UUID
+    db: Session, payload: QuotationCreateRequest, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> QuotationOut:
+    """Create a quotation on the active write branch; its location must be in that branch."""
+    branch_id = scope.require_write_branch()
     customer = _resolve_customer(db, payload.customer_id)
-    loc = _resolve_location_opt(db, payload.location_id)
+    loc = _resolve_location_opt(db, scope, payload.location_id)
     quote_date = payload.quote_date or date.today()
     valid_until = payload.valid_until or (quote_date + timedelta(days=30))
 
@@ -440,6 +511,7 @@ def create_quotation(
     q_num = next_sequence_codes(db, prefix=sys_settings.quotation_prefix, count=1)[0]
 
     q = Quotation(
+        branch_id=branch_id,
         quotation_number=q_num,
         customer_id=customer.id,
         location_id=loc.id,
@@ -473,7 +545,9 @@ def update_quotation(
     payload: QuotationUpdateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> QuotationOut:
+    _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
     q = db.scalar(
         select(Quotation)
         .options(selectinload(Quotation.lines))
@@ -488,7 +562,7 @@ def update_quotation(
     if payload.customer_id is not None:
         q.customer_id = _resolve_customer(db, payload.customer_id).id
     if "location_id" in payload.model_fields_set and payload.location_id is not None:
-        q.location_id = _resolve_location_opt(db, payload.location_id).id
+        q.location_id = _resolve_location_opt(db, scope, payload.location_id).id
     if payload.quote_date is not None:
         q.quote_date = payload.quote_date
     if "valid_until" in payload.model_fields_set:
@@ -526,8 +600,9 @@ def update_quotation(
 
 
 def delete_quotation(
-    db: Session, quotation_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, quotation_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
+    _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
     q = db.get(Quotation, quotation_id)
     if q is None:
         raise NotFoundError("Quotation not found")
@@ -552,11 +627,19 @@ def convert_quotation_to_invoice(
     payload: QuotationConvertRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
+    """Convert a quotation into a draft (or posted) invoice on the quotation's branch; the
+    active write branch must be that branch (other branches' quotations are 404)."""
+    _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
     req_hash = hash_request_payload(
-        {"quotation_id": str(quotation_id), **payload.model_dump(mode="json")}
+        {
+            "branch_id": str(scope.require_write_branch()),
+            "quotation_id": str(quotation_id),
+            **payload.model_dump(mode="json"),
+        }
     )
     cached = acquire_idempotency_guard(
         db, scope="quotation_convert", key=idempotency_key, request_hash=req_hash
@@ -587,7 +670,7 @@ def convert_quotation_to_invoice(
             f"Quotation '{q.quotation_number}' with status '{q.status}' cannot be converted"
         )
 
-    loc = _resolve_location_opt(db, payload.location_id or q.location_id)
+    loc = _resolve_location_opt(db, scope, payload.location_id or q.location_id)
     inv_date = payload.invoice_date or date.today()
     due_date = payload.due_date or (
         inv_date + timedelta(days=q.customer.payment_terms_days or 30)
@@ -613,6 +696,7 @@ def convert_quotation_to_invoice(
     ]
 
     inv = SalesInvoice(
+        branch_id=q.branch_id,  # the invoice stays on the quotation's branch
         invoice_number=inv_num,
         customer_id=q.customer_id,
         quotation_id=q.id,
@@ -641,6 +725,7 @@ def convert_quotation_to_invoice(
             actor_role=actor_role,
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
+            detailed_exposure=scope.is_group,
         )
 
     record_audit(
@@ -677,9 +762,13 @@ def convert_quotation_to_invoice(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _to_invoice_summary(inv: SalesInvoice) -> SalesInvoiceSummaryOut:
+def _to_invoice_summary(
+    inv: SalesInvoice, codes: dict[uuid.UUID, str]
+) -> SalesInvoiceSummaryOut:
     return SalesInvoiceSummaryOut(
         id=inv.id,
+        branch_id=inv.branch_id,
+        branch_code=codes.get(inv.branch_id, ""),
         invoice_number=inv.invoice_number,
         customer_id=inv.customer_id,
         customer_name=inv.customer.name,
@@ -705,7 +794,12 @@ def _to_invoice_summary(inv: SalesInvoice) -> SalesInvoiceSummaryOut:
     )
 
 
-def get_sales_invoice_detail(db: Session, invoice_id: uuid.UUID) -> SalesInvoiceDetailOut:
+def get_sales_invoice_detail(
+    db: Session, invoice_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> SalesInvoiceDetailOut:
+    """One invoice; with a scope (API reads) an invoice of another branch is 404."""
+    if scope is not None:
+        _assert_invoice_in_scope(db, scope, invoice_id, for_write=False)
     inv = db.scalar(
         select(SalesInvoice)
         .options(
@@ -721,7 +815,7 @@ def get_sales_invoice_detail(db: Session, invoice_id: uuid.UUID) -> SalesInvoice
         raise NotFoundError("Sales invoice not found")
 
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    summary = _to_invoice_summary(inv)
+    summary = _to_invoice_summary(inv, branch_codes(db))
     return SalesInvoiceDetailOut(
         **summary.model_dump(),
         credit_limit_approved_by=inv.credit_limit_approved_by,
@@ -771,6 +865,7 @@ def list_sales_invoices(
     *,
     customer_id: uuid.UUID | None = None,
     status_filter: str | None = None,
+    scope: BranchScope,
 ) -> list[SalesInvoiceSummaryOut]:
     stmt = (
         select(SalesInvoice)
@@ -782,12 +877,14 @@ def list_sales_invoices(
         )
         .order_by(SalesInvoice.invoice_date.desc(), SalesInvoice.created_at.desc())
     )
+    stmt = scope.filter(stmt, SalesInvoice.branch_id)
     if customer_id is not None:
         stmt = stmt.where(SalesInvoice.customer_id == customer_id)
     if status_filter:
         stmt = stmt.where(SalesInvoice.status == status_filter)
     rows = db.scalars(stmt).all()
-    return [_to_invoice_summary(r) for r in rows]
+    codes = branch_codes(db)
+    return [_to_invoice_summary(r, codes) for r in rows]
 
 
 def _build_invoice_lines(
@@ -839,7 +936,11 @@ def _post_sales_invoice_locked(
     actor_role: str | None,
     allow_credit_limit_override: bool,
     credit_limit_override_reason: str | None,
+    detailed_exposure: bool = True,
 ) -> None:
+    """Post a locked draft invoice. ``detailed_exposure`` (group users) puts the customer's
+    company-wide AR exposure in the credit-limit error; branch users only see the limit,
+    because the exposure includes other branches' invoices."""
     if inv.status != SalesInvoiceStatus.DRAFT.value:
         raise ConflictError(
             f"Invoice '{inv.invoice_number}' with status '{inv.status}' cannot be posted"
@@ -851,15 +952,25 @@ def _post_sales_invoice_locked(
     assert customer is not None
     loc = db.get(Location, inv.location_id)
     assert loc is not None
+    if loc.branch_id != inv.branch_id:
+        # Stock movements take the location's branch, the journal the invoice's: they must agree.
+        raise ValidationDomainError(
+            f"Location '{loc.code}' belongs to another branch than invoice {inv.invoice_number}"
+        )
 
-    # Credit limit check (4.a)
+    # Credit limit check (4.a): exposure is the customer's company-wide open AR.
     if customer.credit_limit is not None and inv.total > Decimal("0"):
         projected_ar = _customer_open_ar_balance(db, customer.id) + inv.total
         if projected_ar > customer.credit_limit:
             if not allow_credit_limit_override:
+                if detailed_exposure:
+                    raise ConflictError(
+                        f"Posting invoice ({inv.total}) pushes '{customer.name}' AR balance to "
+                        f"{projected_ar}, exceeding credit limit {customer.credit_limit}."
+                    )
                 raise ConflictError(
-                    f"Posting invoice ({inv.total}) pushes '{customer.name}' AR balance to "
-                    f"{projected_ar}, exceeding credit limit {customer.credit_limit}."
+                    f"Posting invoice ({inv.total}) would exceed the credit limit "
+                    f"{customer.credit_limit} of '{customer.name}' (company-wide exposure)."
                 )
             if actor_role is not None and not has_permission(
                 actor_role, "sales:override_credit_limit"
@@ -1109,6 +1220,7 @@ def _post_sales_invoice_locked(
             source_id=str(inv.id),
             source_reference=inv.invoice_number,
             actor_id=actor_id,
+            branch_id=inv.branch_id,
             commit=False,
         )
         inv.journal_entry_id = je.id
@@ -1129,11 +1241,17 @@ def create_sales_invoice(
     payload: SalesInvoiceCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
     commit: bool = True,
 ) -> SalesInvoiceDetailOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create (and optionally post) a sales invoice on the active write branch; its stock
+    location must be in that branch."""
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="sales_invoice_create", key=idempotency_key, request_hash=req_hash
     )
@@ -1146,7 +1264,7 @@ def create_sales_invoice(
         raise ForbiddenError("Posting sales invoices requires sales:post permission")
 
     customer = _resolve_customer(db, payload.customer_id)
-    loc = _resolve_location_opt(db, payload.location_id)
+    loc = _resolve_location_opt(db, scope, payload.location_id)
     inv_date = payload.invoice_date or date.today()
     due_date = payload.due_date or (inv_date + timedelta(days=customer.payment_terms_days or 30))
 
@@ -1155,6 +1273,7 @@ def create_sales_invoice(
     inv_num = next_sequence_codes(db, prefix=sys_settings.invoice_prefix, count=1)[0]
 
     inv = SalesInvoice(
+        branch_id=branch_id,
         invoice_number=inv_num,
         customer_id=customer.id,
         location_id=loc.id,
@@ -1179,6 +1298,7 @@ def create_sales_invoice(
             actor_role=actor_role,
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
+            detailed_exposure=scope.is_group,
         )
 
     record_audit(
@@ -1217,11 +1337,20 @@ def create_invoice_from_shipment(
     payload: SalesInvoiceFromShipmentRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
-    """Create a Sales Invoice from a confirmed Shipment without double-deducting stock."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create a Sales Invoice from a confirmed Shipment without double-deducting stock.
+
+    Shipments (a hidden module) are not branch-aware and only use head-office locations; the
+    invoice lands on the branch of the shipment's source location, which must be the active
+    write branch (404 when the user cannot access it, 422 for another accessible branch).
+    """
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db,
         scope="invoice_from_shipment",
@@ -1252,6 +1381,9 @@ def create_invoice_from_shipment(
             f"Shipment '{shipment.shipment_code}' in status '{shipment.status}' "
             "must be confirmed before invoicing"
         )
+    assert_location_in_scope(
+        db, scope, shipment.source_location_id, for_write=True, message="Shipment not found"
+    )
     if shipment.invoice_id is not None:
         raise ConflictError(
             f"Shipment '{shipment.shipment_code}' has already been converted to an invoice"
@@ -1319,6 +1451,7 @@ def create_invoice_from_shipment(
     inv_num = next_sequence_codes(db, prefix=sys_settings.invoice_prefix, count=1)[0]
 
     inv = SalesInvoice(
+        branch_id=branch_id,  # = the shipment source location's branch (checked above)
         invoice_number=inv_num,
         customer_id=customer.id,
         shipment_id=shipment.id,
@@ -1345,6 +1478,7 @@ def create_invoice_from_shipment(
             actor_role=actor_role,
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
+            detailed_exposure=scope.is_group,
         )
 
     record_audit(
@@ -1382,7 +1516,9 @@ def update_draft_sales_invoice(
     payload: SalesInvoiceUpdateDraftRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> SalesInvoiceDetailOut:
+    _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
         select(SalesInvoice)
         .options(selectinload(SalesInvoice.lines))
@@ -1399,7 +1535,7 @@ def update_draft_sales_invoice(
     if payload.customer_id is not None:
         inv.customer_id = _resolve_customer(db, payload.customer_id).id
     if payload.location_id is not None and inv.shipment_id is None:
-        inv.location_id = _resolve_location_opt(db, payload.location_id).id
+        inv.location_id = _resolve_location_opt(db, scope, payload.location_id).id
     if payload.invoice_date is not None:
         inv.invoice_date = payload.invoice_date
     if payload.due_date is not None:
@@ -1431,8 +1567,9 @@ def update_draft_sales_invoice(
 
 
 def delete_draft_sales_invoice(
-    db: Session, invoice_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, invoice_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
+    _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.get(SalesInvoice, invoice_id)
     if inv is None:
         raise NotFoundError("Sales invoice not found")
@@ -1468,8 +1605,10 @@ def post_sales_invoice(
     payload: SalesInvoicePostRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
 ) -> SalesInvoiceDetailOut:
+    _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
         select(SalesInvoice)
         .options(selectinload(SalesInvoice.lines))
@@ -1486,6 +1625,7 @@ def post_sales_invoice(
         actor_role=actor_role,
         allow_credit_limit_override=payload.allow_credit_limit_override,
         credit_limit_override_reason=payload.credit_limit_override_reason,
+        detailed_exposure=scope.is_group,
     )
     record_audit(
         db,
@@ -1505,7 +1645,9 @@ def reverse_sales_invoice(
     payload: SalesInvoiceReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> SalesInvoiceDetailOut:
+    _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
         select(SalesInvoice)
         .options(selectinload(SalesInvoice.lines).selectinload(SalesInvoiceLine.item))
@@ -1692,6 +1834,7 @@ def reverse_sales_invoice(
             source_reference=inv.invoice_number,
             reversed_entry_id=inv.journal_entry_id,
             actor_id=actor_id,
+            branch_id=inv.branch_id,
             commit=False,
         )
         orig_je = db.get(JournalEntry, inv.journal_entry_id)
@@ -1722,10 +1865,12 @@ def reverse_sales_invoice(
 
 
 def _to_customer_payment_out(
-    p: CustomerPayment, users: dict[uuid.UUID, str]
+    p: CustomerPayment, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
 ) -> CustomerPaymentOut:
     return CustomerPaymentOut(
         id=p.id,
+        branch_id=p.branch_id,
+        branch_code=codes.get(p.branch_id, ""),
         payment_number=p.payment_number,
         customer_id=p.customer_id,
         customer_name=p.customer.name,
@@ -1758,7 +1903,12 @@ def _to_customer_payment_out(
     )
 
 
-def get_customer_payment(db: Session, payment_id: uuid.UUID) -> CustomerPaymentOut:
+def get_customer_payment(
+    db: Session, payment_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> CustomerPaymentOut:
+    """One payment; with a scope (API reads) a payment of another branch is 404."""
+    if scope is not None:
+        _assert_payment_in_scope(db, scope, payment_id, for_write=False)
     p = db.scalar(
         select(CustomerPayment)
         .options(
@@ -1773,11 +1923,11 @@ def get_customer_payment(db: Session, payment_id: uuid.UUID) -> CustomerPaymentO
     if p is None:
         raise NotFoundError("Customer payment not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_customer_payment_out(p, users)
+    return _to_customer_payment_out(p, users, branch_codes(db))
 
 
 def list_customer_payments(
-    db: Session, *, customer_id: uuid.UUID | None = None
+    db: Session, *, customer_id: uuid.UUID | None = None, scope: BranchScope
 ) -> list[CustomerPaymentOut]:
     stmt = (
         select(CustomerPayment)
@@ -1790,11 +1940,13 @@ def list_customer_payments(
         )
         .order_by(CustomerPayment.payment_date.desc(), CustomerPayment.created_at.desc())
     )
+    stmt = scope.filter(stmt, CustomerPayment.branch_id)
     if customer_id is not None:
         stmt = stmt.where(CustomerPayment.customer_id == customer_id)
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return [_to_customer_payment_out(p, users) for p in rows]
+    codes = branch_codes(db)
+    return [_to_customer_payment_out(p, users, codes) for p in rows]
 
 
 def create_customer_payment(
@@ -1802,10 +1954,16 @@ def create_customer_payment(
     payload: CustomerPaymentCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
     commit: bool = True,
 ) -> CustomerPaymentOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Receive a customer payment in the active write branch; every allocated invoice must
+    belong to that branch (another branch's invoice: 404 if inaccessible, else 422)."""
+    doc_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="customer_payment_create", key=idempotency_key, request_hash=req_hash
     )
@@ -1846,6 +2004,13 @@ def create_customer_payment(
         inv = locked_invs.get(alloc.invoice_id)
         if inv is None:
             raise NotFoundError(f"Sales invoice {alloc.invoice_id} not found")
+        assert_document_in_branch(
+            scope,
+            inv.branch_id,
+            doc_branch_id,
+            not_found=f"Sales invoice {alloc.invoice_id} not found",
+            label=f"Invoice '{inv.invoice_number}'",
+        )
         if inv.customer_id != customer.id:
             raise ValidationDomainError(
                 f"Invoice '{inv.invoice_number}' belongs to another customer"
@@ -1908,10 +2073,12 @@ def create_customer_payment(
         source_id=str(payment_id),
         source_reference=payment_number,
         actor_id=actor_id,
+        branch_id=doc_branch_id,
         commit=False,
     )
 
     payment = CustomerPayment(
+        branch_id=doc_branch_id,
         id=payment_id,
         payment_number=payment_number,
         customer_id=customer.id,
@@ -1964,7 +2131,9 @@ def reverse_customer_payment(
     payload: CustomerPaymentReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> CustomerPaymentOut:
+    _assert_payment_in_scope(db, scope, payment_id, for_write=True)
     payment = db.scalar(
         select(CustomerPayment)
         .options(selectinload(CustomerPayment.allocations))
@@ -2026,6 +2195,7 @@ def reverse_customer_payment(
         source_reference=payment.payment_number,
         reversed_entry_id=payment.journal_entry_id,
         actor_id=actor_id,
+        branch_id=payment.branch_id,
         commit=False,
     )
     orig_je = db.get(JournalEntry, payment.journal_entry_id)
@@ -2056,7 +2226,9 @@ def reverse_customer_payment(
 
 
 def reconcile_receivables(db: Session) -> ReceivablesReconciliationOut:
-    """Verify AR (1100) and SNI (1400) match open Invoices and uninvoiced Shipment COGS."""
+    """Verify AR (1100) and SNI (1400) match open Invoices and uninvoiced Shipment COGS.
+
+    Company-wide on purpose (all branches): the AR/SNI control accounts are company totals."""
     bootstrap_accounting_defaults(db)
     acc_defaults = get_settings_for_account_resolution(db)
     ar_acc = db.get(Account, acc_defaults["ar"]) if acc_defaults["ar"] else None

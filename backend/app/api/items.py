@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
 from app.domain.enums import ItemType, UserRole
@@ -77,6 +77,7 @@ def export_items_csv_endpoint(
     stock_status: str | None = None,
     include_archived: bool = False,
     _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> Response:
     items, _total = list_items_with_stock(
@@ -89,6 +90,7 @@ def export_items_csv_endpoint(
         include_archived=include_archived,
         page=1,
         page_size=10000,
+        scope=scope,
     )
     rows: list[dict[str, object]] = []
     for item in items:
@@ -167,6 +169,7 @@ def list_items_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PaginatedResponse[ItemWithStockOut]:
     items, total = list_items_with_stock(
@@ -179,6 +182,7 @@ def list_items_endpoint(
         include_archived=include_archived,
         page=page,
         page_size=page_size,
+        scope=scope,
     )
     return PaginatedResponse(items=items, total=total, page=page, page_size=page_size)
 
@@ -206,9 +210,10 @@ def item_suggestions_endpoint(
 def get_item_endpoint(
     item_id: uuid.UUID,
     _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ItemWithStockOut:
-    return get_item_with_stock(db, item_id)
+    return get_item_with_stock(db, item_id, scope=scope)
 
 
 @router.patch("/{item_id}", response_model=ItemOut)

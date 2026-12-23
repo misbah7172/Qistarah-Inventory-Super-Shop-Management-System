@@ -22,6 +22,7 @@ class BalanceOut(BaseModel):
     location_id: uuid.UUID
     location_code: str
     location_name: str
+    branch_id: uuid.UUID | None = None
     quantity_on_hand: Decimal
     quantity_reserved: Decimal
     quantity_available: Decimal
@@ -77,6 +78,7 @@ class StockMovementOut(BaseModel):
     item_name: str
     location_id: uuid.UUID
     location_code: str
+    branch_id: uuid.UUID | None = None
     quantity_delta: Decimal
     unit_of_measure: str
     unit_cost: Decimal | None = None
@@ -164,6 +166,7 @@ class StockAdjustmentOut(BaseModel):
     location_id: uuid.UUID
     location_code: str
     location_name: str
+    branch_id: uuid.UUID | None = None
     reason_category: str
     reason_notes: str
     status: StockAdjustmentStatus | str

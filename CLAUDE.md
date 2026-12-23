@@ -8,6 +8,7 @@ Qistarah Inventory & Super Shop Management System — a **single-company, multi-
 
 **Product direction (decided — do not re-litigate):**
 - Single company; **no `company_id` / tenancy**. Multi-**branch** is the big new axis (Roadmap Phase 1: `branch_id` keys, users bound to branches, branch-scoped queries).
+- Branch scope: `get_branch_scope` (`app/api/deps.py`) resolves the `X-Branch-Id` header into a `BranchScope` (`app/domain/branch_scope.py`: `filter`, `require_write_branch`, `assert_visible` → 404 outside scope). Services take `scope` as an argument; out-of-scope ids must 404, not 403. Every document header, `journal_entries`/`journal_lines` and `stock_movements` carry `branch_id`; `create_and_post_journal_entry(..., branch_id=...)` is required. Inter-branch transfer receipts post through account 1495 Inter-branch Clearing so each branch balances; transit shortfall is charged to the source branch. All visible modules and every report are branch-aware (reports filter journal lines / documents / stock by branch and send `X-Branch-Scope`; the balance sheet is consolidated: "All branches" only, or a single-branch company). The hidden modules (shipments, manufacturing, disassembly) stay head-office only via `branch_guard.assert_location_in_document_branch`. Every journal balances per branch; cross-branch manual journals get auto 1495 clearing lines; bank reconciliation is company-wide (branches:all).
 - Posted documents (invoices included) are **never edited or deleted, even by Super Admin**; corrections are cancellations/reversals/returns.
 - **Sales masking (SRS §4) is deferred** pending the PM's business/legal justification. Do not build it or reserve schema for it.
 - Out-of-scope modules (manufacturing, BOM, disassembly, custom modules, finished goods, shipments, recipients) are **hidden in the UI only** via `frontend/src/lib/modules.ts`; their backend code, tables and tests stay and must keep passing.
@@ -37,9 +38,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        22 committed migrations (through phase 24, attachments + expense edit);
-                           head = c7e2a9f4d150 (phase 24). New work starts at phase 25.
-  tests/                   28 pytest files, 63 test functions, real PostgreSQL test DB
+  alembic/versions/        24 migrations (through phase 26, branch on documents and journals);
+                           head = e3b8c1d4f270.
+  tests/                   34 pytest files, 104 tests, real PostgreSQL test DB
                            (do not run two suites at once)
 frontend/src/
   routes/router.tsx        all app routes

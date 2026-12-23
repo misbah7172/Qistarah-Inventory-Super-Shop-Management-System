@@ -24,6 +24,7 @@ from app.models.accounting import JournalLine
 from app.models.inventory import StockMovement
 from app.schemas.accounting import JournalLineInput
 from app.services.accounting_service import create_and_post_journal_entry
+from app.services.branch_service import default_branch_id
 from app.services.settings_service import get_system_settings
 from tests.conftest import make_user
 from tests.test_erp_phase2_purchasing_ap_expenses import (
@@ -202,6 +203,7 @@ def test_document_journal_cannot_be_reversed_from_gl_or_twice(
             source_type=JournalSourceType.REVERSAL,
             source_id=bill["id"],
             actor_id=admin.id,
+            branch_id=default_branch_id(db_session),
             reversed_entry_id=uuid.UUID(je_id),
             commit=False,
         )

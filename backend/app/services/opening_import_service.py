@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     JournalSourceType,
@@ -18,7 +19,7 @@ from app.domain.enums import (
     MovementType,
     OpeningImportType,
 )
-from app.models.accounting import Account, OpeningImportBatch
+from app.models.accounting import Account, JournalEntry, OpeningImportBatch
 from app.models.auth import User
 from app.models.catalogue import Category, InventoryItem, Location
 from app.schemas.accounting import (
@@ -29,11 +30,14 @@ from app.schemas.accounting import (
     OpeningImportBatchOut,
 )
 from app.services.accounting_service import (
+    SUBLEDGER_CONTROL_SUBTYPES,
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import can_access_branch, default_location_for_branch
+from app.services.branch_service import default_branch_id
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -313,10 +317,24 @@ def import_opening_stock_csv(
     payload: CsvTextImportRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> OpeningImportBatchOut:
-    """Import opening stock per warehouse with StockMovements and balanced GL JE (zero PO/Bill)."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Import opening stock per warehouse with StockMovements and balanced GL JE (zero PO/Bill).
+
+    Branches: every row's location must be in scope. With one active branch the locations
+    must belong to it (a location of a branch the user cannot access: 404, of another
+    accessible branch: 422) and a row without a code uses the branch's default location;
+    under 'All branches' (group users) rows may span branches. Journal lines are split per
+    location branch; the header sits on the active branch, the only branch of the rows, or the
+    head office for a multi-branch import.
+    """
+    req_hash = hash_request_payload(
+        {
+            "branch_id": str(scope.active_branch_id) if scope.active_branch_id else "all",
+            **payload.model_dump(mode="json"),
+        }
+    )
     cached = acquire_idempotency_guard(
         db, scope="setup_import_opening_stock", key=idempotency_key, request_hash=req_hash
     )
@@ -346,7 +364,13 @@ def import_opening_stock_csv(
     parsed_lines: list[tuple[InventoryItem, Location, Decimal, Decimal, list[str], str | None]] = []
     for idx, r in enumerate(rows, start=2):
         sku = r.get("sku", "").strip()
-        wh_code = (r.get("warehouse_code") or r.get("location_code") or "MAIN").strip().upper()
+        raw_code = (r.get("warehouse_code") or r.get("location_code") or "").strip().upper()
+        if raw_code:
+            wh_code = raw_code
+        elif scope.active_branch_id is not None:
+            wh_code = default_location_for_branch(db, scope.active_branch_id).code.upper()
+        else:
+            wh_code = "MAIN"
         if not sku:
             raise ValidationDomainError(f"Row {idx}: 'sku' is required")
         item = items_by_sku.get(sku.lower())
@@ -362,8 +386,12 @@ def import_opening_stock_csv(
             )
 
         loc = locs_by_code.get(wh_code)
-        if loc is None or not loc.is_active:
+        if loc is None or not loc.is_active or not can_access_branch(scope, loc.branch_id):
             raise NotFoundError(f"Row {idx}: active warehouse code '{wh_code}' not found")
+        if scope.active_branch_id is not None and loc.branch_id != scope.active_branch_id:
+            raise ValidationDomainError(
+                f"Row {idx}: location '{loc.code}' belongs to another branch than the active one"
+            )
 
         qty = _parse_decimal(r.get("quantity", ""), field="quantity", row_num=idx)
         validate_quantity_for_item(item, qty)
@@ -393,7 +421,9 @@ def import_opening_stock_csv(
         lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
 
     batch_code = next_sequence_codes(db, prefix="OPEN-STK", count=1, width=5)[0]
-    debit_by_inventory_account: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
+    # Keyed by (inventory account, location branch) so each branch's stock lands on its branch.
+    debit_by_inventory_account: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = defaultdict(Decimal)
+    value_by_branch: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
     total_value = Decimal("0")
     created_movements = []
 
@@ -433,29 +463,44 @@ def import_opening_stock_csv(
             or sys_settings.default_inventory_account_id
         )
         if line_val > Decimal("0"):
-            debit_by_inventory_account[inv_acc_id] = quantize_money(
-                debit_by_inventory_account[inv_acc_id] + line_val
+            key = (inv_acc_id, loc.branch_id)
+            debit_by_inventory_account[key] = quantize_money(
+                debit_by_inventory_account[key] + line_val
+            )
+            value_by_branch[loc.branch_id] = quantize_money(
+                value_by_branch[loc.branch_id] + line_val
             )
             total_value = quantize_money(total_value + line_val)
 
     je_id: uuid.UUID | None = None
     je_number: str | None = None
     if total_value > Decimal("0"):
+        line_branches = {b for b, amt in value_by_branch.items() if amt > Decimal("0")}
+        if scope.active_branch_id is not None:
+            header_branch_id = scope.active_branch_id
+        elif len(line_branches) == 1:
+            header_branch_id = next(iter(line_branches))
+        else:
+            header_branch_id = default_branch_id(db)
         je_lines = [
             JournalLineInput(
                 account_id=acc_id,
                 debit=amt,
+                branch_id=line_branch_id,
                 description=f"Opening stock valuation ({batch_code})",
             )
-            for acc_id, amt in debit_by_inventory_account.items()
+            for (acc_id, line_branch_id), amt in debit_by_inventory_account.items()
             if amt > Decimal("0")
         ]
-        je_lines.append(
+        je_lines.extend(
             JournalLineInput(
                 account_id=sys_settings.default_opening_equity_account_id,
-                credit=total_value,
+                credit=amt,
+                branch_id=line_branch_id,
                 description=f"Opening stock equity offset ({batch_code})",
             )
+            for line_branch_id, amt in value_by_branch.items()
+            if amt > Decimal("0")
         )
         je = create_and_post_journal_entry(
             db,
@@ -466,6 +511,7 @@ def import_opening_stock_csv(
             source_id=batch_code,
             source_reference=batch_code,
             actor_id=actor_id,
+            branch_id=header_branch_id,
             is_opening=True,
             post_immediately=True,
             commit=False,
@@ -527,10 +573,16 @@ def import_opening_account_balances(
     payload: OpeningAccountBalanceImportRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> OpeningImportBatchOut:
-    """One-time opening GL account balances import balanced via Opening Balance Equity."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """One-time opening GL account balances import balanced via Opening Balance Equity.
+
+    Posts on the active write branch (422 under 'All branches')."""
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="setup_import_opening_accounts", key=idempotency_key, request_hash=req_hash
     )
@@ -578,6 +630,12 @@ def import_opening_account_balances(
         acc = accounts_by_code.get(row.account_code.strip().upper())
         if acc is None or not acc.is_active:
             raise NotFoundError(f"Row {idx}: active account '{row.account_code}' not found")
+        if acc.account_subtype in SUBLEDGER_CONTROL_SUBTYPES:
+            raise ValidationDomainError(
+                f"Row {idx}: '{acc.code} - {acc.name}' is a control account carried by a "
+                "subledger; import its opening balance as opening invoices, bills, vendor "
+                "advances or the opening stock import instead"
+            )
         d = quantize_money(row.debit)
         c = quantize_money(row.credit)
         if d == Decimal("0") and c == Decimal("0"):
@@ -635,6 +693,7 @@ def import_opening_account_balances(
         source_id=batch_code,
         source_reference=batch_code,
         actor_id=actor_id,
+        branch_id=branch_id,
         is_opening=True,
         post_immediately=True,
         commit=False,
@@ -678,10 +737,17 @@ def import_opening_account_balances(
     return out
 
 
-def list_opening_import_batches(db: Session) -> list[OpeningImportBatchOut]:
+def list_opening_import_batches(
+    db: Session, *, scope: BranchScope
+) -> list[OpeningImportBatchOut]:
+    """Batches whose journal is on a branch in scope, plus product imports (no journal)."""
     rows = db.scalars(
         select(OpeningImportBatch)
         .options(joinedload(OpeningImportBatch.journal_entry))
+        .outerjoin(JournalEntry, JournalEntry.id == OpeningImportBatch.journal_entry_id)
+        .where(
+            OpeningImportBatch.journal_entry_id.is_(None) | scope.clause(JournalEntry.branch_id)
+        )
         .order_by(OpeningImportBatch.created_at.desc())
         .limit(100)
     ).all()

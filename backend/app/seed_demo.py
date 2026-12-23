@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     LocationType,
@@ -342,6 +343,8 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
         ("FM-NET-01", Decimal("14"), Decimal("24.00"), MovementType.PURCHASE_RECEIVE, "PO-SEED-4"),
         ("FM-REG-01", Decimal("12"), Decimal("15.00"), MovementType.PURCHASE_RECEIVE, "PO-SEED-5"),
     ]
+    # Demo stock lives in the head office (MAIN and its shelves).
+    seed_scope = BranchScope.single(main_loc.branch_id)
     for sku, qty, ucost, mtype, ref_id in stock_receipts:
         receive_stock(
             db,
@@ -355,6 +358,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
                 reason="Demo seed initial stock",
             ),
             actor_id=actor_id,
+            scope=seed_scope,
         )
 
     # Multi-location transfer (Dispatch -> In-Transit -> Receive) + adjustment sample
@@ -373,6 +377,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
     receive_transfer(
         db,
@@ -387,6 +392,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
     adjust_stock(
         db,
@@ -398,6 +404,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             reason="Cycle count verification adjustment",
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
 
     # 3. Define BOMs & Factory Module informational compositions
@@ -637,6 +644,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
 
     partial_po = create_purchase_order(
@@ -657,6 +665,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
     receive_purchase_order_items(
         db,
@@ -674,6 +683,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
 
     create_purchase_order(
@@ -694,6 +704,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             ],
         ),
         actor_id=actor_id,
+        scope=seed_scope,
     )
 
     # 7. Shipments (1 Delivered, 1 In Transit, 1 Draft ready to print/confirm)

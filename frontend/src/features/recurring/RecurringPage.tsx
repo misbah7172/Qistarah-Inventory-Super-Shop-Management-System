@@ -3,6 +3,7 @@ import { Pause, Play, Plus, Repeat, Square, Trash2, Zap } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import {
   AccountQuickAddSelect,
@@ -347,7 +348,10 @@ export function RecurringPage() {
                 templates.map((t) => (
                   <TableRow key={t.id}>
                     <TableCell>
-                      <div className="font-medium">{t.name}</div>
+                      <div className="font-medium">
+                        {t.name}
+                        <BranchBadge code={t.branch_code} />
+                      </div>
                       {t.last_error && (
                         <div className="text-xs text-red-600">Last error: {t.last_error}</div>
                       )}

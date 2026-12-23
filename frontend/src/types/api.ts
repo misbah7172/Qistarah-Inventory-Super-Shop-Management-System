@@ -20,9 +20,39 @@ export interface User {
   updated_at: string;
 }
 
+export interface BranchSummary {
+  id: string;
+  code: string;
+  name: string;
+  is_head_office: boolean;
+}
+
+export interface Branch extends BranchSummary {
+  name_bn: string | null;
+  address: string | null;
+  phone: string | null;
+  invoice_prefix: string | null;
+  vat_bin: string | null;
+  price_lock: boolean;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserBranchAssignment {
+  user_id: string;
+  branch_ids: string[];
+  default_branch_id: string | null;
+  branches: BranchSummary[];
+}
+
 export interface AuthMeResponse {
   user: User;
   permissions: string[];
+  /** Active branches the user may work in. */
+  branches: BranchSummary[];
+  default_branch_id: string | null;
+  can_view_all_branches: boolean;
 }
 
 export interface PaginatedResponse<T> {
@@ -47,6 +77,7 @@ export interface Location {
   name: string;
   location_type: LocationType;
   parent_id: string | null;
+  branch_id: string;
   inventory_account_id: string | null;
   description: string | null;
   is_active: boolean;
@@ -101,6 +132,7 @@ export interface Balance {
   location_id: string;
   location_code: string;
   location_name: string;
+  branch_id?: string | null;
   quantity_on_hand: string;
   quantity_reserved: string;
   quantity_available: string;
@@ -118,6 +150,7 @@ export interface StockMovement {
   item_name: string;
   location_id: string;
   location_code: string;
+  branch_id?: string | null;
   quantity_delta: string;
   unit_of_measure: string;
   unit_cost: string | null;
@@ -255,6 +288,7 @@ export interface JournalLine {
   recipient_id: string | null;
   location_id: string | null;
   item_id: string | null;
+  branch_id?: string | null;
   description: string | null;
   debit: string;
   credit: string;
@@ -264,6 +298,7 @@ export interface JournalEntry {
   id: string;
   entry_number: string;
   entry_date: string;
+  branch_id?: string | null;
   period_id: string;
   period_name: string;
   status: "draft" | "posted" | "reversed";
@@ -273,6 +308,9 @@ export interface JournalEntry {
   reversed_entry_id: string | null;
   is_opening: boolean;
   memo: string;
+  /** Lines of branches outside the active scope are omitted (count + debit total). */
+  hidden_lines_count?: number;
+  hidden_total?: string;
   total_debit: string;
   total_credit: string;
   created_by: string;
@@ -288,6 +326,14 @@ export interface GlReconciliation {
   is_balanced: boolean;
   total_posted_debits: string;
   total_posted_credits: string;
+  /** Branches whose posted lines do not balance (must be empty). */
+  branch_imbalances?: Array<{
+    branch_id: string;
+    branch_code: string;
+    total_debits: string;
+    total_credits: string;
+    difference: string;
+  }>;
   accounts_reconciled: boolean;
   account_discrepancies: Array<{
     account_id: string;
@@ -786,6 +832,7 @@ export interface PurchaseOrderReceiptLineOut {
 
 export interface PurchaseOrderReceiptOut {
   id: string;
+  branch_id: string | null;
   receipt_number: string;
   location_id: string;
   location_code: string;
@@ -804,6 +851,8 @@ export interface PurchaseOrderReceiptOut {
 
 export interface PurchaseOrderSummary {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   po_number: string;
   vendor_id: string | null;
   supplier_name: string;
@@ -866,6 +915,8 @@ export interface VendorAdvanceApplication {
 
 export interface VendorAdvance {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   advance_number: string;
   vendor_id: string;
   vendor_name: string;
@@ -984,6 +1035,7 @@ export interface StockAdjustment {
   location_id: string;
   location_code: string;
   location_name: string;
+  branch_id?: string | null;
   reason_category: StockAdjustmentReason;
   reason_notes: string;
   status: StockAdjustmentStatus;
@@ -1072,6 +1124,12 @@ export interface StockTransferOut {
   dest_location_id: string;
   dest_location_code: string;
   dest_location_name: string;
+  source_branch_id: string | null;
+  source_branch_code: string;
+  source_branch_name: string;
+  dest_branch_id: string | null;
+  dest_branch_code: string;
+  dest_branch_name: string;
   status: StockTransferStatus;
   transfer_date: string;
   notes: string | null;
@@ -1100,11 +1158,24 @@ export interface StockTransferOut {
   receipts: StockTransferReceiptOut[];
 }
 
+/** Any active location of any active branch: a valid inter-branch transfer destination. */
+export interface TransferDestinationOut {
+  id: string;
+  code: string;
+  name: string;
+  location_type: string;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+}
+
 export interface TransferReconciliationOut {
   is_reconciled: boolean;
   in_transit_gl_balance: string;
   in_transit_subledger_value: string;
   gl_variance: string;
+  interbranch_clearing_total: string;
+  interbranch_clearing_by_branch: Record<string, string>;
   quantity_discrepancies: Array<{
     item_id: string;
     item_sku: string;
@@ -1162,6 +1233,8 @@ export interface VendorBillLineOut {
 
 export interface VendorBillSummary {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   bill_number: string;
   vendor_id: string;
   vendor_name: string;
@@ -1208,6 +1281,8 @@ export interface VendorPaymentAllocationOut {
 
 export interface VendorPaymentOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   payment_number: string;
   vendor_id: string;
   vendor_name: string;
@@ -1245,6 +1320,8 @@ export interface ExpenseLineOut {
 
 export interface ExpenseOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   expense_number: string;
   vendor_id: string | null;
   payee_name: string;
@@ -1290,6 +1367,8 @@ export interface PurchaseReturnLineOut {
 
 export interface PurchaseReturnOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   return_number: string;
   vendor_id: string;
   vendor_name: string;
@@ -1375,6 +1454,8 @@ export interface QuotationLineOut {
 
 export interface QuotationOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   quotation_number: string;
   customer_id: string;
   customer_name: string;
@@ -1422,6 +1503,8 @@ export interface SalesInvoiceLineOut {
 
 export interface SalesInvoiceSummary {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   invoice_number: string;
   customer_id: string;
   customer_name: string;
@@ -1471,6 +1554,8 @@ export interface CustomerPaymentAllocationOut {
 
 export interface CustomerPaymentOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   payment_number: string;
   customer_id: string;
   customer_name: string;
@@ -1513,6 +1598,8 @@ export interface SalesReturnLineOut {
 
 export interface SalesReturnOut {
   id: string;
+  branch_id: string | null;
+  branch_code: string;
   return_number: string;
   customer_id: string;
   customer_name: string;
@@ -1564,6 +1651,9 @@ export interface BankAccountSummary {
   name: string;
   is_active: boolean;
   gl_balance: string;
+  /** "company": company balance (All branches); "branch_activity": the scope's net
+   * activity on the shared account (not a bank balance, may be negative). */
+  balance_scope?: "company" | "branch_activity";
   last_reconciled_date: string | null;
   last_reconciled_balance: string | null;
   uncleared_count: number;
@@ -1598,6 +1688,9 @@ export interface BankRegister {
 }
 
 export interface BankTransactionOut {
+  /** Branch of the document (Phase 1). */
+  branch_id?: string | null;
+  branch_code?: string;
   id: string;
   transaction_number: string;
   transaction_type: BankTransactionType;
@@ -1632,9 +1725,14 @@ export interface ReconciliationLine {
   deposit: string;
   payment: string;
   cleared: boolean;
+  branch_id?: string | null;
+  branch_code?: string;
 }
 
 export interface ReconciliationOut {
+  /** Metadata only (head office): bank reconciliation is company-wide in v1. */
+  branch_id?: string | null;
+  branch_code?: string;
   id: string;
   bank_account_id: string;
   bank_account_code: string;
@@ -1665,6 +1763,9 @@ export type RecurringFrequency = "daily" | "weekly" | "monthly" | "quarterly" | 
 export type RecurringTemplateStatus = "active" | "paused" | "ended";
 
 export interface RecurringRunOut {
+  /** Branch of the document (Phase 1). */
+  branch_id?: string | null;
+  branch_code?: string;
   id: string;
   template_id: string;
   template_name: string;
@@ -1678,6 +1779,9 @@ export interface RecurringRunOut {
 }
 
 export interface RecurringTemplateOut {
+  /** Branch of the document (Phase 1). */
+  branch_id?: string | null;
+  branch_code?: string;
   id: string;
   name: string;
   template_type: RecurringTemplateType;
@@ -1727,6 +1831,9 @@ export interface DepreciationEntryOut {
 }
 
 export interface FixedAssetOut {
+  /** Branch of the document (Phase 1). */
+  branch_id?: string | null;
+  branch_code?: string;
   id: string;
   asset_number: string;
   name: string;
@@ -1819,7 +1926,16 @@ export interface StatementSection {
   total: string;
 }
 
+/** Branches a report covers (Phase 1 part 2d). */
+export interface ReportBranchScope {
+  mode: "branch" | "branches" | "all";
+  branch_ids: string[];
+  branch_codes: string[];
+  label: string;
+}
+
 export interface ProfitAndLossOut {
+  branch_scope?: ReportBranchScope | null;
   start_date: string;
   end_date: string;
   sections: StatementSection[];
@@ -1833,6 +1949,7 @@ export interface ProfitAndLossOut {
 }
 
 export interface BalanceSheetOut {
+  branch_scope?: ReportBranchScope | null;
   as_of: string;
   fiscal_year_start: string;
   sections: StatementSection[];
@@ -1844,6 +1961,7 @@ export interface BalanceSheetOut {
 }
 
 export interface TrialBalanceOut {
+  branch_scope?: ReportBranchScope | null;
   as_of: string;
   lines: {
     account_id: string;
@@ -1883,6 +2001,7 @@ export interface AgingRow {
 }
 
 export interface AgingReportOut {
+  branch_scope?: ReportBranchScope | null;
   kind: "receivables" | "payables";
   as_of: string;
   rows: AgingRow[];
@@ -1932,6 +2051,7 @@ export interface PurchasesByVendorRow {
 }
 
 export interface AccountLedgerOut {
+  branch_scope?: ReportBranchScope | null;
   account_id: string;
   code: string;
   name: string;

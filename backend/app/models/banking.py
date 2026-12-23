@@ -31,6 +31,7 @@ class BankTransaction(Base):
 
     __tablename__ = "bank_transactions"
     __table_args__ = (
+        Index("ix_bank_transactions_branch_date", "branch_id", "transaction_date"),
         Index("ix_bank_transactions_account", "bank_account_id"),
         Index("ix_bank_transactions_date", "transaction_date"),
         CheckConstraint("amount > 0", name="positive_bank_txn_amount"),
@@ -38,6 +39,10 @@ class BankTransaction(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     transaction_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -97,8 +102,9 @@ class BankReconciliation(Base):
 
     __tablename__ = "bank_reconciliations"
     __table_args__ = (
+        Index("ix_bank_reconciliations_branch_date", "branch_id", "statement_date"),
         Index("ix_bank_recs_account", "bank_account_id"),
-        # At most one in-progress reconciliation per bank account.
+        # At most one in-progress reconciliation per bank account (company-wide in v1).
         Index(
             "uq_bank_recs_one_in_progress",
             "bank_account_id",
@@ -109,6 +115,12 @@ class BankReconciliation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    # Metadata only: reconciliation is company-wide in v1 (needs branches:all) and the
+    # session clears journal lines of every branch; the row is stamped with the head office.
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     bank_account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False

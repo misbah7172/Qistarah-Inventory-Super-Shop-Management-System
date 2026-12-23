@@ -7,6 +7,15 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 
+class ReportBranchScope(BaseModel):
+    """Which branches a report covers (Phase 1): one branch, the user's allowed set, or all."""
+
+    mode: str  # branch | branches | all
+    branch_ids: list[uuid.UUID] = Field(default_factory=list)
+    branch_codes: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
 class StatementLine(BaseModel):
     account_id: uuid.UUID | None = None
     code: str | None = None
@@ -23,6 +32,7 @@ class StatementSection(BaseModel):
 
 
 class ProfitAndLossOut(BaseModel):
+    branch_scope: ReportBranchScope | None = None
     start_date: date
     end_date: date
     sections: list[StatementSection]
@@ -36,6 +46,7 @@ class ProfitAndLossOut(BaseModel):
 
 
 class BalanceSheetOut(BaseModel):
+    branch_scope: ReportBranchScope | None = None
     as_of: date
     fiscal_year_start: date
     sections: list[StatementSection]
@@ -56,6 +67,7 @@ class TrialBalanceLine(BaseModel):
 
 
 class TrialBalanceOut(BaseModel):
+    branch_scope: ReportBranchScope | None = None
     as_of: date
     lines: list[TrialBalanceLine]
     total_debit: Decimal
@@ -88,6 +100,7 @@ class AgingRow(BaseModel):
 
 
 class AgingReportOut(BaseModel):
+    branch_scope: ReportBranchScope | None = None
     kind: str  # receivables | payables
     as_of: date
     rows: list[AgingRow]
@@ -150,6 +163,7 @@ class LedgerLine(BaseModel):
 
 
 class AccountLedgerOut(BaseModel):
+    branch_scope: ReportBranchScope | None = None
     account_id: uuid.UUID
     code: str
     name: str

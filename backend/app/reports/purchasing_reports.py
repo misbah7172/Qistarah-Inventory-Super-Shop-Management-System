@@ -6,18 +6,23 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import PurchaseOrderStatus
 from app.models.purchasing import PurchaseOrder, PurchaseOrderItem
 
 
-def report_purchase_orders(db: Session) -> list[dict[str, Any]]:
+def report_purchase_orders(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """Purchase orders of the scope's branches."""
     orders = db.scalars(
-        select(PurchaseOrder)
-        .options(
-            selectinload(PurchaseOrder.destination_location),
-            selectinload(PurchaseOrder.items),
+        scope.filter(
+            select(PurchaseOrder)
+            .options(
+                selectinload(PurchaseOrder.destination_location),
+                selectinload(PurchaseOrder.items),
+            )
+            .order_by(PurchaseOrder.created_at.desc()),
+            PurchaseOrder.branch_id,
         )
-        .order_by(PurchaseOrder.created_at.desc())
     ).all()
     rows: list[dict[str, Any]] = []
     for po in orders:
@@ -43,7 +48,8 @@ def report_purchase_orders(db: Session) -> list[dict[str, Any]]:
     return rows
 
 
-def report_open_po_items(db: Session) -> list[dict[str, Any]]:
+def report_open_po_items(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
+    """Open PO lines of the scope's branches."""
     orders = db.scalars(
         select(PurchaseOrder)
         .options(selectinload(PurchaseOrder.items).selectinload(PurchaseOrderItem.item))
@@ -55,6 +61,7 @@ def report_open_po_items(db: Session) -> list[dict[str, Any]]:
                 ]
             )
         )
+        .where(scope.clause(PurchaseOrder.branch_id))
         .order_by(PurchaseOrder.expected_date.asc(), PurchaseOrder.created_at.desc())
     ).all()
     rows: list[dict[str, Any]] = []

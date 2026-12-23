@@ -39,6 +39,9 @@ class RecurringTemplateUpdateRequest(BaseModel):
 
 class RecurringRunOut(BaseModel):
     id: uuid.UUID
+    # Branch of the template (Phase 1); runs generate drafts in this branch.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     template_id: uuid.UUID
     template_name: str
     scheduled_date: date
@@ -52,6 +55,9 @@ class RecurringRunOut(BaseModel):
 
 class RecurringTemplateOut(BaseModel):
     id: uuid.UUID
+    # Branch of the template (Phase 1); runs generate drafts in this branch.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     name: str
     template_type: RecurringTemplateType | str
     frequency: RecurringFrequency | str

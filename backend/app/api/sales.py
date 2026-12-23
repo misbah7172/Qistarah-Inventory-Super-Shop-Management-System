@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.sales import (
@@ -69,9 +69,12 @@ def list_customers_endpoint(
     search: str | None = None,
     include_archived: bool = False,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[CustomerSummaryOut]:
-    return list_customers_with_ar(db, search=search, include_archived=include_archived)
+    return list_customers_with_ar(
+        db, search=search, include_archived=include_archived, scope=scope
+    )
 
 
 @router.get("/quotations", response_model=list[QuotationOut])
@@ -79,27 +82,32 @@ def list_quotations_endpoint(
     customer_id: uuid.UUID | None = None,
     status_filter: str | None = None,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[QuotationOut]:
-    return list_quotations(db, customer_id=customer_id, status_filter=status_filter)
+    return list_quotations(
+        db, customer_id=customer_id, status_filter=status_filter, scope=scope
+    )
 
 
 @router.get("/quotations/{quotation_id}", response_model=QuotationOut)
 def get_quotation_endpoint(
     quotation_id: uuid.UUID,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> QuotationOut:
-    return get_quotation(db, quotation_id)
+    return get_quotation(db, quotation_id, scope=scope)
 
 
 @router.post("/quotations", response_model=QuotationOut, status_code=status.HTTP_201_CREATED)
 def create_quotation_endpoint(
     payload: QuotationCreateRequest,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> QuotationOut:
-    return create_quotation(db, payload, actor_id=current_user.id)
+    return create_quotation(db, payload, actor_id=current_user.id, scope=scope)
 
 
 @router.patch("/quotations/{quotation_id}", response_model=QuotationOut)
@@ -107,18 +115,22 @@ def update_quotation_endpoint(
     quotation_id: uuid.UUID,
     payload: QuotationUpdateRequest,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> QuotationOut:
-    return update_quotation(db, quotation_id, payload, actor_id=current_user.id)
+    return update_quotation(
+        db, quotation_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.delete("/quotations/{quotation_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_quotation_endpoint(
     quotation_id: uuid.UUID,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
-    delete_quotation(db, quotation_id, actor_id=current_user.id)
+    delete_quotation(db, quotation_id, actor_id=current_user.id, scope=scope)
 
 
 @router.post(
@@ -130,6 +142,7 @@ def convert_quotation_endpoint(
     quotation_id: uuid.UUID,
     payload: QuotationConvertRequest | None = None,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> SalesInvoiceDetailOut:
@@ -139,6 +152,7 @@ def convert_quotation_endpoint(
         payload or QuotationConvertRequest(),
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
         idempotency_key=idempotency_key,
     )
 
@@ -148,18 +162,22 @@ def list_sales_invoices_endpoint(
     customer_id: uuid.UUID | None = None,
     status_filter: str | None = None,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[SalesInvoiceSummaryOut]:
-    return list_sales_invoices(db, customer_id=customer_id, status_filter=status_filter)
+    return list_sales_invoices(
+        db, customer_id=customer_id, status_filter=status_filter, scope=scope
+    )
 
 
 @router.get("/invoices/{invoice_id}", response_model=SalesInvoiceDetailOut)
 def get_sales_invoice_endpoint(
     invoice_id: uuid.UUID,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesInvoiceDetailOut:
-    return get_sales_invoice_detail(db, invoice_id)
+    return get_sales_invoice_detail(db, invoice_id, scope=scope)
 
 
 @router.post(
@@ -170,6 +188,7 @@ def get_sales_invoice_endpoint(
 def create_sales_invoice_endpoint(
     payload: SalesInvoiceCreateRequest,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> SalesInvoiceDetailOut:
@@ -178,6 +197,7 @@ def create_sales_invoice_endpoint(
         payload,
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
         idempotency_key=idempotency_key,
     )
 
@@ -190,6 +210,7 @@ def create_sales_invoice_endpoint(
 def create_invoice_from_shipment_endpoint(
     payload: SalesInvoiceFromShipmentRequest,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> SalesInvoiceDetailOut:
@@ -198,6 +219,7 @@ def create_invoice_from_shipment_endpoint(
         payload,
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
         idempotency_key=idempotency_key,
     )
 
@@ -207,18 +229,22 @@ def update_draft_sales_invoice_endpoint(
     invoice_id: uuid.UUID,
     payload: SalesInvoiceUpdateDraftRequest,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesInvoiceDetailOut:
-    return update_draft_sales_invoice(db, invoice_id, payload, actor_id=current_user.id)
+    return update_draft_sales_invoice(
+        db, invoice_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.delete("/invoices/{invoice_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_draft_sales_invoice_endpoint(
     invoice_id: uuid.UUID,
     current_user: User = Depends(require_permission("sales:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
-    delete_draft_sales_invoice(db, invoice_id, actor_id=current_user.id)
+    delete_draft_sales_invoice(db, invoice_id, actor_id=current_user.id, scope=scope)
 
 
 @router.post("/invoices/{invoice_id}/post", response_model=SalesInvoiceDetailOut)
@@ -226,6 +252,7 @@ def post_sales_invoice_endpoint(
     invoice_id: uuid.UUID,
     payload: SalesInvoicePostRequest | None = None,
     current_user: User = Depends(require_permission("sales:post")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesInvoiceDetailOut:
     return post_sales_invoice(
@@ -234,6 +261,7 @@ def post_sales_invoice_endpoint(
         payload or SalesInvoicePostRequest(),
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
     )
 
 
@@ -242,27 +270,32 @@ def reverse_sales_invoice_endpoint(
     invoice_id: uuid.UUID,
     payload: SalesInvoiceReverseRequest,
     current_user: User = Depends(require_permission("sales:post")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesInvoiceDetailOut:
-    return reverse_sales_invoice(db, invoice_id, payload, actor_id=current_user.id)
+    return reverse_sales_invoice(
+        db, invoice_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.get("/payments", response_model=list[CustomerPaymentOut])
 def list_customer_payments_endpoint(
     customer_id: uuid.UUID | None = None,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[CustomerPaymentOut]:
-    return list_customer_payments(db, customer_id=customer_id)
+    return list_customer_payments(db, customer_id=customer_id, scope=scope)
 
 
 @router.get("/payments/{payment_id}", response_model=CustomerPaymentOut)
 def get_customer_payment_endpoint(
     payment_id: uuid.UUID,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> CustomerPaymentOut:
-    return get_customer_payment(db, payment_id)
+    return get_customer_payment(db, payment_id, scope=scope)
 
 
 @router.post(
@@ -273,11 +306,12 @@ def get_customer_payment_endpoint(
 def create_customer_payment_endpoint(
     payload: CustomerPaymentCreateRequest,
     current_user: User = Depends(require_permission("sales:post")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> CustomerPaymentOut:
     return create_customer_payment(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -286,27 +320,32 @@ def reverse_customer_payment_endpoint(
     payment_id: uuid.UUID,
     payload: CustomerPaymentReverseRequest,
     current_user: User = Depends(require_permission("sales:post")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> CustomerPaymentOut:
-    return reverse_customer_payment(db, payment_id, payload, actor_id=current_user.id)
+    return reverse_customer_payment(
+        db, payment_id, payload, actor_id=current_user.id, scope=scope
+    )
 
 
 @router.get("/returns", response_model=list[SalesReturnOut])
 def list_sales_returns_endpoint(
     customer_id: uuid.UUID | None = None,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[SalesReturnOut]:
-    return list_sales_returns(db, customer_id=customer_id)
+    return list_sales_returns(db, customer_id=customer_id, scope=scope)
 
 
 @router.get("/returns/{return_id}", response_model=SalesReturnOut)
 def get_sales_return_endpoint(
     return_id: uuid.UUID,
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesReturnOut:
-    return get_sales_return(db, return_id)
+    return get_sales_return(db, return_id, scope=scope)
 
 
 @router.post(
@@ -317,11 +356,12 @@ def get_sales_return_endpoint(
 def create_sales_return_endpoint(
     payload: SalesReturnCreateRequest,
     current_user: User = Depends(require_permission("sales_returns:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> SalesReturnOut:
     return create_sales_return(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -330,14 +370,17 @@ def reverse_sales_return_endpoint(
     return_id: uuid.UUID,
     payload: SalesReturnReverseRequest,
     current_user: User = Depends(require_permission("sales_returns:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesReturnOut:
-    return reverse_sales_return(db, return_id, payload, actor_id=current_user.id)
+    return reverse_sales_return(db, return_id, payload, actor_id=current_user.id, scope=scope)
 
 
 @router.get("/reconcile", response_model=ReceivablesReconciliationOut)
 def reconcile_receivables_endpoint(
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    # Company-wide control-account check: group users only (403 otherwise).
+    _group: User = Depends(require_permission("branches:all")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReceivablesReconciliationOut:
     return reconcile_receivables(db)
@@ -347,6 +390,7 @@ def reconcile_receivables_endpoint(
 def create_quick_sale_endpoint(
     payload: QuickSaleRequest,
     current_user: User = Depends(require_permission("sales:post")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> QuickSaleOut:
@@ -356,5 +400,6 @@ def create_quick_sale_endpoint(
         payload,
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
         idempotency_key=idempotency_key,
     )

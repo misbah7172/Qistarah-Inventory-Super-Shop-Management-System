@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     JournalSourceType,
@@ -56,7 +57,13 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import get_default_location, list_items_with_stock
+from app.services.branch_guard import (
+    assert_location_in_scope,
+    assert_record_in_scope,
+    branch_codes,
+    default_location_for_branch,
+)
+from app.services.catalogue_service import list_items_with_stock
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -100,13 +107,28 @@ def _resolve_supplier(
     return None, resolved_name
 
 
-def _resolve_destination(db: Session, location_id: uuid.UUID | None) -> Location:
+def _resolve_destination(
+    db: Session, scope: BranchScope, location_id: uuid.UUID | None
+) -> Location:
+    """Destination/receiving location: must be an active location of the active branch."""
     if location_id is None:
-        return get_default_location(db)
-    loc = db.get(Location, location_id)
-    if loc is None or not loc.is_active:
+        return default_location_for_branch(db, scope.require_write_branch())
+    loc = assert_location_in_scope(
+        db, scope, location_id, for_write=True, message="Active storage location not found"
+    )
+    if not loc.is_active:
         raise NotFoundError("Active storage location not found")
     return loc
+
+
+def _assert_po_in_scope(
+    db: Session, scope: BranchScope, po_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for purchase orders outside the scope; mutations act only in the PO's branch."""
+    branch_id = db.scalar(select(PurchaseOrder.branch_id).where(PurchaseOrder.id == po_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Purchase order not found"
+    )
 
 
 def _apply_po_draft_items(
@@ -146,11 +168,18 @@ def create_purchase_order(
     payload: PurchaseOrderCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseOrderDetailOut:
-    """Create a Draft (or immediately Ordered) Purchase Order, optionally with an advance."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create a Draft (or immediately Ordered) Purchase Order, optionally with an advance.
+
+    The PO belongs to the active write branch; its destination must be in that branch.
+    """
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="purchase_order_create", key=idempotency_key, request_hash=req_hash
     )
@@ -169,7 +198,7 @@ def create_purchase_order(
     vendor_id, supplier_name = _resolve_supplier(
         db, vendor_id=payload.vendor_id, supplier_name=payload.supplier_name
     )
-    dest_loc = _resolve_destination(db, payload.destination_location_id)
+    dest_loc = _resolve_destination(db, scope, payload.destination_location_id)
     sys_settings = get_system_settings(db)
     po_number = next_sequence_codes(db, prefix=sys_settings.po_prefix, count=1)[0]
 
@@ -180,6 +209,7 @@ def create_purchase_order(
         else PurchaseOrderStatus.DRAFT.value
     )
     po = PurchaseOrder(
+        branch_id=branch_id,
         po_number=po_number,
         vendor_id=vendor_id,
         supplier_name=supplier_name,
@@ -214,7 +244,7 @@ def create_purchase_order(
         # Same transaction: the PO and its advance are saved together or not at all.
         record_advance_locked(db, po, payload.advance, actor_id=actor_id)
     db.expire_all()
-    detail = get_purchase_order_detail(db, po.id)
+    detail = get_purchase_order_detail(db, po.id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -235,8 +265,10 @@ def update_draft_purchase_order(
     payload: PurchaseOrderUpdateDraftRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> PurchaseOrderDetailOut:
     """Update supplier, metadata, or line items on a Draft Purchase Order."""
+    _assert_po_in_scope(db, scope, po_id, for_write=True)
     po = db.scalar(
         select(PurchaseOrder)
         .options(selectinload(PurchaseOrder.items))
@@ -260,7 +292,7 @@ def update_draft_purchase_order(
         )
 
     if payload.destination_location_id is not None:
-        dest_loc = _resolve_destination(db, payload.destination_location_id)
+        dest_loc = _resolve_destination(db, scope, payload.destination_location_id)
         po.destination_location_id = dest_loc.id
     if "expected_date" in payload.model_fields_set:
         po.expected_date = payload.expected_date
@@ -281,13 +313,14 @@ def update_draft_purchase_order(
     )
     db.commit()
     db.expire_all()
-    return get_purchase_order_detail(db, po.id)
+    return get_purchase_order_detail(db, po.id, scope=scope)
 
 
 def submit_purchase_order(
-    db: Session, po_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, po_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> PurchaseOrderDetailOut:
     """Move a Draft PO to Ordered so quantities count toward On Order stock."""
+    _assert_po_in_scope(db, scope, po_id, for_write=True)
     po = db.scalar(
         select(PurchaseOrder)
         .options(selectinload(PurchaseOrder.items))
@@ -316,7 +349,7 @@ def submit_purchase_order(
     )
     db.commit()
     db.expire_all()
-    return get_purchase_order_detail(db, po.id)
+    return get_purchase_order_detail(db, po.id, scope=scope)
 
 
 def cancel_purchase_order(
@@ -325,8 +358,10 @@ def cancel_purchase_order(
     payload: PurchaseOrderCancelRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> PurchaseOrderDetailOut:
     """Cancel remaining open quantities on a PO (already received batches stay in ledger)."""
+    _assert_po_in_scope(db, scope, po_id, for_write=True)
     po = db.scalar(
         select(PurchaseOrder).where(PurchaseOrder.id == po_id).with_for_update()
     )
@@ -359,13 +394,14 @@ def cancel_purchase_order(
     )
     db.commit()
     db.expire_all()
-    return get_purchase_order_detail(db, po.id)
+    return get_purchase_order_detail(db, po.id, scope=scope)
 
 
 def delete_draft_purchase_order(
-    db: Session, po_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, po_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     """Permanently delete a Draft PO."""
+    _assert_po_in_scope(db, scope, po_id, for_write=True)
     po = db.scalar(
         select(PurchaseOrder).where(PurchaseOrder.id == po_id).with_for_update()
     )
@@ -436,10 +472,16 @@ def receive_purchase_order_items(
     payload: PurchaseOrderReceiveRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseOrderDetailOut:
-    """Atomically receive partial or full PO quantities into inventory, update WAC, and post GL."""
+    """Atomically receive partial or full PO quantities into inventory, update WAC, and post GL.
+
+    The receipt belongs to the PO's branch: the active write branch must be the PO's branch
+    (404 otherwise) and the receiving location must be in it (422 for another branch).
+    """
+    _assert_po_in_scope(db, scope, po_id, for_write=True)
     req_hash = hash_request_payload(payload.model_dump(mode="json"))
     cached = acquire_idempotency_guard(
         db, scope=f"po_rec:{po_id}", key=idempotency_key, request_hash=req_hash
@@ -464,7 +506,7 @@ def receive_purchase_order_items(
         )
 
     eff_receipt_date = payload.receipt_date or date.today()
-    recv_loc = _resolve_destination(db, payload.location_id or po.destination_location_id)
+    recv_loc = _resolve_destination(db, scope, payload.location_id or po.destination_location_id)
     po_items_by_id = {pi.id: pi for pi in po.items}
 
     seen_lines: set[uuid.UUID] = set()
@@ -545,6 +587,7 @@ def receive_purchase_order_items(
 
     receipt_number = next_sequence_codes(db, prefix="QST-RCV", count=1)[0]
     receipt = PurchaseOrderReceipt(
+        branch_id=po.branch_id,
         purchase_order_id=po.id,
         receipt_number=receipt_number,
         location_id=recv_loc.id,
@@ -756,6 +799,7 @@ def receive_purchase_order_items(
             source_id=str(receipt.id),
             source_reference=receipt_number,
             actor_id=actor_id,
+            branch_id=receipt.branch_id,
             commit=False,
         )
         receipt.journal_entry_id = je.id
@@ -787,7 +831,7 @@ def receive_purchase_order_items(
     )
     db.flush()
     db.expire_all()
-    result = get_purchase_order_detail(db, po.id)
+    result = get_purchase_order_detail(db, po.id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -808,6 +852,7 @@ def list_purchase_orders(
     status_filter: str | None = None,
     vendor_id: uuid.UUID | None = None,
     search: str | None = None,
+    scope: BranchScope,
 ) -> list[PurchaseOrderSummaryOut]:
     stmt = (
         select(PurchaseOrder)
@@ -817,6 +862,7 @@ def list_purchase_orders(
         )
         .order_by(PurchaseOrder.created_at.desc())
     )
+    stmt = scope.filter(stmt, PurchaseOrder.branch_id)
     if status_filter:
         stmt = stmt.where(PurchaseOrder.status == status_filter)
     if vendor_id is not None:
@@ -830,12 +876,13 @@ def list_purchase_orders(
         )
 
     orders = db.scalars(stmt).all()
-    summaries = [_to_po_summary(po) for po in orders]
+    codes = branch_codes(db)
+    summaries = [_to_po_summary(po, codes) for po in orders]
     totals = po_advance_totals(db, {s.id: s.total_cost for s in summaries})
     return [s.model_copy(update=totals[s.id].model_dump()) for s in summaries]
 
 
-def _to_po_summary(po: PurchaseOrder) -> PurchaseOrderSummaryOut:
+def _to_po_summary(po: PurchaseOrder, codes: dict[uuid.UUID, str]) -> PurchaseOrderSummaryOut:
     total_ordered = sum((pi.quantity_ordered for pi in po.items), Decimal("0"))
     total_received = sum((pi.quantity_received for pi in po.items), Decimal("0"))
     total_cost = quantize_cost(
@@ -843,6 +890,8 @@ def _to_po_summary(po: PurchaseOrder) -> PurchaseOrderSummaryOut:
     )
     return PurchaseOrderSummaryOut(
         id=po.id,
+        branch_id=po.branch_id,
+        branch_code=codes.get(po.branch_id, ""),
         po_number=po.po_number,
         vendor_id=po.vendor_id,
         supplier_name=po.supplier_name,
@@ -859,7 +908,10 @@ def _to_po_summary(po: PurchaseOrder) -> PurchaseOrderSummaryOut:
     )
 
 
-def get_purchase_order_detail(db: Session, po_id: uuid.UUID) -> PurchaseOrderDetailOut:
+def get_purchase_order_detail(
+    db: Session, po_id: uuid.UUID, *, scope: BranchScope
+) -> PurchaseOrderDetailOut:
+    _assert_po_in_scope(db, scope, po_id, for_write=False)
     po = db.scalar(
         select(PurchaseOrder)
         .options(
@@ -876,7 +928,7 @@ def get_purchase_order_detail(db: Session, po_id: uuid.UUID) -> PurchaseOrderDet
         raise NotFoundError("Purchase order not found")
 
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    summary = _to_po_summary(po)
+    summary = _to_po_summary(po, branch_codes(db))
     summary = summary.model_copy(
         update=po_advance_totals(db, {po.id: summary.total_cost})[po.id].model_dump()
     )
@@ -915,6 +967,7 @@ def get_purchase_order_detail(db: Session, po_id: uuid.UUID) -> PurchaseOrderDet
         receipts=[
             PurchaseOrderReceiptOut(
                 id=rec.id,
+                branch_id=rec.branch_id,
                 receipt_number=rec.receipt_number,
                 location_id=rec.location_id,
                 location_code=rec.location.code,
@@ -962,9 +1015,12 @@ def get_purchase_order_detail(db: Session, po_id: uuid.UUID) -> PurchaseOrderDet
     )
 
 
-def get_reorder_suggestions(db: Session) -> list[ReorderSuggestionOut]:
-    """Return active items whose (available + on_order) is at or below min_stock_threshold."""
-    items, _total = list_items_with_stock(db, page=1, page_size=5000)
+def get_reorder_suggestions(db: Session, *, scope: BranchScope) -> list[ReorderSuggestionOut]:
+    """Return active items whose (available + on_order) is at or below min_stock_threshold.
+
+    Stock totals cover the scope's branches (a branch reorders for its own stock)."""
+    items, _total = list_items_with_stock(db, page=1, page_size=5000, scope=scope)
+
     suggestions: list[ReorderSuggestionOut] = []
     for item in items:
         if item.item_type == ItemType.SERVICE or item.min_stock_threshold <= Decimal("0"):

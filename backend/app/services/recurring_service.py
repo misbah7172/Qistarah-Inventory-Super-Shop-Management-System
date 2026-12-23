@@ -28,6 +28,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import RecurringFrequency, RecurringTemplateStatus, RecurringTemplateType
 from app.domain.permissions import has_permission
 from app.models.accounting import JournalEntry
@@ -47,6 +48,8 @@ from app.schemas.recurring import (
 )
 from app.schemas.sales import SalesInvoiceCreateRequest
 from app.services.audit_service import record_audit
+from app.services.branch_guard import assert_record_in_scope, branch_codes
+from app.services.branch_service import resolve_user_branch_access
 
 # Permission needed to create each kind of draft (checked when saving a template and
 # when an interactive user triggers generation).
@@ -217,9 +220,14 @@ def _document_statuses(db: Session, runs: list[RecurringRun]) -> dict[uuid.UUID,
 def _run_out(
     r: RecurringRun, names: dict[uuid.UUID, str], users: dict[uuid.UUID, str],
     statuses: dict[uuid.UUID, str],
+    branches: dict[uuid.UUID, uuid.UUID] | None = None,
+    codes: dict[uuid.UUID, str] | None = None,
 ) -> RecurringRunOut:
+    branch_id = (branches or {}).get(r.template_id)
     return RecurringRunOut(
         id=r.id,
+        branch_id=branch_id,
+        branch_code=(codes or {}).get(branch_id, "") if branch_id else "",
         template_id=r.template_id,
         template_name=names.get(r.template_id, ""),
         scheduled_date=r.scheduled_date,
@@ -251,9 +259,16 @@ def _template_out(
             ).all()
         )
         statuses = _document_statuses(db, runs)
-        runs_out = [_run_out(r, {t.id: t.name}, users, statuses) for r in runs]
+        runs_out = [
+            _run_out(
+                r, {t.id: t.name}, users, statuses, {t.id: t.branch_id}, branch_codes(db)
+            )
+            for r in runs
+        ]
     return RecurringTemplateOut(
         id=t.id,
+        branch_id=t.branch_id,
+        branch_code=branch_codes(db).get(t.branch_id, ""),
         name=t.name,
         template_type=t.template_type,
         frequency=t.frequency,
@@ -278,28 +293,52 @@ def _template_out(
 # ------------------------------------------------------------------------- CRUD
 
 
-def list_templates(db: Session) -> list[RecurringTemplateOut]:
-    return [
-        _template_out(db, t, with_runs=False)
-        for t in db.scalars(select(RecurringTemplate).order_by(RecurringTemplate.name)).all()
-    ]
+def _assert_template_in_scope(
+    db: Session, scope: BranchScope, template_id: uuid.UUID, *, for_write: bool
+) -> None:
+    branch_id = db.scalar(
+        select(RecurringTemplate.branch_id).where(RecurringTemplate.id == template_id)
+    )
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Recurring template not found"
+    )
 
 
-def get_template(db: Session, template_id: uuid.UUID) -> RecurringTemplateOut:
+def list_templates(db: Session, *, scope: BranchScope) -> list[RecurringTemplateOut]:
+    stmt = scope.filter(
+        select(RecurringTemplate).order_by(RecurringTemplate.name), RecurringTemplate.branch_id
+    )
+    return [_template_out(db, t, with_runs=False) for t in db.scalars(stmt).all()]
+
+
+def get_template(
+    db: Session, template_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> RecurringTemplateOut:
+    """One template; with a scope (API reads) a template of another branch is 404."""
+    if scope is not None:
+        _assert_template_in_scope(db, scope, template_id, for_write=False)
     t = db.get(RecurringTemplate, template_id)
     if t is None:
         raise NotFoundError("Recurring template not found")
     return _template_out(db, t)
 
 
-def list_runs(db: Session, *, limit: int = 100) -> list[RecurringRunOut]:
-    runs = list(
-        db.scalars(
-            select(RecurringRun).order_by(RecurringRun.created_at.desc()).limit(limit)
-        ).all()
+def list_runs(db: Session, *, limit: int = 100, scope: BranchScope) -> list[RecurringRunOut]:
+    """Runs of the scope's templates (a run lives in its template's branch)."""
+    stmt = scope.filter(
+        select(RecurringRun)
+        .join(RecurringTemplate, RecurringTemplate.id == RecurringRun.template_id)
+        .order_by(RecurringRun.created_at.desc()),
+        RecurringTemplate.branch_id,
     )
-    names = {t.id: t.name for t in db.scalars(select(RecurringTemplate)).all()}
-    return [_run_out(r, names, _users(db), _document_statuses(db, runs)) for r in runs]
+    runs = list(db.scalars(stmt.limit(limit)).all())
+    templates = list(db.scalars(select(RecurringTemplate)).all())
+    names = {t.id: t.name for t in templates}
+    branches = {t.id: t.branch_id for t in templates}
+    return [
+        _run_out(r, names, _users(db), _document_statuses(db, runs), branches, branch_codes(db))
+        for r in runs
+    ]
 
 
 def create_template(
@@ -308,7 +347,10 @@ def create_template(
     *,
     actor_id: uuid.UUID,
     actor_role: str | None,
+    scope: BranchScope,
 ) -> RecurringTemplateOut:
+    """Template on the active write branch; its runs generate drafts in that branch."""
+    branch_id = scope.require_write_branch()
     ttype = payload.template_type.value
     _require_doc_permission(actor_role, ttype)
     if payload.end_date is not None and payload.end_date < payload.start_date:
@@ -317,6 +359,7 @@ def create_template(
     if db.scalar(select(RecurringTemplate.id).where(RecurringTemplate.name == name)):
         raise ConflictError(f"A recurring template named '{name}' already exists")
     t = RecurringTemplate(
+        branch_id=branch_id,
         name=name,
         template_type=ttype,
         frequency=payload.frequency.value,
@@ -340,7 +383,12 @@ def create_template(
         action="recurring_template.create",
         entity_type="recurring_template",
         entity_id=str(t.id),
-        details={"name": name, "type": ttype, "frequency": t.frequency},
+        details={
+            "name": name,
+            "type": ttype,
+            "frequency": t.frequency,
+            "branch_id": str(branch_id),
+        },
     )
     db.commit()
     return _template_out(db, t)
@@ -353,7 +401,9 @@ def update_template(
     *,
     actor_id: uuid.UUID,
     actor_role: str | None,
+    scope: BranchScope,
 ) -> RecurringTemplateOut:
+    _assert_template_in_scope(db, scope, template_id, for_write=True)
     t = db.scalar(
         select(RecurringTemplate).where(RecurringTemplate.id == template_id).with_for_update()
     )
@@ -408,7 +458,10 @@ def update_template(
     return _template_out(db, t)
 
 
-def delete_template(db: Session, template_id: uuid.UUID, *, actor_id: uuid.UUID) -> None:
+def delete_template(
+    db: Session, template_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
+) -> None:
+    _assert_template_in_scope(db, scope, template_id, for_write=True)
     t = db.scalar(
         select(RecurringTemplate).where(RecurringTemplate.id == template_id).with_for_update()
     )
@@ -446,16 +499,32 @@ def _create_draft(
     req = _build_request(t.template_type, t.payload, scheduled, t.due_in_days)
     key = f"recurring:{t.id}:{scheduled.isoformat()}"
     if isinstance(req, JournalEntryCreateRequest):
-        je = create_manual_journal_entry(db, req, actor_id=actor_id, idempotency_key=key)
+        je = create_manual_journal_entry(
+            db,
+            req,
+            actor_id=actor_id,
+            scope=BranchScope.single(t.branch_id),
+            idempotency_key=key,
+        )
         return je.id, je.entry_number
     if isinstance(req, VendorBillCreateRequest):
         bill = create_vendor_bill(
-            db, req, actor_id=actor_id, actor_role=actor_role, idempotency_key=key
+            db,
+            req,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            scope=BranchScope.single(t.branch_id),
+            idempotency_key=key,
         )
         return bill.id, bill.bill_number
     assert isinstance(req, SalesInvoiceCreateRequest)
     inv = create_sales_invoice(
-        db, req, actor_id=actor_id, actor_role=actor_role, idempotency_key=key
+        db,
+        req,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        scope=BranchScope.single(t.branch_id),
+        idempotency_key=key,
     )
     return inv.id, inv.invoice_number
 
@@ -476,17 +545,24 @@ def run_due_templates(
     template_id: uuid.UUID | None = None,
     actor_id: uuid.UUID | None,
     actor_role: str | None,
+    scope: BranchScope | None = None,
 ) -> RecurringRunDueResult:
     """Create drafts for every active template occurrence scheduled on or before ``as_of``.
 
-    ``actor_id=None`` (CLI / scheduled job) creates drafts as each template's creator.
+    ``actor_id=None`` (CLI / scheduled job) creates drafts as each template's creator and
+    processes every branch (``scope=None``); the API passes the request scope so a user only
+    runs the templates of the branches in scope. Drafts always land in the template's branch.
     """
     as_of = as_of or date.today()
+    if scope is not None and template_id is not None:
+        _assert_template_in_scope(db, scope, template_id, for_write=False)
     stmt = select(RecurringTemplate.id).where(
         RecurringTemplate.status == RecurringTemplateStatus.ACTIVE.value,
         RecurringTemplate.next_run_date.is_not(None),
         RecurringTemplate.next_run_date <= as_of,
     )
+    if scope is not None:
+        stmt = scope.filter(stmt, RecurringTemplate.branch_id)
     if template_id is not None:
         stmt = stmt.where(RecurringTemplate.id == template_id)
     ids = list(db.scalars(stmt.order_by(RecurringTemplate.next_run_date)).all())
@@ -519,6 +595,11 @@ def run_due_templates(
                             "Template owner is inactive; recreate the template under an active user"
                         )
                     run_role = owner.role
+                    access = resolve_user_branch_access(db, owner)
+                    if not access.can_view_all and t.branch_id not in access.allowed_ids:
+                        raise ForbiddenError(
+                            "Template owner no longer has access to the template's branch"
+                        )
                 _require_doc_permission(run_role, t.template_type)
                 existing = db.scalar(
                     select(RecurringRun).where(
@@ -577,13 +658,16 @@ def run_due_templates(
                 break
 
     runs = list(db.scalars(select(RecurringRun).where(RecurringRun.id.in_(created_run_ids))))
-    names = {t.id: t.name for t in db.scalars(select(RecurringTemplate)).all()}
+    templates = list(db.scalars(select(RecurringTemplate)).all())
+    names = {t.id: t.name for t in templates}
+    branches = {t.id: t.branch_id for t in templates}
+    codes = branch_codes(db)
     statuses = _document_statuses(db, runs)
     users = _users(db)
     return RecurringRunDueResult(
         as_of=as_of,
         generated=[
-            _run_out(r, names, users, statuses)
+            _run_out(r, names, users, statuses, branches, codes)
             for r in sorted(runs, key=lambda r: (r.scheduled_date, r.created_at))
         ],
         errors=errors,

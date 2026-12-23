@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     JournalSourceType,
     JournalStatus,
@@ -42,7 +43,7 @@ from app.services.accounting_service import (
     validate_non_control_account,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import get_default_location
+from app.services.branch_guard import assert_location_in_scope, default_location_for_branch
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -75,6 +76,7 @@ def _to_adjustment_out(adj: StockAdjustment) -> StockAdjustmentOut:
         location_id=adj.location_id,
         location_code=adj.location.code,
         location_name=adj.location.name,
+        branch_id=adj.branch_id,
         reason_category=adj.reason_category,
         reason_notes=adj.reason_notes,
         status=adj.status,
@@ -120,6 +122,22 @@ def _to_adjustment_out(adj: StockAdjustment) -> StockAdjustmentOut:
     )
 
 
+def _assert_adjustment_in_scope(
+    db: Session, scope: BranchScope, adjustment_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for adjustments outside the scope; mutations also need one active branch.
+
+    Runs before the idempotency guard so a replayed key cannot return another branch's data.
+    """
+    if for_write:
+        scope.require_write_branch()
+    branch_id = db.scalar(
+        select(StockAdjustment.branch_id).where(StockAdjustment.id == adjustment_id)
+    )
+    if branch_id is None or not scope.is_visible(branch_id):
+        raise NotFoundError("Stock adjustment request not found")
+
+
 def _load_adjustment(db: Session, adjustment_id: uuid.UUID) -> StockAdjustment:
     db.flush()
     adj = db.scalar(
@@ -146,10 +164,17 @@ def create_adjustment_request(
     payload: StockAdjustmentCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockAdjustmentOut:
-    """Create a pending maker-checker stock adjustment document (no stock or GL mutated yet)."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create a pending maker-checker stock adjustment document (no stock or GL mutated yet).
+
+    The adjustment belongs to the active write branch; its location must be in that branch.
+    """
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, key=idempotency_key, scope="adj_create", request_hash=req_hash
     )
@@ -158,11 +183,17 @@ def create_adjustment_request(
 
     acc_defaults = get_settings_for_account_resolution(db)
     location = (
-        get_default_location(db)
+        default_location_for_branch(db, branch_id)
         if payload.location_id is None
-        else db.get(Location, payload.location_id)
+        else assert_location_in_scope(
+            db,
+            scope,
+            payload.location_id,
+            for_write=True,
+            message="Active storage location not found",
+        )
     )
-    if location is None or not location.is_active:
+    if not location.is_active:
         raise NotFoundError("Active storage location not found")
 
     if payload.offset_account_id is not None:
@@ -291,6 +322,7 @@ def create_adjustment_request(
     ref_code = next_sequence_codes(db, prefix="QST-ADJ", count=1, width=5)[0]
     adj = StockAdjustment(
         reference_code=ref_code,
+        branch_id=branch_id,
         location_id=location.id,
         reason_category=payload.reason_category.value,
         reason_notes=payload.reason_notes.strip(),
@@ -333,7 +365,11 @@ def create_adjustment_request(
 
 
 def list_adjustment_requests(
-    db: Session, *, status_filter: str | None = None, limit: int = 100
+    db: Session,
+    *,
+    status_filter: str | None = None,
+    limit: int = 100,
+    scope: BranchScope,
 ) -> list[StockAdjustmentOut]:
     """List maker-checker stock adjustment requests ordered newest first."""
     stmt = (
@@ -350,6 +386,7 @@ def list_adjustment_requests(
         .order_by(StockAdjustment.requested_at.desc())
         .limit(limit)
     )
+    stmt = scope.filter(stmt, StockAdjustment.branch_id)
     if status_filter:
         stmt = stmt.where(StockAdjustment.status == status_filter)
     rows = list(db.scalars(stmt).unique().all())
@@ -357,9 +394,10 @@ def list_adjustment_requests(
 
 
 def get_adjustment_request(
-    db: Session, adjustment_id: uuid.UUID
+    db: Session, adjustment_id: uuid.UUID, *, scope: BranchScope
 ) -> StockAdjustmentOut:
     """Return a single stock adjustment document with full lines."""
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=False)
     return _to_adjustment_out(_load_adjustment(db, adjustment_id))
 
 
@@ -370,9 +408,14 @@ def approve_adjustment_request(
     decision_notes: str | None,
     offset_account_id: uuid.UUID | None = None,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockAdjustmentOut:
-    """Admin-only approval that atomically posts stock movements and balanced GL entry."""
+    """Admin-only approval that atomically posts stock movements and balanced GL entry.
+
+    Approval happens only within scope: the adjustment must belong to the active branch.
+    """
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
     req_hash = hash_request_payload(
         {
             "adjustment_id": str(adjustment_id),
@@ -538,6 +581,7 @@ def approve_adjustment_request(
             source_id=str(adj.id),
             source_reference=adj.reference_code,
             actor_id=actor_id,
+            branch_id=adj.branch_id,
             commit=False,
         )
         adj.journal_entry_id = je.id
@@ -585,9 +629,11 @@ def reverse_adjustment_request(
     *,
     reason: str,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockAdjustmentOut:
     """Admin-only compensating reversal of an approved stock adjustment (stock, serials, GL)."""
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
     req_hash = hash_request_payload({"adjustment_id": str(adjustment_id), "reason": reason})
     rev_scope = f"adj_rev:{adjustment_id}"
     cached = acquire_idempotency_guard(
@@ -641,6 +687,7 @@ def reverse_adjustment_request(
                     recipient_id=ln.recipient_id,
                     location_id=ln.location_id,
                     item_id=ln.item_id,
+                    branch_id=ln.branch_id,
                     description=f"Reversal of {adj.reference_code}: {ln.description or ''}".strip(),
                 )
                 for ln in orig_je.lines
@@ -656,6 +703,7 @@ def reverse_adjustment_request(
                     source_reference=adj.reference_code,
                     reversed_entry_id=orig_je.id,
                     actor_id=actor_id,
+                    branch_id=orig_je.branch_id,
                     commit=False,
                 )
                 orig_je.status = JournalStatus.REVERSED.value
@@ -787,8 +835,10 @@ def reject_adjustment_request(
     *,
     decision_notes: str,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> StockAdjustmentOut:
     """Admin-only rejection of a pending stock adjustment request (no stock impact)."""
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
     adj = db.scalar(
         select(StockAdjustment)
         .where(StockAdjustment.id == adjustment_id)
@@ -827,8 +877,10 @@ def cancel_adjustment_request(
     *,
     actor_id: uuid.UUID,
     is_admin: bool,
+    scope: BranchScope,
 ) -> StockAdjustmentOut:
     """Allow requester or Admin to withdraw a still-pending adjustment request."""
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
     adj = db.scalar(
         select(StockAdjustment)
         .where(StockAdjustment.id == adjustment_id)

@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AttachmentEntityType,
     ExpenseStatus,
@@ -66,7 +67,13 @@ from app.services.accounting_service import (
     resolve_open_period_for_date,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import get_default_location
+from app.services.branch_guard import (
+    assert_document_in_branch,
+    assert_location_in_scope,
+    assert_record_in_scope,
+    branch_codes,
+    default_location_for_branch,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -91,10 +98,15 @@ from app.services.settings_service import get_system_settings
 
 
 def _to_expense_out(
-    exp: Expense, users: dict[uuid.UUID, str], numbers: dict[uuid.UUID, str]
+    exp: Expense,
+    users: dict[uuid.UUID, str],
+    numbers: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
 ) -> ExpenseOut:
     return ExpenseOut(
         id=exp.id,
+        branch_id=exp.branch_id,
+        branch_code=codes.get(exp.branch_id, ""),
         expense_number=exp.expense_number,
         vendor_id=exp.vendor_id,
         payee_name=exp.payee_name,
@@ -161,12 +173,25 @@ def _expense_query() -> Select[Expense]:
     )
 
 
-def get_expense(db: Session, expense_id: uuid.UUID) -> ExpenseOut:
+def _assert_expense_in_scope(
+    db: Session, scope: BranchScope, expense_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for expenses outside the scope; mutations act only in the expense's branch."""
+    branch_id = db.scalar(select(Expense.branch_id).where(Expense.id == expense_id))
+    assert_record_in_scope(scope, branch_id, for_write=for_write, message="Expense not found")
+
+
+def get_expense(
+    db: Session, expense_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> ExpenseOut:
+    """One expense; with a scope (API reads) an expense of another branch is 404."""
+    if scope is not None:
+        _assert_expense_in_scope(db, scope, expense_id, for_write=False)
     exp = db.scalar(_expense_query().where(Expense.id == expense_id))
     if exp is None:
         raise NotFoundError("Expense not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_expense_out(exp, users, _linked_expense_numbers(db, [exp]))
+    return _to_expense_out(exp, users, _linked_expense_numbers(db, [exp]), branch_codes(db))
 
 
 def list_expenses(
@@ -174,8 +199,10 @@ def list_expenses(
     *,
     vendor_id: uuid.UUID | None = None,
     status_filter: str | None = None,
+    scope: BranchScope,
 ) -> list[ExpenseOut]:
     stmt = _expense_query().order_by(Expense.expense_date.desc(), Expense.created_at.desc())
+    stmt = scope.filter(stmt, Expense.branch_id)
     if vendor_id is not None:
         stmt = stmt.where(Expense.vendor_id == vendor_id)
     if status_filter:
@@ -183,7 +210,8 @@ def list_expenses(
     expenses = list(db.scalars(stmt).all())
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     numbers = _linked_expense_numbers(db, expenses)
-    return [_to_expense_out(e, users, numbers) for e in expenses]
+    codes = branch_codes(db)
+    return [_to_expense_out(e, users, numbers, codes) for e in expenses]
 
 
 def _clean_notes(notes: str | None) -> str | None:
@@ -219,9 +247,16 @@ def _post_expense(
     payload: ExpenseCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     replaces: Expense | None = None,
 ) -> Expense:
-    """Create and post an expense (Dr expense lines / Cr bank). Flushes; caller commits."""
+    """Create and post an expense (Dr expense lines / Cr bank). Flushes; caller commits.
+
+    A new expense belongs to the active write branch; a correction stays on the branch of
+    the expense it replaces (the caller checked that is the active branch). Line locations
+    must be in that branch.
+    """
+    doc_branch_id = replaces.branch_id if replaces is not None else scope.require_write_branch()
     vendor, payee_name = _resolve_payee(db, payload)
     notes = _clean_notes(payload.notes)
 
@@ -239,9 +274,17 @@ def _post_expense(
     for idx, line_in in enumerate(payload.lines, start=1):
         exp_acc = _validate_non_control_account(db, line_in.account_id)
         if line_in.location_id is not None:
-            loc = db.get(Location, line_in.location_id)
-            if loc is None:
-                raise NotFoundError(f"Location {line_in.location_id} not found")
+            loc = assert_location_in_scope(
+                db,
+                scope,
+                line_in.location_id,
+                for_write=True,
+                message=f"Location {line_in.location_id} not found",
+            )
+            if loc.branch_id != doc_branch_id:
+                raise ValidationDomainError(
+                    f"Location '{loc.code}' belongs to another branch than this expense"
+                )
         amt = quantize_money(line_in.amount)
         total_amount += amt
         description = _line_description(line_in.description, notes, exp_acc.name)
@@ -292,10 +335,12 @@ def _post_expense(
         source_id=str(expense_id),
         source_reference=expense_number,
         actor_id=actor_id,
+        branch_id=doc_branch_id,
         commit=False,
     )
 
     exp = Expense(
+        branch_id=doc_branch_id,
         id=expense_id,
         expense_number=expense_number,
         vendor_id=vendor.id if vendor else None,
@@ -335,19 +380,23 @@ def create_expense(
     payload: ExpenseCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> ExpenseOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="expense_create", key=idempotency_key, request_hash=req_hash
     )
     if cached is not None:
         return ExpenseOut.model_validate(cached)
 
-    exp = _post_expense(db, payload, actor_id=actor_id)
+    exp = _post_expense(db, payload, actor_id=actor_id, scope=scope)
     expense_id = exp.id
     db.expire_all()
-    out = get_expense(db, expense_id)
+    out = get_expense(db, expense_id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -417,6 +466,7 @@ def _reverse_locked(
         source_reference=exp.expense_number,
         reversed_entry_id=exp.journal_entry_id,
         actor_id=actor_id,
+        branch_id=exp.branch_id,
         commit=False,
     )
     orig_je = db.get(JournalEntry, exp.journal_entry_id)
@@ -436,7 +486,9 @@ def reverse_expense(
     payload: ExpenseReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> ExpenseOut:
+    _assert_expense_in_scope(db, scope, expense_id, for_write=True)
     exp = _lock_expense(db, expense_id)
     _reverse_locked(
         db,
@@ -454,7 +506,7 @@ def reverse_expense(
         details={"expense_number": exp.expense_number, "reason": exp.reversal_reason},
     )
     db.commit()
-    return get_expense(db, exp.id)
+    return get_expense(db, exp.id, scope=scope)
 
 
 def _financial_signature(
@@ -481,13 +533,16 @@ def update_expense(
     payload: ExpenseUpdateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> ExpenseOut:
     """Edit a posted expense.
 
     Descriptive-only changes are saved in place. Changes to vendor, date, payment account or
     category lines (account / warehouse / amount) reverse the original and post a corrected
-    expense linked to it, so posted journals are never modified.
+    expense linked to it, so posted journals are never modified. The correction keeps the
+    original expense's branch.
     """
+    _assert_expense_in_scope(db, scope, expense_id, for_write=True)
     exp = _lock_expense(db, expense_id)
     if exp.status != ExpenseStatus.POSTED.value:
         raise ConflictError(
@@ -541,12 +596,13 @@ def update_expense(
             details={"expense_number": exp.expense_number, "before": before, "after": after},
         )
         db.commit()
-        return get_expense(db, exp.id)
+        return get_expense(db, exp.id, scope=scope)
 
     corrected = _post_expense(
         db,
         payload.model_copy(update={"expense_date": new_date, "payment_account_id": new_pay_acc}),
         actor_id=actor_id,
+        scope=scope,
         replaces=exp,
     )
     reason = f"Edited: replaced by {corrected.expense_number}"
@@ -585,7 +641,7 @@ def update_expense(
     )
     corrected_id = corrected.id
     db.commit()
-    return get_expense(db, corrected_id)
+    return get_expense(db, corrected_id, scope=scope)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -593,9 +649,13 @@ def update_expense(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _to_return_out(ret: PurchaseReturn, users: dict[uuid.UUID, str]) -> PurchaseReturnOut:
+def _to_return_out(
+    ret: PurchaseReturn, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+) -> PurchaseReturnOut:
     return PurchaseReturnOut(
         id=ret.id,
+        branch_id=ret.branch_id,
+        branch_code=codes.get(ret.branch_id, ""),
         return_number=ret.return_number,
         vendor_id=ret.vendor_id,
         vendor_name=ret.vendor.name,
@@ -638,7 +698,22 @@ def _to_return_out(ret: PurchaseReturn, users: dict[uuid.UUID, str]) -> Purchase
     )
 
 
-def get_purchase_return(db: Session, return_id: uuid.UUID) -> PurchaseReturnOut:
+def _assert_return_in_scope(
+    db: Session, scope: BranchScope, return_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for purchase returns outside the scope; mutations act only in the return's branch."""
+    branch_id = db.scalar(select(PurchaseReturn.branch_id).where(PurchaseReturn.id == return_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Purchase return not found"
+    )
+
+
+def get_purchase_return(
+    db: Session, return_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> PurchaseReturnOut:
+    """One purchase return; with a scope (API reads) another branch's return is 404."""
+    if scope is not None:
+        _assert_return_in_scope(db, scope, return_id, for_write=False)
     ret = db.scalar(
         select(PurchaseReturn)
         .options(
@@ -653,11 +728,11 @@ def get_purchase_return(db: Session, return_id: uuid.UUID) -> PurchaseReturnOut:
     if ret is None:
         raise NotFoundError("Purchase return not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_return_out(ret, users)
+    return _to_return_out(ret, users, branch_codes(db))
 
 
 def list_purchase_returns(
-    db: Session, *, vendor_id: uuid.UUID | None = None
+    db: Session, *, vendor_id: uuid.UUID | None = None, scope: BranchScope
 ) -> list[PurchaseReturnOut]:
     stmt = (
         select(PurchaseReturn)
@@ -670,11 +745,13 @@ def list_purchase_returns(
         )
         .order_by(PurchaseReturn.return_date.desc(), PurchaseReturn.created_at.desc())
     )
+    stmt = scope.filter(stmt, PurchaseReturn.branch_id)
     if vendor_id is not None:
         stmt = stmt.where(PurchaseReturn.vendor_id == vendor_id)
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return [_to_return_out(r, users) for r in rows]
+    codes = branch_codes(db)
+    return [_to_return_out(r, users, codes) for r in rows]
 
 
 def _bill_line_item_id(db: Session, bl: VendorBillLine) -> uuid.UUID | None:
@@ -744,10 +821,16 @@ def create_purchase_return(
     payload: PurchaseReturnCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> PurchaseReturnOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Return goods to a vendor from the active write branch. The PO, bill and receipt lines
+    it returns against, and the return location, must all belong to that branch."""
+    doc_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="purchase_return_create", key=idempotency_key, request_hash=req_hash
     )
@@ -760,6 +843,10 @@ def create_purchase_return(
         po = db.get(PurchaseOrder, payload.purchase_order_id)
         if po is None:
             raise NotFoundError("Purchase order not found")
+        assert_document_in_branch(
+            scope, po.branch_id, doc_branch_id, not_found="Purchase order not found",
+            label=f"Purchase order {po.po_number}",
+        )
         if po.vendor_id != vendor.id:
             raise ValidationDomainError("PO belongs to a different vendor")
 
@@ -772,6 +859,10 @@ def create_purchase_return(
         )
         if bill is None:
             raise NotFoundError("Vendor bill not found")
+        assert_document_in_branch(
+            scope, bill.branch_id, doc_branch_id, not_found="Vendor bill not found",
+            label=f"Vendor bill '{bill.bill_number}'",
+        )
         if bill.vendor_id != vendor.id:
             raise ValidationDomainError("Vendor bill belongs to a different vendor")
         if bill.status not in {
@@ -783,17 +874,20 @@ def create_purchase_return(
                 f"with status '{bill.status}'"
             )
 
-    loc = (
-        db.get(Location, payload.location_id)
-        if payload.location_id is not None
-        else (
-            db.get(Location, po.destination_location_id)
-            if po is not None
-            else get_default_location(db)
+    if payload.location_id is not None:
+        loc = assert_location_in_scope(
+            db, scope, payload.location_id, for_write=True, message="Return location not found"
         )
-    )
-    if loc is None:
-        raise NotFoundError("Return location not found")
+    elif po is not None:
+        loc = assert_location_in_scope(
+            db,
+            scope,
+            po.destination_location_id,
+            for_write=True,
+            message="Return location not found",
+        )
+    else:
+        loc = default_location_for_branch(db, doc_branch_id)
 
     bootstrap_accounting_defaults(db)
     acc_defaults = get_settings_for_account_resolution(db)
@@ -852,6 +946,13 @@ def create_purchase_return(
             )
             if rl is None:
                 raise NotFoundError(f"Receipt line {rl_id} not found")
+            assert_document_in_branch(
+                scope,
+                rl.receipt.branch_id,
+                doc_branch_id,
+                not_found=f"Receipt line {rl_id} not found",
+                label=f"Receipt '{rl.receipt.receipt_number}'",
+            )
             if rl.item_id != item.id:
                 raise ValidationDomainError(f"Receipt line does not match item '{item.sku}'")
             rl_po = db.get(PurchaseOrder, rl.receipt.purchase_order_id)
@@ -1069,6 +1170,7 @@ def create_purchase_return(
             source_id=str(ret_id),
             source_reference=return_number,
             actor_id=actor_id,
+            branch_id=doc_branch_id,
             commit=False,
         )
         je_id = je.id
@@ -1076,6 +1178,7 @@ def create_purchase_return(
             mv.journal_entry_id = je_id
 
     ret = PurchaseReturn(
+        branch_id=doc_branch_id,
         id=ret_id,
         return_number=return_number,
         vendor_id=vendor.id,
@@ -1105,7 +1208,7 @@ def create_purchase_return(
     )
     db.flush()
     db.expire_all()
-    out = get_purchase_return(db, ret_id)
+    out = get_purchase_return(db, ret_id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -1126,8 +1229,10 @@ def reverse_purchase_return(
     payload: PurchaseReturnReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
 ) -> PurchaseReturnOut:
+    _assert_return_in_scope(db, scope, return_id, for_write=True)
     ret = db.scalar(
         select(PurchaseReturn)
         .options(selectinload(PurchaseReturn.lines).selectinload(PurchaseReturnLine.item))
@@ -1310,6 +1415,7 @@ def reverse_purchase_return(
             source_reference=ret.return_number,
             reversed_entry_id=ret.journal_entry_id,
             actor_id=actor_id,
+            branch_id=ret.branch_id,
             commit=False,
         )
         orig_je = db.get(JournalEntry, ret.journal_entry_id)
@@ -1331,4 +1437,5 @@ def reverse_purchase_return(
         details={"return_number": ret.return_number, "reason": ret.reversal_reason},
     )
     db.commit()
-    return get_purchase_return(db, ret.id)
+    return get_purchase_return(db, ret.id, scope=scope)
+

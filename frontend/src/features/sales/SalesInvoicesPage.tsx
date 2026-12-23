@@ -14,6 +14,7 @@ import {
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentsPanel } from "@/components/common/Attachments";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import {
@@ -84,7 +85,7 @@ function invStatusVariant(
 
 export function SalesInvoicesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { hasPermission } = useAuth();
+  const { hasPermission, canViewAllBranches } = useAuth();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
@@ -147,6 +148,8 @@ export function SalesInvoicesPage() {
   const reconcileQuery = useQuery({
     queryKey: ["sales", "reconcile"],
     queryFn: () => apiRequest<ReceivablesReconciliationOut>("/sales/reconcile"),
+    // Company-wide check: needs branches:all (the endpoint is 403 otherwise).
+    enabled: canViewAllBranches,
   });
 
   const customersQuery = useQuery({
@@ -482,6 +485,7 @@ export function SalesInvoicesPage() {
                       <TableRow key={inv.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {inv.invoice_number}
+                          <BranchBadge code={inv.branch_code} />
                         </TableCell>
                         <TableCell>
                           <div className="font-medium">{inv.customer_name}</div>
@@ -611,6 +615,7 @@ export function SalesInvoicesPage() {
                       <TableRow key={p.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {p.payment_number}
+                          <BranchBadge code={p.branch_code} />
                         </TableCell>
                         <TableCell>{p.customer_name}</TableCell>
                         <TableCell className="text-xs">

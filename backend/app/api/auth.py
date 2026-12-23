@@ -10,9 +10,23 @@ from app.domain.enums import UserRole
 from app.domain.permissions import ROLE_PERMISSIONS
 from app.models.auth import User, UserSession
 from app.schemas.auth import AuthMeResponse, LoginRequest, UserOut
+from app.schemas.branches import BranchSummaryOut
 from app.services.auth_service import authenticate_user, revoke_session
+from app.services.branch_service import resolve_user_branch_access
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _auth_me(db: Session, user: User) -> AuthMeResponse:
+    perms = sorted(ROLE_PERMISSIONS[UserRole(user.role)])
+    access = resolve_user_branch_access(db, user)
+    return AuthMeResponse(
+        user=UserOut.model_validate(user),
+        permissions=perms,
+        branches=[BranchSummaryOut.model_validate(b) for b in access.branches],
+        default_branch_id=access.default_branch_id,
+        can_view_all_branches=access.can_view_all,
+    )
 
 
 def _client_ip(request: Request) -> str:
@@ -43,8 +57,7 @@ def login(
         csrf_token=csrf_token,
         max_age_seconds=ttl_seconds,
     )
-    perms = sorted(ROLE_PERMISSIONS[UserRole(user.role)])
-    return AuthMeResponse(user=UserOut.model_validate(user), permissions=perms)
+    return _auth_me(db, user)
 
 
 @router.post("/logout", status_code=204)
@@ -62,8 +75,8 @@ def logout(
 @router.get("/me", response_model=AuthMeResponse)
 def me(
     auth_ctx: tuple[UserSession, User] = Depends(get_auth_context),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
 ) -> AuthMeResponse:
-    """Return current authenticated user and effective permissions."""
+    """Return current user, effective permissions and branch access."""
     _session, user = auth_ctx
-    perms = sorted(ROLE_PERMISSIONS[UserRole(user.role)])
-    return AuthMeResponse(user=UserOut.model_validate(user), permissions=perms)
+    return _auth_me(db, user)

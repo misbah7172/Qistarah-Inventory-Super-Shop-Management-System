@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Header, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.accounting import (
@@ -38,9 +38,10 @@ def download_setup_template_endpoint(
 @router.get("/imports", response_model=list[OpeningImportBatchOut])
 def list_opening_imports_endpoint(
     _user: User = Depends(require_permission("accounting:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[OpeningImportBatchOut]:
-    return list_opening_import_batches(db)
+    return list_opening_import_batches(db, scope=scope)
 
 
 @router.post(
@@ -68,10 +69,11 @@ def import_opening_stock_endpoint(
     payload: CsvTextImportRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(require_permission("opening:import")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> OpeningImportBatchOut:
     return import_opening_stock_csv(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )
 
 
@@ -84,8 +86,9 @@ def import_opening_balances_endpoint(
     payload: OpeningAccountBalanceImportRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(require_permission("opening:import")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> OpeningImportBatchOut:
     return import_opening_account_balances(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )

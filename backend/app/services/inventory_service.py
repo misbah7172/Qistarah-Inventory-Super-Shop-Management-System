@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     JournalSourceType,
@@ -40,7 +41,11 @@ from app.services.accounting_service import (
     validate_non_control_account,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import get_default_location
+from app.services.branch_guard import (
+    assert_location_in_scope,
+    default_location_for_branch,
+    location_branch_id,
+)
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 
@@ -524,6 +529,8 @@ def apply_stock_movement(
     movement = StockMovement(
         item_id=item.id,
         location_id=location_id,
+        # Denormalized branch dimension: always the movement location's branch.
+        branch_id=location_branch_id(db, location_id),
         quantity_delta=quantity_delta,
         unit_of_measure=item.unit_of_measure,
         unit_cost=eff_unit_cost,
@@ -546,7 +553,7 @@ def apply_stock_movement(
 
 
 def _resolve_active_item_and_location(
-    db: Session, *, item_id: uuid.UUID, location_id: uuid.UUID | None
+    db: Session, *, item_id: uuid.UUID, location_id: uuid.UUID | None, scope: BranchScope
 ) -> tuple[InventoryItem, Location]:
     item = db.get(InventoryItem, item_id)
     if item is None:
@@ -555,10 +562,12 @@ def _resolve_active_item_and_location(
         raise ValidationDomainError(f"Item '{item.sku}' is archived and cannot receive stock")
 
     if location_id is None:
-        resolved_location = get_default_location(db)
+        resolved_location = default_location_for_branch(db, scope.require_write_branch())
     else:
-        found_location = db.get(Location, location_id)
-        if found_location is None or not found_location.is_active:
+        found_location = assert_location_in_scope(
+            db, scope, location_id, for_write=True, message="Active storage location not found"
+        )
+        if not found_location.is_active:
             raise NotFoundError("Active storage location not found")
         resolved_location = found_location
 
@@ -566,7 +575,7 @@ def _resolve_active_item_and_location(
 
 
 def receive_stock(
-    db: Session, payload: ReceiveStockRequest, *, actor_id: uuid.UUID
+    db: Session, payload: ReceiveStockRequest, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> StockMovementOut:
     """Record incoming stock (opening balance, purchase receipt, or return to stock)."""
     allowed_receive_types = {
@@ -580,7 +589,7 @@ def receive_stock(
         )
 
     item, location = _resolve_active_item_and_location(
-        db, item_id=payload.item_id, location_id=payload.location_id
+        db, item_id=payload.item_id, location_id=payload.location_id, scope=scope
     )
     ensure_stock_tracked_item(item, "stock receiving")
     validate_quantity_for_item(item, payload.quantity)
@@ -785,7 +794,7 @@ def post_adjustment_line_with_serials(
 
 
 def adjust_stock(
-    db: Session, payload: AdjustStockRequest, *, actor_id: uuid.UUID
+    db: Session, payload: AdjustStockRequest, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> StockMovementOut:
     """Perform an admin-controlled manual stock adjustment or defect/scrap write-off with GL."""
     acc_defaults = get_settings_for_account_resolution(db)
@@ -793,11 +802,11 @@ def adjust_stock(
     if item is None:
         raise NotFoundError("Inventory item not found")
     location = (
-        get_default_location(db)
+        default_location_for_branch(db, scope.require_write_branch())
         if payload.location_id is None
-        else db.get(Location, payload.location_id)
+        else assert_location_in_scope(db, scope, payload.location_id, for_write=True)
     )
-    if location is None or not location.is_active:
+    if not location.is_active:
         raise NotFoundError("Active storage location not found")
 
     offset_acc_id = payload.offset_account_id or acc_defaults["inventory_adj"]
@@ -875,6 +884,7 @@ def adjust_stock(
             source_id=str(movement.id),
             source_reference=item.sku,
             actor_id=actor_id,
+            branch_id=location.branch_id,
             commit=False,
         )
         movement.journal_entry_id = je.id
@@ -901,9 +911,12 @@ def adjust_stock(
 
 
 def transfer_stock(
-    db: Session, payload: TransferStockRequest, *, actor_id: uuid.UUID
+    db: Session, payload: TransferStockRequest, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> tuple[StockMovementOut, StockMovementOut]:
-    """Atomically transfer loose stock between two storage locations."""
+    """Atomically transfer loose stock between two storage locations of the active branch.
+
+    Inter-branch moves must use the dispatch/receive workflow (``transfer_service``).
+    """
     if payload.source_location_id == payload.dest_location_id:
         raise ValidationDomainError("Source and destination locations must be different")
 
@@ -911,11 +924,23 @@ def transfer_stock(
     if item is None:
         raise NotFoundError("Inventory item not found")
     ensure_stock_tracked_item(item, "stock transfer")
-    source_loc = db.get(Location, payload.source_location_id)
-    dest_loc = db.get(Location, payload.dest_location_id)
-    if source_loc is None or not source_loc.is_active:
+    source_loc = assert_location_in_scope(
+        db,
+        scope,
+        payload.source_location_id,
+        for_write=True,
+        message="Source storage location not found",
+    )
+    dest_loc = assert_location_in_scope(
+        db,
+        scope,
+        payload.dest_location_id,
+        for_write=True,
+        message="Destination storage location not found",
+    )
+    if not source_loc.is_active:
         raise NotFoundError("Source storage location not found")
-    if dest_loc is None or not dest_loc.is_active:
+    if not dest_loc.is_active:
         raise NotFoundError("Destination storage location not found")
 
     validate_quantity_for_item(item, payload.quantity)
@@ -982,7 +1007,12 @@ def transfer_stock(
 
 
 def reverse_movement(
-    db: Session, movement_id: uuid.UUID, *, reason: str, actor_id: uuid.UUID
+    db: Session,
+    movement_id: uuid.UUID,
+    *,
+    reason: str,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> StockMovementOut:
     """Create a compensating reversal movement for an eligible historical movement."""
     original = db.scalar(
@@ -990,6 +1020,8 @@ def reverse_movement(
     )
     if original is None:
         raise NotFoundError("Stock movement not found")
+    scope.require_write_branch()
+    scope.assert_visible(original.branch_id, "Stock movement not found")
     if original.movement_type in RAW_REVERSAL_BLOCKED_TYPES:
         raise ValidationDomainError(
             f"Movement type '{original.movement_type}' cannot be reversed directly; "
@@ -1097,6 +1129,7 @@ def reverse_movement(
                     recipient_id=ln.recipient_id,
                     location_id=ln.location_id,
                     item_id=ln.item_id,
+                    branch_id=ln.branch_id,
                     description=(
                         f"Reversal of {orig_je.entry_number}: {ln.description or ''}"
                     ).strip(),
@@ -1114,6 +1147,7 @@ def reverse_movement(
                     source_reference=orig_je.entry_number,
                     reversed_entry_id=orig_je.id,
                     actor_id=actor_id,
+                    branch_id=orig_je.branch_id,
                     commit=False,
                 )
                 orig_je.status = JournalStatus.REVERSED.value
@@ -1162,7 +1196,7 @@ def reverse_movement(
 
 
 def delete_movement(
-    db: Session, movement_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, movement_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     """Admin-only deletion of standalone ledger movements while keeping balances reconciled."""
     movement = db.scalar(
@@ -1170,6 +1204,8 @@ def delete_movement(
     )
     if movement is None:
         raise NotFoundError("Stock movement not found")
+    scope.require_write_branch()
+    scope.assert_visible(movement.branch_id, "Stock movement not found")
     if movement.movement_type in DELETE_BLOCKED_MOVEMENT_TYPES:
         raise ConflictError(
             f"Movement type '{movement.movement_type}' is tied to an assembly, shipment, "
@@ -1307,14 +1343,22 @@ def delete_movement(
 
 
 def list_item_balances(
-    db: Session, *, item_id: uuid.UUID | None = None, location_id: uuid.UUID | None = None
+    db: Session,
+    *,
+    item_id: uuid.UUID | None = None,
+    location_id: uuid.UUID | None = None,
+    scope: BranchScope,
 ) -> list[BalanceOut]:
+    """Balances of the scope's locations; a ``location_id`` outside the scope is 404."""
+    if location_id is not None:
+        assert_location_in_scope(db, scope, location_id)
     stmt = (
         select(InventoryBalance, InventoryItem, Location)
         .join(InventoryItem, InventoryBalance.item_id == InventoryItem.id)
         .join(Location, InventoryBalance.location_id == Location.id)
         .order_by(InventoryItem.name.asc(), Location.code.asc())
     )
+    stmt = scope.filter(stmt, Location.branch_id)
     if item_id is not None:
         stmt = stmt.where(InventoryBalance.item_id == item_id)
     if location_id is not None:
@@ -1331,6 +1375,7 @@ def list_item_balances(
             location_id=loc.id,
             location_code=loc.code,
             location_name=loc.name,
+            branch_id=loc.branch_id,
             quantity_on_hand=bal.quantity_on_hand,
             quantity_reserved=bal.quantity_reserved,
             quantity_available=bal.quantity_on_hand - bal.quantity_reserved,
@@ -1356,7 +1401,11 @@ def list_movements(
     date_to: datetime | None = None,
     page: int = 1,
     page_size: int = 25,
+    scope: BranchScope,
 ) -> tuple[list[StockMovementOut], int]:
+    """Movements of the scope's branches (``stock_movements.branch_id``)."""
+    if location_id is not None:
+        assert_location_in_scope(db, scope, location_id)
     filters = []
     if item_id is not None:
         filters.append(StockMovement.item_id == item_id)
@@ -1373,7 +1422,9 @@ def list_movements(
     if date_to is not None:
         filters.append(StockMovement.created_at <= date_to)
 
-    count_stmt = select(func.count()).select_from(StockMovement)
+    count_stmt = scope.filter(
+        select(func.count()).select_from(StockMovement), StockMovement.branch_id
+    )
     if filters:
         count_stmt = count_stmt.where(*filters)
     total = int(db.scalar(count_stmt) or 0)
@@ -1384,6 +1435,7 @@ def list_movements(
         .join(Location, StockMovement.location_id == Location.id)
         .join(User, StockMovement.performed_by == User.id)
     )
+    stmt = scope.filter(stmt, StockMovement.branch_id)
     if filters:
         stmt = stmt.where(*filters)
     rows = db.execute(
@@ -1395,8 +1447,13 @@ def list_movements(
     return [_row_to_movement_out(m, item, loc, user) for m, item, loc, user in rows], total
 
 
-def reconcile_balances(db: Session) -> ReconciliationResponse:
-    """Verify every (item_id, location_id) balance matches SUM(stock_movements.quantity_delta)."""
+def reconcile_balances(
+    db: Session, scope: BranchScope | None = None
+) -> ReconciliationResponse:
+    """Verify every (item_id, location_id) balance matches SUM(stock_movements.quantity_delta).
+
+    With a scope only the scope's locations are checked and reported.
+    """
     ledger_rows = db.execute(
         select(
             StockMovement.item_id,
@@ -1420,6 +1477,12 @@ def reconcile_balances(db: Session) -> ReconciliationResponse:
     locs_by_id = {
         loc.id: loc for loc in db.scalars(select(Location)).all()
     }
+    if scope is not None:
+        all_keys = {
+            key
+            for key in all_keys
+            if key[1] in locs_by_id and scope.is_visible(locs_by_id[key[1]].branch_id)
+        }
 
     discrepancies: list[ReconciliationDiscrepancy] = []
     for key in sorted(all_keys, key=lambda pair: (str(pair[0]), str(pair[1]))):
@@ -1468,6 +1531,7 @@ def _row_to_movement_out(
         item_name=item.name,
         location_id=m.location_id,
         location_code=loc.code,
+        branch_id=m.branch_id,
         quantity_delta=m.quantity_delta,
         unit_of_measure=m.unit_of_measure,
         unit_cost=m.unit_cost,

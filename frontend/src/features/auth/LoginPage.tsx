@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AUTH_QUERY_KEY } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { setActiveBranch } from "@/lib/branch";
 import type { AuthMeResponse } from "@/types/api";
 
 const loginSchema = z.object({
@@ -42,6 +43,7 @@ export function LoginPage() {
         body: JSON.stringify(values),
       }),
     onSuccess: (data) => {
+      setActiveBranch(null);
       queryClient.setQueryData(AUTH_QUERY_KEY, data);
       navigate(redirectTo, { replace: true });
     },

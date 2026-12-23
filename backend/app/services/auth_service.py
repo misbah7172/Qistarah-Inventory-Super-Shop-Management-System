@@ -18,6 +18,7 @@ from app.core.security import (
 from app.domain.enums import UserRole
 from app.models.auth import LoginAttempt, User, UserSession
 from app.services.audit_service import record_audit
+from app.services.branch_service import assign_initial_branches
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +143,14 @@ def create_user(
     password: str,
     role: UserRole,
     actor_id: uuid.UUID | None,
+    branch_ids: list[uuid.UUID] | None = None,
+    default_branch_id: uuid.UUID | None = None,
 ) -> User:
-    """Create a new internal user with unique username and email."""
+    """Create a new internal user with unique username and email.
+
+    The user is assigned to ``branch_ids`` (default ``default_branch_id``), or to the head
+    office as their default branch when no branches are given.
+    """
     clean_username = username.strip()
     clean_email = email.strip().lower()
     existing = db.scalar(
@@ -167,6 +174,9 @@ def create_user(
     )
     db.add(user)
     db.flush()
+    assign_initial_branches(
+        db, user_id=user.id, branch_ids=branch_ids, default_branch_id=default_branch_id
+    )
     record_audit(
         db,
         actor_id=actor_id,

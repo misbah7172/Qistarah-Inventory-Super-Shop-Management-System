@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
     JournalSourceType,
@@ -43,6 +44,12 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_document_in_branch,
+    assert_location_in_scope,
+    assert_record_in_scope,
+    branch_codes,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -60,9 +67,21 @@ from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 
 
-def _to_sales_return_out(ret: SalesReturn, users: dict[uuid.UUID, str]) -> SalesReturnOut:
+def _assert_return_in_scope(
+    db: Session, scope: BranchScope, return_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for sales returns outside the scope; mutations act only in the return's branch."""
+    branch_id = db.scalar(select(SalesReturn.branch_id).where(SalesReturn.id == return_id))
+    assert_record_in_scope(scope, branch_id, for_write=for_write, message="Sales return not found")
+
+
+def _to_sales_return_out(
+    ret: SalesReturn, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+) -> SalesReturnOut:
     return SalesReturnOut(
         id=ret.id,
+        branch_id=ret.branch_id,
+        branch_code=codes.get(ret.branch_id, ""),
         return_number=ret.return_number,
         customer_id=ret.customer_id,
         customer_name=ret.customer.name,
@@ -107,7 +126,12 @@ def _to_sales_return_out(ret: SalesReturn, users: dict[uuid.UUID, str]) -> Sales
     )
 
 
-def get_sales_return(db: Session, return_id: uuid.UUID) -> SalesReturnOut:
+def get_sales_return(
+    db: Session, return_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> SalesReturnOut:
+    """One return; with a scope (API reads) a return of another branch is 404."""
+    if scope is not None:
+        _assert_return_in_scope(db, scope, return_id, for_write=False)
     ret = db.scalar(
         select(SalesReturn)
         .options(
@@ -121,11 +145,11 @@ def get_sales_return(db: Session, return_id: uuid.UUID) -> SalesReturnOut:
     if ret is None:
         raise NotFoundError("Sales return not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_sales_return_out(ret, users)
+    return _to_sales_return_out(ret, users, branch_codes(db))
 
 
 def list_sales_returns(
-    db: Session, *, customer_id: uuid.UUID | None = None
+    db: Session, *, customer_id: uuid.UUID | None = None, scope: BranchScope
 ) -> list[SalesReturnOut]:
     stmt = (
         select(SalesReturn)
@@ -137,11 +161,13 @@ def list_sales_returns(
         )
         .order_by(SalesReturn.return_date.desc(), SalesReturn.created_at.desc())
     )
+    stmt = scope.filter(stmt, SalesReturn.branch_id)
     if customer_id is not None:
         stmt = stmt.where(SalesReturn.customer_id == customer_id)
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return [_to_sales_return_out(r, users) for r in rows]
+    codes = branch_codes(db)
+    return [_to_sales_return_out(r, users, codes) for r in rows]
 
 
 def create_sales_return(
@@ -149,9 +175,15 @@ def create_sales_return(
     payload: SalesReturnCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> SalesReturnOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Post a sales return in the active write branch. The invoice must belong to that branch
+    (the return keeps the invoice's branch) and so must the restock location."""
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="sales_return_create", key=idempotency_key, request_hash=req_hash
     )
@@ -167,6 +199,13 @@ def create_sales_return(
     )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
+    assert_document_in_branch(
+        scope,
+        inv.branch_id,
+        branch_id,
+        not_found="Sales invoice not found",
+        label=f"Invoice '{inv.invoice_number}'",
+    )
     if inv.customer_id != customer.id:
         raise ValidationDomainError("Sales invoice belongs to a different customer")
     if inv.status not in {
@@ -178,8 +217,14 @@ def create_sales_return(
             f"Cannot return items against invoice '{inv.invoice_number}' with status '{inv.status}'"
         )
 
-    loc = db.get(Location, payload.location_id or inv.location_id)
-    if loc is None or not loc.is_active:
+    loc = assert_location_in_scope(
+        db,
+        scope,
+        payload.location_id or inv.location_id,
+        for_write=True,
+        message="Target active return warehouse location not found",
+    )
+    if not loc.is_active:
         raise NotFoundError("Target active return warehouse location not found")
 
     bootstrap_accounting_defaults(db)
@@ -434,6 +479,7 @@ def create_sales_return(
             source_id=str(ret_id),
             source_reference=return_number,
             actor_id=actor_id,
+            branch_id=inv.branch_id,
             commit=False,
         )
         je_id = je.id
@@ -441,6 +487,7 @@ def create_sales_return(
             mv.journal_entry_id = je_id
 
     ret = SalesReturn(
+        branch_id=inv.branch_id,  # a return belongs to its invoice's branch
         id=ret_id,
         return_number=return_number,
         customer_id=customer.id,
@@ -493,7 +540,9 @@ def reverse_sales_return(
     payload: SalesReturnReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> SalesReturnOut:
+    _assert_return_in_scope(db, scope, return_id, for_write=True)
     ret = db.scalar(
         select(SalesReturn)
         .options(
@@ -679,6 +728,7 @@ def reverse_sales_return(
             source_reference=ret.return_number,
             reversed_entry_id=ret.journal_entry_id,
             actor_id=actor_id,
+            branch_id=ret.branch_id,
             commit=False,
         )
         orig_je = db.get(JournalEntry, ret.journal_entry_id)

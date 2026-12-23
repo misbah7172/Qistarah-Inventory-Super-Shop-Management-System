@@ -96,6 +96,8 @@ class JournalLineInput(BaseModel):
     recipient_id: uuid.UUID | None = None
     location_id: uuid.UUID | None = None
     item_id: uuid.UUID | None = None
+    # Branch dimension of the line; ``None`` = the journal header's branch.
+    branch_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
@@ -131,6 +133,7 @@ class JournalLineOut(BaseModel):
     recipient_id: uuid.UUID | None
     location_id: uuid.UUID | None
     item_id: uuid.UUID | None
+    branch_id: uuid.UUID | None = None
     description: str | None
     debit: Decimal
     credit: Decimal
@@ -140,6 +143,7 @@ class JournalEntryOut(BaseModel):
     id: uuid.UUID
     entry_number: str
     entry_date: date
+    branch_id: uuid.UUID | None = None
     period_id: uuid.UUID
     period_name: str
     status: JournalStatus | str
@@ -157,6 +161,9 @@ class JournalEntryOut(BaseModel):
     posted_by_username: str | None = None
     posted_at: datetime | None = None
     created_at: datetime
+    # Lines of branches outside the request scope are left out (Phase 1 review S4).
+    hidden_lines_count: int = 0
+    hidden_total: Decimal = Decimal("0")
     lines: list[JournalLineOut]
 
 
@@ -169,10 +176,22 @@ class AccountLedgerDiscrepancy(BaseModel):
     difference: Decimal
 
 
+class BranchLedgerImbalance(BaseModel):
+    """A branch whose posted journal lines do not balance (debits != credits)."""
+
+    branch_id: uuid.UUID
+    branch_code: str
+    total_debits: Decimal
+    total_credits: Decimal
+    difference: Decimal
+
+
 class GlReconciliationOut(BaseModel):
+    # True only when the ledger balances in total and per branch.
     is_balanced: bool
     total_posted_debits: Decimal
     total_posted_credits: Decimal
+    branch_imbalances: list[BranchLedgerImbalance] = Field(default_factory=list)
     accounts_reconciled: bool
     account_discrepancies: list[AccountLedgerDiscrepancy]
     inventory_subledger_value: Decimal

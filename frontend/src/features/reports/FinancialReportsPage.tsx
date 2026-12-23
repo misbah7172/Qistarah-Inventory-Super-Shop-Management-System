@@ -20,7 +20,8 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/features/auth/useAuth";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, apiRequestWithScope } from "@/lib/api";
+import { branchScopeLabel } from "@/lib/branch";
 import { downloadCsvFile } from "@/lib/csvExport";
 import { useCurrency } from "@/lib/currency";
 import { printElementInIframe } from "@/lib/printHtml";
@@ -63,12 +64,14 @@ const REPORTS: { key: ReportKey; label: string; permission: string }[] = [
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const yearStartIso = () => `${new Date().getFullYear()}-01-01`;
 
+/** A report query; `branchScope` is the `X-Branch-Scope` header (branch codes or `all`). */
 function useReport<T>(enabled: boolean, path: string) {
-  return useQuery({
+  const query = useQuery({
     queryKey: ["financial-reports", path],
-    queryFn: () => apiRequest<T>(path),
+    queryFn: () => apiRequestWithScope<T>(path),
     enabled,
   });
+  return { ...query, data: query.data?.data, branchScope: query.data?.branchScope ?? null };
 }
 
 function BalancedBadge({ ok, label }: { ok: boolean; label: string }) {
@@ -371,7 +374,10 @@ export function FinancialReportsPage() {
         <div ref={printRef} className="mt-4">
           <div className="mb-2">
             <h2 className="text-lg font-semibold">{title}</h2>
-            <p className="text-xs text-muted-foreground">{period}</p>
+            <p className="text-xs text-muted-foreground">
+              {period}
+              {current.branchScope && <> · Branches: {branchScopeLabel(current.branchScope)}</>}
+            </p>
           </div>
           <Card>
             <CardContent className="p-0 sm:p-2">
@@ -394,6 +400,11 @@ export function FinancialReportsPage() {
               </TabsContent>
 
               <TabsContent value="bs" className="mt-0">
+                <p className="px-3 pt-3 text-xs text-muted-foreground">
+                  The balance sheet is consolidated (all branches). With several branches,
+                  select &quot;All branches&quot; in the header to view it; the P&amp;L, trial
+                  balance, ledger, aging and sales / purchases reports work per branch.
+                </p>
                 {bs.data && (
                   <>
                     <div className="p-3">

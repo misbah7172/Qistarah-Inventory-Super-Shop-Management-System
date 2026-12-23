@@ -3,6 +3,7 @@ import { Banknote, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentPicker, AttachmentsPanel, uploadAttachments } from "@/components/common/Attachments";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import {
@@ -323,6 +324,7 @@ export function ExpensesPage() {
                       >
                         {exp.expense_number}
                       </button>
+                      <BranchBadge code={exp.branch_code} />
                     </TableCell>
                     <TableCell className="text-xs">
                       <div className="font-mono">{exp.expense_date}</div>

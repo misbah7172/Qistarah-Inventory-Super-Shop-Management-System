@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     ItemType,
@@ -65,6 +66,11 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_document_in_branch,
+    assert_record_in_scope,
+    branch_codes,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -94,6 +100,7 @@ CONTROL_ACCOUNT_SUBTYPES = frozenset(
         AccountSubtype.PREPAID_UNRECEIVED.value,
         AccountSubtype.VENDOR_ADVANCE.value,
         AccountSubtype.OPENING_BALANCE_EQUITY.value,
+        AccountSubtype.INTERBRANCH_CLEARING.value,
     }
 )
 
@@ -140,13 +147,43 @@ def _compute_bill_balance_due(bill: VendorBill) -> Decimal:
     return quantize_money(max(Decimal("0"), bill.total - bill.amount_paid - bill.amount_credited))
 
 
+def _assert_bill_in_scope(
+    db: Session, scope: BranchScope, bill_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for vendor bills outside the scope; mutations act only in the bill's branch."""
+    branch_id = db.scalar(select(VendorBill.branch_id).where(VendorBill.id == bill_id))
+    assert_record_in_scope(scope, branch_id, for_write=for_write, message="Vendor bill not found")
+
+
+def _assert_payment_in_scope(
+    db: Session, scope: BranchScope, payment_id: uuid.UUID, *, for_write: bool
+) -> None:
+    branch_id = db.scalar(select(VendorPayment.branch_id).where(VendorPayment.id == payment_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Vendor payment not found"
+    )
+
+
+def _assert_po_in_bill_branch(
+    scope: BranchScope, po: PurchaseOrder, branch_id: uuid.UUID
+) -> None:
+    """A bill may only reference purchase orders (and their receipts) of its own branch."""
+    assert_document_in_branch(
+        scope, po.branch_id, branch_id, not_found="Purchase order not found",
+        label=f"Purchase order {po.po_number}",
+    )
+
+
 def _to_bill_summary(
     bill: VendorBill,
     vendor_name: str,
     po_number: str | None,
+    codes: dict[uuid.UUID, str],
 ) -> VendorBillSummaryOut:
     return VendorBillSummaryOut(
         id=bill.id,
+        branch_id=bill.branch_id,
+        branch_code=codes.get(bill.branch_id, ""),
         bill_number=bill.bill_number,
         vendor_id=bill.vendor_id,
         vendor_name=vendor_name,
@@ -168,7 +205,12 @@ def _to_bill_summary(
     )
 
 
-def get_vendor_bill_detail(db: Session, bill_id: uuid.UUID) -> VendorBillDetailOut:
+def get_vendor_bill_detail(
+    db: Session, bill_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> VendorBillDetailOut:
+    """One bill; with a scope (API reads) a bill of another branch is 404."""
+    if scope is not None:
+        _assert_bill_in_scope(db, scope, bill_id, for_write=False)
     bill = db.scalar(
         select(VendorBill)
         .options(
@@ -187,6 +229,7 @@ def get_vendor_bill_detail(db: Session, bill_id: uuid.UUID) -> VendorBillDetailO
         bill,
         vendor_name=bill.vendor.name,
         po_number=bill.purchase_order.po_number if bill.purchase_order else None,
+        codes=branch_codes(db),
     )
     return VendorBillDetailOut(
         **summary.model_dump(),
@@ -234,8 +277,13 @@ def get_vendor_bill_detail(db: Session, bill_id: uuid.UUID) -> VendorBillDetailO
 
 
 def list_vendors_with_ap(
-    db: Session, *, search: str | None = None, include_archived: bool = False
+    db: Session,
+    *,
+    search: str | None = None,
+    include_archived: bool = False,
+    scope: BranchScope,
 ) -> list[VendorSummaryOut]:
+    """Vendors are shared master data; their AP/advance figures cover the scope's branches."""
     stmt = (
         select(Recipient)
         .options(selectinload(Recipient.addresses))
@@ -256,14 +304,17 @@ def list_vendors_with_ap(
         ]
 
     bills = db.scalars(
-        select(VendorBill).where(
-            VendorBill.status.in_(
-                [
-                    VendorBillStatus.POSTED.value,
-                    VendorBillStatus.PARTIALLY_PAID.value,
-                    VendorBillStatus.PAID.value,
-                ]
-            )
+        scope.filter(
+            select(VendorBill).where(
+                VendorBill.status.in_(
+                    [
+                        VendorBillStatus.POSTED.value,
+                        VendorBillStatus.PARTIALLY_PAID.value,
+                        VendorBillStatus.PAID.value,
+                    ]
+                )
+            ),
+            VendorBill.branch_id,
         )
     ).all()
     stats: dict[uuid.UUID, dict[str, Decimal | int]] = {}
@@ -286,7 +337,7 @@ def list_vendors_with_ap(
             s["open_bill_count"] = int(s["open_bill_count"]) + 1
             s["open_ap"] = Decimal(s["open_ap"]) + due
 
-    open_advances = vendor_open_advances(db)
+    open_advances = vendor_open_advances(db, scope=scope)
     out: list[VendorSummaryOut] = []
     for v in vendors:
         v_stats = stats.get(v.id)
@@ -326,6 +377,7 @@ def list_vendor_bills(
     vendor_id: uuid.UUID | None = None,
     status_filter: str | None = None,
     purchase_order_id: uuid.UUID | None = None,
+    scope: BranchScope,
 ) -> list[VendorBillSummaryOut]:
     stmt = (
         select(VendorBill)
@@ -335,6 +387,7 @@ def list_vendor_bills(
         )
         .order_by(VendorBill.bill_date.desc(), VendorBill.created_at.desc())
     )
+    stmt = scope.filter(stmt, VendorBill.branch_id)
     if vendor_id is not None:
         stmt = stmt.where(VendorBill.vendor_id == vendor_id)
     if status_filter:
@@ -343,11 +396,13 @@ def list_vendor_bills(
         stmt = stmt.where(VendorBill.purchase_order_id == purchase_order_id)
 
     bills = db.scalars(stmt).all()
+    codes = branch_codes(db)
     return [
         _to_bill_summary(
             b,
             vendor_name=b.vendor.name,
             po_number=b.purchase_order.po_number if b.purchase_order else None,
+            codes=codes,
         )
         for b in bills
     ]
@@ -359,8 +414,13 @@ def _resolve_bill_line_inputs(
     vendor_id: uuid.UUID,
     po: PurchaseOrder | None,
     raw_lines: list[VendorBillLineInput],
+    branch_id: uuid.UUID,
+    scope: BranchScope,
 ) -> tuple[list[VendorBillLine], bool, str | None]:
-    """Validate and preview bill lines (including 3-way match flags) without posting GL."""
+    """Validate and preview bill lines (including 3-way match flags) without posting GL.
+
+    Receipt lines and PO items must belong to the bill's branch (``branch_id``).
+    """
     built_lines: list[VendorBillLine] = []
     any_discrepancy = False
     discrepancy_notes: list[str] = []
@@ -389,6 +449,13 @@ def _resolve_bill_line_inputs(
             )
             if po_receipt_line is None:
                 raise NotFoundError(f"PO receipt line {req.po_receipt_line_id} not found")
+            assert_document_in_branch(
+                scope,
+                po_receipt_line.receipt.branch_id,
+                branch_id,
+                not_found=f"PO receipt line {req.po_receipt_line_id} not found",
+                label=f"Receipt '{po_receipt_line.receipt.receipt_number}'",
+            )
             line_po = po_receipt_line.receipt.purchase_order
             if line_po.vendor_id != vendor_id:
                 raise ValidationDomainError(
@@ -461,6 +528,13 @@ def _resolve_bill_line_inputs(
             )
             if po_item is None:
                 raise NotFoundError(f"PO item {req.po_item_id} not found")
+            assert_document_in_branch(
+                scope,
+                po_item.purchase_order.branch_id,
+                branch_id,
+                not_found=f"PO item {req.po_item_id} not found",
+                label=f"Purchase order {po_item.purchase_order.po_number}",
+            )
             if po_item.purchase_order.vendor_id != vendor_id:
                 raise ValidationDomainError("PO item belongs to a different vendor")
             if po is not None and po_item.purchase_order_id != po.id:
@@ -872,6 +946,7 @@ def _post_vendor_bill_locked(
             source_id=str(bill.id),
             source_reference=bill.bill_number,
             actor_id=actor_id,
+            branch_id=bill.branch_id,
             commit=False,
         )
         bill.journal_entry_id = je.id
@@ -890,10 +965,16 @@ def create_vendor_bill(
     payload: VendorBillCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> VendorBillDetailOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create (and optionally post) a vendor bill on the active write branch; a bill from a
+    PO/receipt must be in that PO's branch."""
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="vendor_bill_create", key=idempotency_key, request_hash=req_hash
     )
@@ -911,6 +992,7 @@ def create_vendor_bill(
         po = db.get(PurchaseOrder, payload.purchase_order_id)
         if po is None:
             raise NotFoundError("Purchase order not found")
+        _assert_po_in_bill_branch(scope, po, branch_id)
         if po.vendor_id != vendor.id:
             raise ValidationDomainError("Selected PO belongs to a different vendor")
 
@@ -918,7 +1000,7 @@ def create_vendor_bill(
     due_date = payload.due_date or (bill_date + timedelta(days=vendor.payment_terms_days or 30))
 
     lines, any_disc, disc_notes = _resolve_bill_line_inputs(
-        db, vendor_id=vendor.id, po=po, raw_lines=payload.lines
+        db, vendor_id=vendor.id, po=po, raw_lines=payload.lines, branch_id=branch_id, scope=scope
     )
     subtotal = quantize_money(sum((ln.line_total for ln in lines), Decimal("0")))
 
@@ -926,6 +1008,7 @@ def create_vendor_bill(
     bill_number = next_sequence_codes(db, prefix=sys_settings.bill_prefix, count=1)[0]
 
     bill = VendorBill(
+        branch_id=branch_id,
         bill_number=bill_number,
         vendor_id=vendor.id,
         purchase_order_id=po.id if po else None,
@@ -974,7 +1057,7 @@ def create_vendor_bill(
     )
     db.flush()
     db.expire_all()
-    detail = get_vendor_bill_detail(db, bill.id)
+    detail = get_vendor_bill_detail(db, bill.id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -995,7 +1078,9 @@ def update_draft_vendor_bill(
     payload: VendorBillUpdateDraftRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorBillDetailOut:
+    _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.scalar(
         select(VendorBill)
         .options(selectinload(VendorBill.lines))
@@ -1022,6 +1107,7 @@ def update_draft_vendor_bill(
         po = db.get(PurchaseOrder, po_id)
         if po is None:
             raise NotFoundError("Purchase order not found")
+        _assert_po_in_bill_branch(scope, po, bill.branch_id)
         if po.vendor_id != vendor.id:
             raise ValidationDomainError("Selected PO belongs to a different vendor")
     bill.purchase_order_id = po_id
@@ -1041,7 +1127,12 @@ def update_draft_vendor_bill(
         bill.lines.clear()
         db.flush()
         new_lines, any_disc, disc_notes = _resolve_bill_line_inputs(
-            db, vendor_id=vendor.id, po=po, raw_lines=payload.lines
+            db,
+            vendor_id=vendor.id,
+            po=po,
+            raw_lines=payload.lines,
+            branch_id=bill.branch_id,
+            scope=scope,
         )
         bill.lines.extend(new_lines)
         subtotal = quantize_money(sum((ln.line_total for ln in new_lines), Decimal("0")))
@@ -1059,12 +1150,13 @@ def update_draft_vendor_bill(
         details={"bill_number": bill.bill_number, "total": str(bill.total)},
     )
     db.commit()
-    return get_vendor_bill_detail(db, bill.id)
+    return get_vendor_bill_detail(db, bill.id, scope=scope)
 
 
 def delete_draft_vendor_bill(
-    db: Session, bill_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session, bill_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
+    _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.get(VendorBill, bill_id)
     if bill is None:
         raise NotFoundError("Vendor bill not found")
@@ -1091,8 +1183,10 @@ def post_vendor_bill(
     payload: VendorBillPostRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
 ) -> VendorBillDetailOut:
+    _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.scalar(
         select(VendorBill)
         .options(selectinload(VendorBill.lines))
@@ -1121,7 +1215,7 @@ def post_vendor_bill(
         details={"bill_number": bill.bill_number, "total": str(bill.total)},
     )
     db.commit()
-    return get_vendor_bill_detail(db, bill.id)
+    return get_vendor_bill_detail(db, bill.id, scope=scope)
 
 
 def reverse_vendor_bill(
@@ -1130,7 +1224,9 @@ def reverse_vendor_bill(
     payload: VendorBillReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorBillDetailOut:
+    _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.scalar(
         select(VendorBill)
         .options(selectinload(VendorBill.lines))
@@ -1364,6 +1460,7 @@ def reverse_vendor_bill(
             source_reference=bill.bill_number,
             reversed_entry_id=bill.journal_entry_id,
             actor_id=actor_id,
+            branch_id=bill.branch_id,
             commit=False,
         )
         orig_je = db.get(JournalEntry, bill.journal_entry_id)
@@ -1385,7 +1482,7 @@ def reverse_vendor_bill(
         details={"bill_number": bill.bill_number, "reason": bill.reversal_reason},
     )
     db.commit()
-    return get_vendor_bill_detail(db, bill.id)
+    return get_vendor_bill_detail(db, bill.id, scope=scope)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1393,9 +1490,13 @@ def reverse_vendor_bill(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _to_payment_out(p: VendorPayment, users: dict[uuid.UUID, str]) -> VendorPaymentOut:
+def _to_payment_out(
+    p: VendorPayment, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+) -> VendorPaymentOut:
     return VendorPaymentOut(
         id=p.id,
+        branch_id=p.branch_id,
+        branch_code=codes.get(p.branch_id, ""),
         payment_number=p.payment_number,
         vendor_id=p.vendor_id,
         vendor_name=p.vendor.name,
@@ -1428,7 +1529,12 @@ def _to_payment_out(p: VendorPayment, users: dict[uuid.UUID, str]) -> VendorPaym
     )
 
 
-def get_vendor_payment(db: Session, payment_id: uuid.UUID) -> VendorPaymentOut:
+def get_vendor_payment(
+    db: Session, payment_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> VendorPaymentOut:
+    """One payment; with a scope (API reads) a payment of another branch is 404."""
+    if scope is not None:
+        _assert_payment_in_scope(db, scope, payment_id, for_write=False)
     p = db.scalar(
         select(VendorPayment)
         .options(
@@ -1441,11 +1547,11 @@ def get_vendor_payment(db: Session, payment_id: uuid.UUID) -> VendorPaymentOut:
     if p is None:
         raise NotFoundError("Vendor payment not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_payment_out(p, users)
+    return _to_payment_out(p, users, branch_codes(db))
 
 
 def list_vendor_payments(
-    db: Session, *, vendor_id: uuid.UUID | None = None
+    db: Session, *, vendor_id: uuid.UUID | None = None, scope: BranchScope
 ) -> list[VendorPaymentOut]:
     stmt = (
         select(VendorPayment)
@@ -1456,11 +1562,13 @@ def list_vendor_payments(
         )
         .order_by(VendorPayment.payment_date.desc(), VendorPayment.created_at.desc())
     )
+    stmt = scope.filter(stmt, VendorPayment.branch_id)
     if vendor_id is not None:
         stmt = stmt.where(VendorPayment.vendor_id == vendor_id)
     payments = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return [_to_payment_out(p, users) for p in payments]
+    codes = branch_codes(db)
+    return [_to_payment_out(p, users, codes) for p in payments]
 
 
 def create_vendor_payment(
@@ -1468,9 +1576,14 @@ def create_vendor_payment(
     payload: VendorPaymentCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> VendorPaymentOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Pay vendor bills from the active write branch; every allocated bill must belong to it."""
+    doc_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="vendor_payment_create", key=idempotency_key, request_hash=req_hash
     )
@@ -1511,6 +1624,13 @@ def create_vendor_payment(
         bill = locked_bills.get(alloc.bill_id)
         if bill is None:
             raise NotFoundError(f"Vendor bill {alloc.bill_id} not found")
+        assert_document_in_branch(
+            scope,
+            bill.branch_id,
+            doc_branch_id,
+            not_found=f"Vendor bill {alloc.bill_id} not found",
+            label=f"Bill '{bill.bill_number}'",
+        )
         if bill.vendor_id != vendor.id:
             raise ValidationDomainError(f"Bill '{bill.bill_number}' belongs to another vendor")
         if bill.status not in {
@@ -1571,10 +1691,12 @@ def create_vendor_payment(
         source_id=str(payment_id),
         source_reference=payment_number,
         actor_id=actor_id,
+        branch_id=doc_branch_id,
         commit=False,
     )
 
     payment = VendorPayment(
+        branch_id=doc_branch_id,
         id=payment_id,
         payment_number=payment_number,
         vendor_id=vendor.id,
@@ -1605,7 +1727,7 @@ def create_vendor_payment(
     )
     db.flush()
     db.expire_all()
-    out = get_vendor_payment(db, payment_id)
+    out = get_vendor_payment(db, payment_id, scope=scope)
     if idempotency_key:
         store_idempotency_result(
             db,
@@ -1626,7 +1748,9 @@ def reverse_vendor_payment(
     payload: VendorPaymentReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorPaymentOut:
+    _assert_payment_in_scope(db, scope, payment_id, for_write=True)
     payment = db.scalar(
         select(VendorPayment)
         .options(selectinload(VendorPayment.allocations))
@@ -1690,6 +1814,7 @@ def reverse_vendor_payment(
         source_reference=payment.payment_number,
         reversed_entry_id=payment.journal_entry_id,
         actor_id=actor_id,
+        branch_id=payment.branch_id,
         commit=False,
     )
     orig_je = db.get(JournalEntry, payment.journal_entry_id)
@@ -1711,7 +1836,8 @@ def reverse_vendor_payment(
         details={"payment_number": payment.payment_number, "reason": payment.reversal_reason},
     )
     db.commit()
-    return get_vendor_payment(db, payment.id)
+    return get_vendor_payment(db, payment.id, scope=scope)
+
 
 
 # ─────────────────────────────────────────────────────────────────────────────

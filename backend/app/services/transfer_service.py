@@ -3,11 +3,13 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     JournalSourceType,
@@ -17,9 +19,10 @@ from app.domain.enums import (
     SerialStatus,
     StockTransferStatus,
 )
-from app.models.accounting import Account, JournalEntry
+from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.auth import User
 from app.models.barcode import Barcode
+from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
@@ -40,6 +43,7 @@ from app.schemas.transfer import (
     StockTransferReceiptOut,
     StockTransferReceiveRequest,
     StockTransferShortfallCloseRequest,
+    TransferDestinationOut,
     TransferReconciliationOut,
 )
 from app.services.accounting_service import (
@@ -48,6 +52,7 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import assert_destination_location, assert_location_in_scope
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -71,6 +76,76 @@ from app.services.settings_service import get_system_settings
 def utcnow() -> datetime:
     """Return timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+_TRANSFER_NOT_FOUND = "Stock transfer not found"
+
+
+def _transfer_scope_clause(scope: BranchScope) -> Any:
+    """A transfer is visible when its source OR destination branch is in the scope."""
+    return or_(
+        scope.clause(StockTransfer.source_branch_id), scope.clause(StockTransfer.dest_branch_id)
+    )
+
+
+def _assert_transfer_in_scope(
+    db: Session,
+    scope: BranchScope,
+    transfer_id: uuid.UUID,
+    *,
+    acting_side: str | None = None,
+) -> None:
+    """404 when neither branch of the transfer is in scope.
+
+    ``acting_side`` (``"source"`` or ``"dest"``) marks a mutation: it needs one active branch,
+    and that branch must be the transfer's source (create/dispatch/cancel) or destination
+    (receive/close shortfall) branch, else 422. Runs before idempotency guards so a replayed
+    key cannot return another branch's transfer.
+    """
+    if acting_side is not None:
+        scope.require_write_branch()
+    row = db.execute(
+        select(StockTransfer.source_branch_id, StockTransfer.dest_branch_id).where(
+            StockTransfer.id == transfer_id
+        )
+    ).one_or_none()
+    if row is None or not (scope.is_visible(row[0]) or scope.is_visible(row[1])):
+        raise NotFoundError(_TRANSFER_NOT_FOUND)
+    if acting_side == "source" and scope.active_branch_id != row[0]:
+        raise ValidationDomainError(
+            "Only the source branch can perform this action; switch to the source branch"
+        )
+    if acting_side == "dest" and scope.active_branch_id != row[1]:
+        raise ValidationDomainError(
+            "Only the destination branch can perform this action; "
+            "switch to the destination branch"
+        )
+
+
+def list_destination_locations(db: Session) -> list[TransferDestinationOut]:
+    """Active locations of every active branch: valid destinations of an inter-branch transfer.
+
+    Deliberately not scope-filtered (a branch user must be able to send stock to any branch);
+    it exposes only location/branch codes and names, no stock figures.
+    """
+    rows = db.execute(
+        select(Location, Branch)
+        .join(Branch, Branch.id == Location.branch_id)
+        .where(Location.is_active.is_(True), Branch.is_active.is_(True))
+        .order_by(Branch.is_head_office.desc(), Branch.code.asc(), Location.code.asc())
+    ).all()
+    return [
+        TransferDestinationOut(
+            id=loc.id,
+            code=loc.code,
+            name=loc.name,
+            location_type=loc.location_type,
+            branch_id=branch.id,
+            branch_code=branch.code,
+            branch_name=branch.name,
+        )
+        for loc, branch in rows
+    ]
 
 
 def _load_transfer(db: Session, transfer_id: uuid.UUID) -> StockTransfer:
@@ -99,6 +174,16 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
     }
     src = locs.get(transfer.source_location_id)
     dst = locs.get(transfer.dest_location_id)
+    branches = {
+        b.id: b
+        for b in db.scalars(
+            select(Branch).where(
+                Branch.id.in_([transfer.source_branch_id, transfer.dest_branch_id])
+            )
+        ).all()
+    }
+    src_branch = branches.get(transfer.source_branch_id)
+    dst_branch = branches.get(transfer.dest_branch_id)
 
     item_ids = {ln.item_id for ln in transfer.lines}
     for rec in transfer.receipts:
@@ -203,6 +288,12 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
         dest_location_id=transfer.dest_location_id,
         dest_location_code=dst.code if dst else "",
         dest_location_name=dst.name if dst else "",
+        source_branch_id=transfer.source_branch_id,
+        source_branch_code=src_branch.code if src_branch else "",
+        source_branch_name=src_branch.name if src_branch else "",
+        dest_branch_id=transfer.dest_branch_id,
+        dest_branch_code=dst_branch.code if dst_branch else "",
+        dest_branch_name=dst_branch.name if dst_branch else "",
         status=transfer.status,
         transfer_date=transfer.transfer_date,
         notes=transfer.notes,
@@ -246,7 +337,9 @@ def list_transfers(
     status_filter: str | None = None,
     location_id: uuid.UUID | None = None,
     limit: int = 100,
+    scope: BranchScope,
 ) -> list[StockTransferOut]:
+    """Transfers whose source or destination branch is in the scope."""
     stmt = (
         select(StockTransfer)
         .options(
@@ -258,6 +351,7 @@ def list_transfers(
         .order_by(StockTransfer.created_at.desc())
         .limit(limit)
     )
+    stmt = stmt.where(_transfer_scope_clause(scope))
     if status_filter:
         stmt = stmt.where(StockTransfer.status == status_filter)
     if location_id is not None:
@@ -269,7 +363,10 @@ def list_transfers(
     return [_to_transfer_out(db, tr) for tr in rows]
 
 
-def get_transfer(db: Session, transfer_id: uuid.UUID) -> StockTransferOut:
+def get_transfer(
+    db: Session, transfer_id: uuid.UUID, *, scope: BranchScope
+) -> StockTransferOut:
+    _assert_transfer_in_scope(db, scope, transfer_id)
     return _to_transfer_out(db, _load_transfer(db, transfer_id))
 
 
@@ -278,10 +375,18 @@ def create_transfer(
     payload: StockTransferCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockTransferOut:
-    """Create a Draft inter-warehouse transfer (optionally dispatching immediately)."""
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Create a Draft transfer (optionally dispatching immediately).
+
+    The source location must be in the active write branch; the destination may be any
+    active location of any active branch (inter-branch transfer).
+    """
+    source_branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(source_branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, key=idempotency_key, scope="xfr_create", request_hash=req_hash
     )
@@ -291,12 +396,18 @@ def create_transfer(
     if payload.source_location_id == payload.dest_location_id:
         raise ValidationDomainError("Source and destination locations must be different")
 
-    source_loc = db.get(Location, payload.source_location_id)
-    dest_loc = db.get(Location, payload.dest_location_id)
-    if source_loc is None or not source_loc.is_active:
+    source_loc = assert_location_in_scope(
+        db,
+        scope,
+        payload.source_location_id,
+        for_write=True,
+        message="Active source location not found",
+    )
+    if not source_loc.is_active:
         raise NotFoundError("Active source location not found")
-    if dest_loc is None or not dest_loc.is_active:
-        raise NotFoundError("Active destination location not found")
+    dest_loc = assert_destination_location(
+        db, payload.dest_location_id, message="Active destination location not found"
+    )
 
     seen_items: set[uuid.UUID] = set()
     lines_to_create: list[StockTransferLine] = []
@@ -362,6 +473,8 @@ def create_transfer(
         transfer_number=xfr_num,
         source_location_id=source_loc.id,
         dest_location_id=dest_loc.id,
+        source_branch_id=source_loc.branch_id,
+        dest_branch_id=dest_loc.branch_id,
         status=StockTransferStatus.DRAFT.value,
         transfer_date=payload.transfer_date or utcnow().date(),
         notes=payload.notes.strip() if payload.notes else None,
@@ -381,6 +494,8 @@ def create_transfer(
             "transfer_number": transfer.transfer_number,
             "source_location": source_loc.code,
             "dest_location": dest_loc.code,
+            "source_branch_id": str(source_loc.branch_id),
+            "dest_branch_id": str(dest_loc.branch_id),
             "line_count": len(lines_to_create),
         },
     )
@@ -549,6 +664,8 @@ def _dispatch_transfer_tx(
             source_id=str(transfer.id),
             source_reference=transfer.transfer_number,
             actor_id=actor_id,
+            # Dispatch is the source branch's event: its inventory moves into in-transit.
+            branch_id=transfer.source_branch_id,
             commit=False,
         )
         transfer.dispatch_journal_entry_id = je.id
@@ -585,9 +702,11 @@ def dispatch_transfer(
     transfer_id: uuid.UUID,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockTransferOut:
     """Dispatch a draft transfer: move stock out of source warehouse into In-Transit (1210)."""
+    _assert_transfer_in_scope(db, scope, transfer_id, acting_side="source")
     req_hash = hash_request_payload({"transfer_id": str(transfer_id), "action": "dispatch"})
     disp_scope = f"xfr_dsp:{transfer_id}"
     cached = acquire_idempotency_guard(
@@ -626,9 +745,16 @@ def receive_transfer(
     payload: StockTransferReceiveRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockTransferOut:
-    """Receive partial or full quantities at destination warehouse, updating WAC & 1200/1210 GL."""
+    """Receive partial or full quantities at destination warehouse, updating WAC & 1200/1210 GL.
+
+    Only the destination branch receives. The receipt journal (header: destination branch)
+    clears in-transit on the source branch and, between branches, balances each side through
+    the Inter-branch Clearing account.
+    """
+    _assert_transfer_in_scope(db, scope, transfer_id, acting_side="dest")
     req_hash = hash_request_payload(payload.model_dump(mode="json"))
     recv_scope = f"xfr_rcv:{transfer_id}"
     cached = acquire_idempotency_guard(
@@ -715,6 +841,7 @@ def receive_transfer(
 
     je_lines: list[JournalLineInput] = []
     created_movements: list[StockMovement] = []
+    receipt_value = Decimal("0")
 
     for rl_in in sorted_req_lines:
         ln = lines_by_id[rl_in.transfer_line_id]
@@ -880,12 +1007,43 @@ def receive_transfer(
                     credit=line_val,
                     location_id=dest_loc.id,
                     item_id=item.id,
+                    # The in-transit value was put there by the source branch's dispatch.
+                    branch_id=transfer.source_branch_id,
                     description=f"Clear in-transit for {transfer.transfer_number}: {item.sku}",
                 )
             )
             transfer.total_received_value = quantize_money(
                 transfer.total_received_value + line_val
             )
+            receipt_value = quantize_money(receipt_value + line_val)
+
+    if receipt_value > Decimal("0") and transfer.source_branch_id != transfer.dest_branch_id:
+        # Inter-branch: each branch's half of the journal balances through the
+        # Inter-branch Clearing account (source: due from destination; destination: due to
+        # source). Consolidated, the two clearing lines net to zero.
+        clearing_acc_id = acc_defaults["interbranch_clearing"]
+        if clearing_acc_id is None:
+            raise ValidationDomainError(
+                "Default Inter-branch Clearing account (1495) is not configured"
+            )
+        je_lines.append(
+            JournalLineInput(
+                account_id=clearing_acc_id,
+                debit=receipt_value,
+                credit=Decimal("0"),
+                branch_id=transfer.source_branch_id,
+                description=f"{receipt_number} due from destination branch",
+            )
+        )
+        je_lines.append(
+            JournalLineInput(
+                account_id=clearing_acc_id,
+                debit=Decimal("0"),
+                credit=receipt_value,
+                branch_id=transfer.dest_branch_id,
+                description=f"{receipt_number} due to source branch",
+            )
+        )
 
     if je_lines:
         je = create_and_post_journal_entry(
@@ -900,6 +1058,7 @@ def receive_transfer(
             source_id=str(receipt.id),
             source_reference=receipt_number,
             actor_id=actor_id,
+            branch_id=transfer.dest_branch_id,
             commit=False,
         )
         receipt.journal_entry_id = je.id
@@ -958,9 +1117,16 @@ def close_shortfall(
     payload: StockTransferShortfallCloseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockTransferOut:
-    """Write off unreceived in-transit shortfall against 5100 Shrinkage & clear 1210 In-Transit."""
+    """Write off unreceived in-transit shortfall against 5100 Shrinkage & clear 1210 In-Transit.
+
+    Closed by the destination branch (it confirms nothing more will arrive); the write-off
+    (Dr Shrinkage / Cr In-Transit) is charged to the source branch, whose dispatch put the
+    value in transit.
+    """
+    _assert_transfer_in_scope(db, scope, transfer_id, acting_side="dest")
     req_hash = hash_request_payload(payload.model_dump(mode="json"))
     sf_scope = f"xfr_sft:{transfer_id}"
     cached = acquire_idempotency_guard(
@@ -1126,6 +1292,9 @@ def close_shortfall(
             source_id=str(transfer.id),
             source_reference=transfer.transfer_number,
             actor_id=actor_id,
+            # Decision: in-transit loss is charged to the source branch (owner of the goods
+            # until received); the destination branch performs the close.
+            branch_id=transfer.source_branch_id,
             commit=False,
         )
         transfer.shortfall_journal_entry_id = je.id
@@ -1145,6 +1314,9 @@ def close_shortfall(
         details={
             "transfer_number": transfer.transfer_number,
             "reason": payload.reason.strip(),
+            "source_branch_id": str(transfer.source_branch_id),
+            "dest_branch_id": str(transfer.dest_branch_id),
+            "charged_branch_id": str(transfer.source_branch_id),
             "total_shortfall_value": str(total_shortfall_val),
             "journal_entry_id": (
                 str(transfer.shortfall_journal_entry_id)
@@ -1174,9 +1346,14 @@ def cancel_transfer(
     payload: StockTransferCancelRequest | None,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> StockTransferOut:
-    """Cancel a Draft transfer, or return an unreceived In-Transit transfer back to source."""
+    """Cancel a Draft transfer, or return an unreceived In-Transit transfer back to source.
+
+    A source-branch action; the dispatch reversal posts on the dispatch journal's branch.
+    """
+    _assert_transfer_in_scope(db, scope, transfer_id, acting_side="source")
     reason = (
         payload.reason.strip()
         if payload and payload.reason and payload.reason.strip()
@@ -1279,6 +1456,7 @@ def cancel_transfer(
                         credit=jln.debit,
                         location_id=jln.location_id,
                         item_id=jln.item_id,
+                        branch_id=jln.branch_id,
                         description=(
                             f"Cancel {transfer.transfer_number}: {jln.description or ''}"
                         ).strip(),
@@ -1290,6 +1468,7 @@ def cancel_transfer(
                 source_reference=transfer.transfer_number,
                 reversed_entry_id=orig_je.id,
                 actor_id=actor_id,
+                branch_id=orig_je.branch_id,
                 commit=False,
             )
             orig_je.status = JournalStatus.REVERSED.value
@@ -1489,10 +1668,38 @@ def reconcile_transfers(db: Session) -> TransferReconciliationOut:
             )
 
     variance = quantize_money(subledger_val - in_transit_gl)
+
+    # Inter-branch Clearing: per-branch balances (debit-normal) must sum to zero
+    # company-wide; only the branch-level balances may be non-zero.
+    clearing_rows = db.execute(
+        select(
+            JournalLine.branch_id,
+            func.coalesce(func.sum(JournalLine.debit - JournalLine.credit), 0),
+        )
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .join(Account, Account.id == JournalLine.account_id)
+        .where(
+            Account.account_subtype == AccountSubtype.INTERBRANCH_CLEARING.value,
+            JournalEntry.status.in_(
+                [JournalStatus.POSTED.value, JournalStatus.REVERSED.value]
+            ),
+        )
+        .group_by(JournalLine.branch_id)
+    ).all()
+    clearing_by_branch = {
+        str(row[0]): quantize_money(Decimal(row[1])) for row in clearing_rows
+    }
+    clearing_total = quantize_money(sum(clearing_by_branch.values(), Decimal("0")))
     return TransferReconciliationOut(
-        is_reconciled=(variance == Decimal("0") and len(discrepancies) == 0),
+        is_reconciled=(
+            variance == Decimal("0")
+            and len(discrepancies) == 0
+            and clearing_total == Decimal("0")
+        ),
         in_transit_gl_balance=in_transit_gl,
         in_transit_subledger_value=subledger_val,
         gl_variance=variance,
         quantity_discrepancies=discrepancies,
+        interbranch_clearing_total=clearing_total,
+        interbranch_clearing_by_branch=clearing_by_branch,
     )

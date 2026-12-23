@@ -39,6 +39,8 @@ class StockTransfer(Base):
         Index("ix_stock_transfers_status", "status"),
         Index("ix_stock_transfers_source", "source_location_id"),
         Index("ix_stock_transfers_dest", "dest_location_id"),
+        Index("ix_stock_transfers_source_branch_date", "source_branch_id", "transfer_date"),
+        Index("ix_stock_transfers_dest_branch_date", "dest_branch_id", "transfer_date"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -56,6 +58,13 @@ class StockTransfer(Base):
         UUID(as_uuid=True),
         ForeignKey("locations.id", ondelete="RESTRICT"),
         nullable=False,
+    )
+    # Branches of the two locations (denormalized at creation; inter-branch when they differ).
+    source_branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"), nullable=False
+    )
+    dest_branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"), nullable=False
     )
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, default=StockTransferStatus.DRAFT.value

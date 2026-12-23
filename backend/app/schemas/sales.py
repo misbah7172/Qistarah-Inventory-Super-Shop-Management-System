@@ -89,6 +89,10 @@ class QuotationLineOut(BaseModel):
 
 class QuotationOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     quotation_number: str
     customer_id: uuid.UUID
     customer_name: str
@@ -187,6 +191,10 @@ class SalesInvoiceLineOut(BaseModel):
 
 class SalesInvoiceSummaryOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     invoice_number: str
     customer_id: uuid.UUID
     customer_name: str
@@ -256,6 +264,10 @@ class CustomerPaymentAllocationOut(BaseModel):
 
 class CustomerPaymentOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     payment_number: str
     customer_id: uuid.UUID
     customer_name: str
@@ -329,6 +341,10 @@ class SalesReturnLineOut(BaseModel):
 
 class SalesReturnOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     return_number: str
     customer_id: uuid.UUID
     customer_name: str

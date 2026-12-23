@@ -33,6 +33,7 @@ from app.models.shipment import Recipient
 class VendorAdvance(Base):
     __tablename__ = "vendor_advances"
     __table_args__ = (
+        Index("ix_vendor_advances_branch_date", "branch_id", "advance_date"),
         CheckConstraint("amount > 0", name="positive_vendor_advance_amount"),
         CheckConstraint("amount_applied >= 0", name="non_negative_vendor_advance_applied"),
         CheckConstraint("amount_refunded >= 0", name="non_negative_vendor_advance_refunded"),
@@ -46,6 +47,10 @@ class VendorAdvance(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     advance_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False)
     vendor_id: Mapped[uuid.UUID] = mapped_column(

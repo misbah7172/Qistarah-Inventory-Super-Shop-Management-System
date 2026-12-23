@@ -29,6 +29,7 @@ class RecurringTemplate(Base):
 
     __tablename__ = "recurring_templates"
     __table_args__ = (
+        Index("ix_recurring_templates_branch_date", "branch_id", "next_run_date"),
         Index("ix_recurring_templates_status_next", "status", "next_run_date"),
         CheckConstraint("interval_count >= 1", name="positive_recurring_interval"),
         CheckConstraint("occurrences_generated >= 0", name="non_negative_recurring_count"),
@@ -36,6 +37,10 @@ class RecurringTemplate(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     name: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     template_type: Mapped[str] = mapped_column(String(32), nullable=False)

@@ -12,6 +12,7 @@ import { BankingPage } from "@/features/banking/BankingPage";
 import { ReconcilePage } from "@/features/banking/ReconcilePage";
 import { ProtectedRoute } from "@/features/auth/useAuth";
 import { BomsPage } from "@/features/boms/BomsPage";
+import { BranchesPage } from "@/features/branches/BranchesPage";
 import { DashboardPage } from "@/features/inventory/DashboardPage";
 import { StockTransfersPage } from "@/features/inventory/StockTransfersPage";
 import { ComponentsPage } from "@/features/items/ComponentsPage";
@@ -225,6 +226,10 @@ export const router = createBrowserRouter([
       {
         path: "reports",
         element: <ReportsPage />,
+      },
+      {
+        path: "branches",
+        element: <BranchesPage />,
       },
       {
         path: "settings",

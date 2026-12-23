@@ -10,13 +10,19 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem
 from app.models.manufacturing import SerialUnit
 from app.schemas.barcode import BarcodeCreateRequest, BarcodeOut, BarcodeResolveResponse
 from app.services.audit_service import record_audit
+from app.services.branch_guard import (
+    assert_location_in_scope,
+    head_office_visible,
+    require_head_office_scope,
+)
 from app.services.catalogue_service import get_item_with_stock
-from app.services.manufacturing_service import get_serial_detail
+from app.services.manufacturing_service import get_serial_detail, serial_visible
 
 QR_IDENTITY_KEYS = (
     "barcode",
@@ -163,8 +169,37 @@ def _to_barcode_out(bc: Barcode, item: InventoryItem | None = None) -> BarcodeOu
     return out
 
 
+SERIAL_NOT_FOUND = "Serial unit not found"
+
+
+def _assert_serial_in_scope(
+    db: Session, scope: BranchScope | None, su: SerialUnit, *, for_write: bool
+) -> None:
+    """A serial follows its current location's branch (404 outside the scope, 422 for another
+    accessible branch on writes); a serial without a location belongs to the head office."""
+    if scope is None:
+        return
+    if su.current_location_id is not None:
+        assert_location_in_scope(
+            db, scope, su.current_location_id, for_write=for_write, message=SERIAL_NOT_FOUND
+        )
+        return
+    require_head_office_scope(scope, db, write=for_write, message=SERIAL_NOT_FOUND)
+
+
+def _serial_in_read_scope(db: Session, scope: BranchScope | None, su: SerialUnit) -> bool:
+    if scope is None:
+        return True
+    loc_branch = su.current_location.branch_id if su.current_location is not None else None
+    return serial_visible(scope, loc_branch, head_office_visible=head_office_visible(scope, db))
+
+
 def create_barcode(
-    db: Session, payload: BarcodeCreateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: BarcodeCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> BarcodeOut:
     clean_val = payload.barcode_value.strip()
     item_obj: InventoryItem | None = None
@@ -177,8 +212,10 @@ def create_barcode(
     elif payload.entity_type == "serial_unit":
         if payload.serial_unit_id is None or payload.item_id is not None:
             raise ValidationDomainError("Serial barcode must specify serial_unit_id only")
-        if db.get(SerialUnit, payload.serial_unit_id) is None:
-            raise NotFoundError("Serial unit not found")
+        su = db.get(SerialUnit, payload.serial_unit_id)
+        if su is None:
+            raise NotFoundError(SERIAL_NOT_FOUND)
+        _assert_serial_in_scope(db, scope, su, for_write=True)
 
     existing = db.scalar(
         select(Barcode).where(func.lower(Barcode.barcode_value) == clean_val.lower())
@@ -265,10 +302,16 @@ def list_barcodes(
     item_id: uuid.UUID | None = None,
     serial_unit_id: uuid.UUID | None = None,
     entity_type: str | None = None,
+    scope: BranchScope | None = None,
 ) -> list[BarcodeOut]:
+    """Barcodes; with a scope serial barcodes outside it (and shipment barcodes of the
+    head-office-only shipments module while the head office is not in scope) are left out."""
     stmt = (
         select(Barcode)
-        .options(joinedload(Barcode.item))
+        .options(
+            joinedload(Barcode.item),
+            joinedload(Barcode.serial_unit).joinedload(SerialUnit.current_location),
+        )
         .order_by(Barcode.created_at.desc())
     )
     if item_id is not None:
@@ -277,10 +320,23 @@ def list_barcodes(
         stmt = stmt.where(Barcode.serial_unit_id == serial_unit_id)
     if entity_type:
         stmt = stmt.where(Barcode.entity_type == entity_type)
-    return [_to_barcode_out(b) for b in db.scalars(stmt).all()]
+    rows = list(db.scalars(stmt).unique().all())
+    if scope is not None:
+        ho_visible = head_office_visible(scope, db)
+        rows = [
+            b
+            for b in rows
+            if not (
+                (b.serial_unit is not None and not _serial_in_read_scope(db, scope, b.serial_unit))
+                or (b.entity_type == "shipment" and not ho_visible)
+            )
+        ]
+    return [_to_barcode_out(b) for b in rows]
 
 
-def resolve_barcode(db: Session, code: str, *, _depth: int = 0) -> BarcodeResolveResponse:
+def resolve_barcode(
+    db: Session, code: str, *, _depth: int = 0, scope: BranchScope | None = None
+) -> BarcodeResolveResponse:
     """Resolve scanned code across barcodes table, serial numbers, SKUs, and QR payloads."""
     clean = code.strip()
     if not clean:
@@ -299,20 +355,24 @@ def resolve_barcode(db: Session, code: str, *, _depth: int = 0) -> BarcodeResolv
                 barcode_value=bc.barcode_value,
                 entity_type="item",
                 symbology=bc.symbology,
-                item=get_item_with_stock(db, bc.item_id),
+                item=get_item_with_stock(db, bc.item_id, scope=scope),
             )
         if bc.entity_type == "serial_unit" and bc.serial_unit_id is not None:
             su = db.get(SerialUnit, bc.serial_unit_id)
+            if su is not None and not _serial_in_read_scope(db, scope, su):
+                return BarcodeResolveResponse(status="unknown", barcode_value=code)
             if su is not None:
                 return BarcodeResolveResponse(
                     status="matched",
                     barcode_value=bc.barcode_value,
                     entity_type="serial_unit",
                     symbology=bc.symbology,
-                    item=get_item_with_stock(db, su.item_id),
+                    item=get_item_with_stock(db, su.item_id, scope=scope),
                     serial=get_serial_detail(db, su.serial_number),
                 )
         if bc.entity_type == "shipment":
+            if scope is not None and not head_office_visible(scope, db):
+                return BarcodeResolveResponse(status="unknown", barcode_value=code)
             shipment_data = _resolve_shipment_hook(db, bc)
             if shipment_data is not None:
                 return BarcodeResolveResponse(
@@ -327,13 +387,15 @@ def resolve_barcode(db: Session, code: str, *, _depth: int = 0) -> BarcodeResolv
     su_direct = db.scalar(
         select(SerialUnit).where(func.lower(SerialUnit.serial_number) == clean.lower())
     )
+    if su_direct is not None and not _serial_in_read_scope(db, scope, su_direct):
+        return BarcodeResolveResponse(status="unknown", barcode_value=code)
     if su_direct is not None:
         return BarcodeResolveResponse(
             status="matched",
             barcode_value=su_direct.serial_number,
             entity_type="serial_unit",
             symbology="CODE128",
-            item=get_item_with_stock(db, su_direct.item_id),
+            item=get_item_with_stock(db, su_direct.item_id, scope=scope),
             serial=get_serial_detail(db, su_direct.serial_number),
         )
 
@@ -346,18 +408,18 @@ def resolve_barcode(db: Session, code: str, *, _depth: int = 0) -> BarcodeResolv
             barcode_value=item_direct.sku,
             entity_type="item",
             symbology="CODE128",
-            item=get_item_with_stock(db, item_direct.id),
+            item=get_item_with_stock(db, item_direct.id, scope=scope),
         )
 
     # Support JSON, semicolon KV, and dead-key-corrupted QR payloads
     if _depth == 0:
         stripped = _strip_accents(clean)
         if stripped and stripped != clean:
-            nested = resolve_barcode(db, stripped, _depth=1)
+            nested = resolve_barcode(db, stripped, _depth=1, scope=scope)
             if nested.status == "matched":
                 return nested
         for candidate in extract_qr_lookup_candidates(clean):
-            nested = resolve_barcode(db, candidate, _depth=1)
+            nested = resolve_barcode(db, candidate, _depth=1, scope=scope)
             if nested.status == "matched":
                 return nested
 
@@ -375,12 +437,24 @@ def _resolve_shipment_hook(db: Session, bc: Barcode) -> dict[str, Any] | None:
 
 
 def delete_barcode(
-    db: Session, barcode_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session,
+    barcode_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> None:
-    """Delete a registered barcode entry and record an audit event."""
+    """Delete a registered barcode entry and record an audit event. With a scope a serial
+    barcode needs the serial's location in the active branch (404 outside the scope)."""
     bc = db.get(Barcode, barcode_id)
     if bc is None:
         raise NotFoundError("Barcode not found")
+    if bc.serial_unit_id is not None:
+        su = db.get(SerialUnit, bc.serial_unit_id)
+        if su is not None:
+            try:
+                _assert_serial_in_scope(db, scope, su, for_write=True)
+            except NotFoundError as exc:
+                raise NotFoundError("Barcode not found") from exc
     val = bc.barcode_value
     db.delete(bc)
     record_audit(

@@ -3,6 +3,7 @@ import { ArrowRightCircle, FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect, PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { Alert } from "@/components/ui/alert";
@@ -291,6 +292,7 @@ export function QuotationsPage() {
                   <TableRow key={q.id}>
                     <TableCell className="font-mono text-xs font-semibold">
                       {q.quotation_number}
+                      <BranchBadge code={q.branch_code} />
                     </TableCell>
                     <TableCell className="font-medium">{q.customer_name}</TableCell>
                     <TableCell className="font-mono text-xs">

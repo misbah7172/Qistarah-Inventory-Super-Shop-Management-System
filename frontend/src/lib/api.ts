@@ -1,3 +1,5 @@
+import { BRANCH_HEADER, getActiveBranch } from "@/lib/branch";
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -20,11 +22,52 @@ export async function apiRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
+  const response = await apiFetch(path, init);
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+/** Response header naming the branches a report covers: branch codes or `all`. */
+export const BRANCH_SCOPE_HEADER = "X-Branch-Scope";
+
+/** GET a report and also return the branch scope it covers (`X-Branch-Scope` header). */
+export async function apiRequestWithScope<T>(
+  path: string
+): Promise<{ data: T; branchScope: string | null }> {
+  const response = await apiFetch(path, {});
+  return {
+    data: (await response.json()) as T,
+    branchScope: response.headers.get(BRANCH_SCOPE_HEADER),
+  };
+}
+
+/** Download a CSV export with the active branch header (a plain link cannot send it). */
+export async function downloadApiFile(path: string, filename: string): Promise<void> {
+  const response = await apiFetch(path, {});
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function apiFetch(path: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
 
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
+  }
+
+  const activeBranch = getActiveBranch();
+  if (activeBranch && !headers.has(BRANCH_HEADER)) {
+    headers.set(BRANCH_HEADER, activeBranch);
   }
 
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
@@ -78,9 +121,5 @@ export async function apiRequest<T>(
     throw new ApiError(message, response.status, payload);
   }
 
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return (await response.json()) as T;
+  return response;
 }

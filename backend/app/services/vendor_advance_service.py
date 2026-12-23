@@ -23,6 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     JournalSourceType,
@@ -55,6 +56,7 @@ from app.services.accounting_service import (
     quantize_money,
 )
 from app.services.audit_service import record_audit
+from app.services.branch_guard import assert_record_in_scope, branch_codes
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -167,6 +169,9 @@ def _reverse_journal(
         .where(JournalLine.journal_entry_id == je_id)
         .order_by(JournalLine.line_no)
     ).all()
+    orig_branch_id = db.scalar(select(JournalEntry.branch_id).where(JournalEntry.id == je_id))
+    if orig_branch_id is None:
+        raise NotFoundError("Journal entry being reversed was not found")
     rev = create_and_post_journal_entry(
         db,
         entry_date=entry_date,
@@ -177,6 +182,7 @@ def _reverse_journal(
                 debit=ln.credit,
                 credit=ln.debit,
                 recipient_id=ln.recipient_id,
+                branch_id=ln.branch_id,
                 description=f"Reversal: {ln.description or ''}".strip(),
             )
             for ln in orig_lines
@@ -186,6 +192,7 @@ def _reverse_journal(
         source_reference=reference,
         reversed_entry_id=je_id,
         actor_id=actor_id,
+        branch_id=orig_branch_id,
         commit=False,
     )
     orig = db.get(JournalEntry, je_id)
@@ -224,10 +231,21 @@ def _application_out(
     )
 
 
+def _assert_advance_in_scope(
+    db: Session, scope: BranchScope, advance_id: uuid.UUID, *, for_write: bool
+) -> None:
+    """404 for advances outside the scope; mutations act only in the advance's branch."""
+    branch_id = db.scalar(select(VendorAdvance.branch_id).where(VendorAdvance.id == advance_id))
+    assert_record_in_scope(
+        scope, branch_id, for_write=for_write, message="Vendor advance not found"
+    )
+
+
 def _advances_out(db: Session, advances: list[VendorAdvance]) -> list[VendorAdvanceOut]:
     if not advances:
         return []
     users = _usernames(db)
+    codes = branch_codes(db)
     acc_ids = {a.payment_account_id for a in advances} | {
         a.refund_account_id for a in advances if a.refund_account_id
     }
@@ -257,6 +275,8 @@ def _advances_out(db: Session, advances: list[VendorAdvance]) -> list[VendorAdva
         out.append(
             VendorAdvanceOut(
                 id=a.id,
+                branch_id=a.branch_id,
+                branch_code=codes.get(a.branch_id, ""),
                 advance_number=a.advance_number,
                 vendor_id=a.vendor_id,
                 vendor_name=a.vendor.name,
@@ -312,7 +332,12 @@ def _load_advances(db: Session, *conditions: object) -> list[VendorAdvance]:
     )
 
 
-def get_advance(db: Session, advance_id: uuid.UUID) -> VendorAdvanceOut:
+def get_advance(
+    db: Session, advance_id: uuid.UUID, *, scope: BranchScope | None = None
+) -> VendorAdvanceOut:
+    """One advance; with a scope (API reads) an advance of another branch is 404."""
+    if scope is not None:
+        _assert_advance_in_scope(db, scope, advance_id, for_write=False)
     rows = _load_advances(db, VendorAdvance.id == advance_id)
     if not rows:
         raise NotFoundError("Vendor advance not found")
@@ -325,8 +350,12 @@ def list_advances(
     vendor_id: uuid.UUID | None = None,
     purchase_order_id: uuid.UUID | None = None,
     available_only: bool = False,
+    scope: BranchScope | None = None,
 ) -> list[VendorAdvanceOut]:
+    """Advances, filtered to the scope's branches when a scope is given (API lists)."""
     conds: list[object] = []
+    if scope is not None:
+        conds.append(scope.clause(VendorAdvance.branch_id))
     if vendor_id is not None:
         conds.append(VendorAdvance.vendor_id == vendor_id)
     if purchase_order_id is not None:
@@ -426,8 +455,12 @@ def po_advance_totals(
     return result
 
 
-def vendor_open_advances(db: Session) -> dict[uuid.UUID, Decimal]:
-    rows = db.execute(
+def vendor_open_advances(
+    db: Session, *, scope: BranchScope | None = None
+) -> dict[uuid.UUID, Decimal]:
+    """Open advance balance per vendor; company-wide unless a scope (user-facing list) is
+    given. The subledger reconciliation always uses the company-wide figure."""
+    stmt = (
         select(
             VendorAdvance.vendor_id,
             func.sum(
@@ -436,7 +469,10 @@ def vendor_open_advances(db: Session) -> dict[uuid.UUID, Decimal]:
         )
         .where(VendorAdvance.status != VendorAdvanceStatus.REVERSED.value)
         .group_by(VendorAdvance.vendor_id)
-    ).all()
+    )
+    if scope is not None:
+        stmt = scope.filter(stmt, VendorAdvance.branch_id)
+    rows = db.execute(stmt).all()
     return {vid: quantize_money(Decimal(v or 0)) for vid, v in rows}
 
 
@@ -465,7 +501,9 @@ def record_advance_locked(
     *,
     actor_id: uuid.UUID,
 ) -> VendorAdvance:
-    """Post an advance for a PO already locked by the caller. Does not commit."""
+    """Post an advance for a PO already locked by the caller. Does not commit.
+
+    The advance belongs to the PO's branch (the caller has checked the PO is in scope)."""
     if po.status not in ADVANCE_PO_STATUSES:
         raise ConflictError(
             f"Advances can only be recorded on ordered or received purchase orders "
@@ -499,6 +537,7 @@ def record_advance_locked(
     adv_date = payload.advance_date or date.today()
     number = next_sequence_codes(db, prefix=ADVANCE_PREFIX, count=1)[0]
     adv_id = uuid.uuid4()
+    doc_branch_id = po.branch_id
     je = create_and_post_journal_entry(
         db,
         entry_date=adv_date,
@@ -523,9 +562,11 @@ def record_advance_locked(
         source_id=str(adv_id),
         source_reference=number,
         actor_id=actor_id,
+        branch_id=doc_branch_id,
         commit=False,
     )
     adv = VendorAdvance(
+        branch_id=doc_branch_id,
         id=adv_id,
         advance_number=number,
         vendor_id=vendor.id,
@@ -567,8 +608,14 @@ def create_advance(
     payload: VendorAdvanceCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> VendorAdvanceOut:
+    # Scope first, so a replayed key cannot return another branch's advance.
+    po_branch_id = db.scalar(select(PurchaseOrder.branch_id).where(PurchaseOrder.id == po_id))
+    assert_record_in_scope(
+        scope, po_branch_id, for_write=True, message="Purchase order not found"
+    )
     req_hash = hash_request_payload({"po": str(po_id), **payload.model_dump(mode="json")})
     cached = acquire_idempotency_guard(
         db, scope="vendor_advance_create", key=idempotency_key, request_hash=req_hash
@@ -609,6 +656,10 @@ def _apply_locked(
 ) -> VendorAdvanceApplication:
     if adv.status != VendorAdvanceStatus.OPEN.value:
         raise ConflictError(f"Advance {adv.advance_number} has nothing left to apply")
+    if bill.branch_id != adv.branch_id:
+        raise ValidationDomainError(
+            f"Bill {bill.bill_number} belongs to another branch than {adv.advance_number}"
+        )
     if bill.vendor_id != adv.vendor_id:
         raise ValidationDomainError(
             f"Bill {bill.bill_number} belongs to another vendor than {adv.advance_number}"
@@ -655,6 +706,7 @@ def _apply_locked(
         source_id=str(app_id),
         source_reference=adv.advance_number,
         actor_id=actor_id,
+        branch_id=adv.branch_id,
         commit=False,
     )
     row = VendorAdvanceApplication(
@@ -692,7 +744,7 @@ def auto_apply_po_advances(
 ) -> Decimal:
     """Apply the bill's PO advances (oldest first) to a just-posted, locked bill.
 
-    Does not commit. Returns the total applied.
+    Only advances of the bill's branch are used. Does not commit. Returns the total applied.
     """
     if bill.purchase_order_id is None or bill.status not in PAYABLE_BILL_STATUSES:
         return ZERO
@@ -701,6 +753,7 @@ def auto_apply_po_advances(
         .where(
             VendorAdvance.purchase_order_id == bill.purchase_order_id,
             VendorAdvance.vendor_id == bill.vendor_id,
+            VendorAdvance.branch_id == bill.branch_id,
             VendorAdvance.status == VendorAdvanceStatus.OPEN.value,
         )
         .order_by(VendorAdvance.advance_date.asc(), VendorAdvance.created_at.asc())
@@ -726,7 +779,13 @@ def apply_advance(
     payload: VendorAdvanceApplyRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorAdvanceOut:
+    _assert_advance_in_scope(db, scope, advance_id, for_write=True)
+    bill_branch_id = db.scalar(select(VendorBill.branch_id).where(VendorBill.id == payload.bill_id))
+    assert_record_in_scope(
+        scope, bill_branch_id, for_write=True, message="Vendor bill not found"
+    )
     bill = db.scalar(select(VendorBill).where(VendorBill.id == payload.bill_id).with_for_update())
     if bill is None:
         raise NotFoundError("Vendor bill not found")
@@ -747,7 +806,7 @@ def apply_advance(
         actor_id=actor_id,
     )
     db.commit()
-    return get_advance(db, advance_id)
+    return get_advance(db, advance_id, scope=scope)
 
 
 def reverse_application(
@@ -756,10 +815,17 @@ def reverse_application(
     payload: VendorAdvanceApplicationReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorAdvanceOut:
     row = db.get(VendorAdvanceApplication, application_id)
     if row is None:
         raise NotFoundError("Advance application not found")
+    adv_branch_id = db.scalar(
+        select(VendorAdvance.branch_id).where(VendorAdvance.id == row.advance_id)
+    )
+    assert_record_in_scope(
+        scope, adv_branch_id, for_write=True, message="Advance application not found"
+    )
     bill = db.scalar(select(VendorBill).where(VendorBill.id == row.bill_id).with_for_update())
     adv = db.scalar(
         select(VendorAdvance).where(VendorAdvance.id == row.advance_id).with_for_update()
@@ -805,7 +871,7 @@ def reverse_application(
         },
     )
     db.commit()
-    return get_advance(db, adv.id)
+    return get_advance(db, adv.id, scope=scope)
 
 
 # ------------------------------------------------------------------ refund / reverse
@@ -817,7 +883,9 @@ def refund_advance(
     payload: VendorAdvanceRefundRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorAdvanceOut:
+    _assert_advance_in_scope(db, scope, advance_id, for_write=True)
     adv = db.scalar(
         select(VendorAdvance).where(VendorAdvance.id == advance_id).with_for_update()
     )
@@ -857,6 +925,7 @@ def refund_advance(
         source_id=str(adv.id),
         source_reference=adv.advance_number,
         actor_id=actor_id,
+        branch_id=adv.branch_id,
         commit=False,
     )
     adv.amount_refunded = quantize_money(adv.amount_refunded + amount)
@@ -875,7 +944,7 @@ def refund_advance(
         details={"advance_number": adv.advance_number, "amount": str(amount)},
     )
     db.commit()
-    return get_advance(db, adv.id)
+    return get_advance(db, adv.id, scope=scope)
 
 
 def reverse_advance(
@@ -884,7 +953,9 @@ def reverse_advance(
     payload: VendorAdvanceReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
 ) -> VendorAdvanceOut:
+    _assert_advance_in_scope(db, scope, advance_id, for_write=True)
     adv = db.scalar(
         select(VendorAdvance).where(VendorAdvance.id == advance_id).with_for_update()
     )
@@ -920,4 +991,5 @@ def reverse_advance(
         details={"advance_number": adv.advance_number, "reason": adv.reversal_reason},
     )
     db.commit()
-    return get_advance(db, adv.id)
+    return get_advance(db, adv.id, scope=scope)
+

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
+import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { Alert } from "@/components/ui/alert";
@@ -229,6 +230,7 @@ export function SalesReturnsPage() {
                   <TableRow key={ret.id}>
                     <TableCell className="font-mono text-xs font-semibold">
                       {ret.return_number}
+                      <BranchBadge code={ret.branch_code} />
                     </TableCell>
                     <TableCell>
                       <div className="font-medium">{ret.customer_name}</div>

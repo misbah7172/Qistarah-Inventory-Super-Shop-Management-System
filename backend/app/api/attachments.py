@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ValidationDomainError
@@ -33,9 +33,10 @@ router = APIRouter(prefix="/attachments", tags=["attachments"])
 @router.get("/folders", response_model=list[FolderMonthOut])
 def list_folders_endpoint(
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[FolderMonthOut]:
-    return list_folders(db, actor_role=current_user.role)
+    return list_folders(db, actor_role=current_user.role, scope=scope)
 
 
 @router.get("/browse", response_model=list[AttachmentOut])
@@ -44,6 +45,7 @@ def browse_folder_endpoint(
     party_type: AttachmentPartyType = Query(...),  # noqa: B008
     party_name: str | None = Query(default=None, max_length=160),
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AttachmentOut]:
     return browse_folder(
@@ -52,6 +54,7 @@ def browse_folder_endpoint(
         party_type=party_type,
         party_name=party_name,
         actor_role=current_user.role,
+        scope=scope,
     )
 
 
@@ -60,10 +63,15 @@ def list_document_attachments_endpoint(
     entity_type: AttachmentEntityType,
     entity_id: uuid.UUID,
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AttachmentOut]:
     return list_attachments(
-        db, entity_type=entity_type, entity_id=entity_id, actor_role=current_user.role
+        db,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        actor_role=current_user.role,
+        scope=scope,
     )
 
 
@@ -77,6 +85,7 @@ def upload_document_attachment_endpoint(
     entity_id: uuid.UUID,
     file: UploadFile = File(...),  # noqa: B008
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AttachmentOut:
     limit = get_settings().attachment_max_upload_mb * 1024 * 1024
@@ -93,6 +102,7 @@ def upload_document_attachment_endpoint(
         data=data,
         actor_id=current_user.id,
         actor_role=current_user.role,
+        scope=scope,
     )
 
 
@@ -101,9 +111,12 @@ def download_attachment_endpoint(
     attachment_id: uuid.UUID,
     download: bool = False,
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> FileResponse:
-    path, att = get_attachment_file(db, attachment_id, actor_role=current_user.role)
+    path, att = get_attachment_file(
+        db, attachment_id, actor_role=current_user.role, scope=scope
+    )
     name = f"{att.document_number}{path.suffix}"
     disposition = "attachment" if download else "inline"
     return FileResponse(
@@ -121,8 +134,9 @@ def download_attachment_endpoint(
 def delete_attachment_endpoint(
     attachment_id: uuid.UUID,
     current_user: User = Depends(require_permission("documents:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
     delete_attachment(
-        db, attachment_id, actor_id=current_user.id, actor_role=current_user.role
+        db, attachment_id, actor_id=current_user.id, actor_role=current_user.role, scope=scope
     )

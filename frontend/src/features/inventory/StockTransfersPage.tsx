@@ -50,6 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { resolveWriteBranch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import type {
   Balance,
@@ -59,6 +60,7 @@ import type {
   PaginatedResponse,
   SerialUnit,
   StockTransferOut,
+  TransferDestinationOut,
   TransferReconciliationOut,
 } from "@/types/api";
 
@@ -85,7 +87,9 @@ function transferStatusBadge(
 }
 
 export function StockTransfersPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, defaultBranchId, branches, canViewAllBranches } = useAuth();
+  // Dispatch/cancel belong to the source branch, receive/shortfall to the destination branch.
+  const writeBranchId = resolveWriteBranch(defaultBranchId);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
@@ -137,10 +141,18 @@ export function StockTransfersPage() {
   const locations = locationsQuery.data ?? [];
   const mainLoc = locations.find((l) => l.code === "MAIN") ?? locations[0];
   const effectiveSourceLocId = sourceLocId || mainLoc?.id || "";
+  // Destinations span every active branch (inter-branch transfers); /locations is
+  // limited to the active branch. Keyed under "locations" so quick-add refreshes it.
+  const destinationsQuery = useQuery({
+    queryKey: ["locations", "transfer-destinations"],
+    queryFn: () => apiRequest<TransferDestinationOut[]>("/transfers/destinations"),
+    enabled: canTransfer,
+  });
+  const destinations = destinationsQuery.data ?? [];
   const effectiveDestLocId =
     destLocId && destLocId !== effectiveSourceLocId
       ? destLocId
-      : (locations.find((l) => l.id !== effectiveSourceLocId)?.id ?? "");
+      : (destinations.find((d) => d.id !== effectiveSourceLocId)?.id ?? "");
 
   const transfersQuery = useQuery({
     queryKey: ["transfers"],
@@ -150,6 +162,8 @@ export function StockTransfersPage() {
   const reconQuery = useQuery({
     queryKey: ["transfers", "reconcile"],
     queryFn: () => apiRequest<TransferReconciliationOut>("/transfers/reconcile"),
+    // Company-wide check: needs branches:all (the endpoint is 403 otherwise).
+    enabled: canViewAllBranches,
   });
 
   const itemsQuery = useQuery({
@@ -569,6 +583,7 @@ export function StockTransfersPage() {
             <CardTitle className="font-mono text-2xl">{openTransitCount}</CardTitle>
           </CardHeader>
         </Card>
+        {canViewAllBranches && (
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>1210 In-Transit GL Balance</CardDescription>
@@ -577,12 +592,14 @@ export function StockTransfersPage() {
             </CardTitle>
           </CardHeader>
         </Card>
+        )}
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Completed Transfers</CardDescription>
             <CardTitle className="font-mono text-2xl">{completedCount}</CardTitle>
           </CardHeader>
         </Card>
+        {canViewAllBranches && (
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Subledger vs 1210 GL Check</CardDescription>
@@ -597,8 +614,30 @@ export function StockTransfersPage() {
                 </Badge>
               )}
             </CardTitle>
+            {recon && (
+              <p className="pt-1 text-xs text-muted-foreground">
+                Inter-branch clearing (1495) total:{" "}
+                <span className="font-mono">
+                  {formatCurrency(recon.interbranch_clearing_total, symbol)}
+                </span>
+                {Object.entries(recon.interbranch_clearing_by_branch).length > 0 && (
+                  <>
+                    {" "}
+                    (
+                    {Object.entries(recon.interbranch_clearing_by_branch)
+                      .map(
+                        ([branchId, amount]) =>
+                          `${branches.find((b) => b.id === branchId)?.code ?? "?"} ${formatCurrency(amount, symbol)}`
+                      )
+                      .join(", ")}
+                    )
+                  </>
+                )}
+              </p>
+            )}
           </CardHeader>
         </Card>
+        )}
       </div>
 
       {banner && <Alert variant={banner.kind}>{banner.text}</Alert>}
@@ -637,6 +676,8 @@ export function StockTransfersPage() {
               const canCancel =
                 tr.status === "draft" ||
                 (tr.status === "in_transit" && tr.receipts.length === 0);
+              const isSourceBranch = writeBranchId === tr.source_branch_id;
+              const isDestBranch = writeBranchId === tr.dest_branch_id;
 
               return (
                 <Card key={tr.id}>
@@ -658,6 +699,13 @@ export function StockTransfersPage() {
                             <ArrowRight className="h-3 w-3" />
                             {tr.dest_location_code}
                           </span>
+                          {tr.source_branch_code && (
+                            <Badge variant="outline" className="text-xs" title="Branches">
+                              {tr.source_branch_code === tr.dest_branch_code
+                                ? tr.source_branch_code
+                                : `${tr.source_branch_code} → ${tr.dest_branch_code}`}
+                            </Badge>
+                          )}
                           <span className="text-xs text-muted-foreground">
                             {tr.transfer_date}
                           </span>
@@ -673,7 +721,7 @@ export function StockTransfersPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {canTransfer && tr.status === "draft" && (
+                        {canTransfer && isSourceBranch && tr.status === "draft" && (
                           <Button
                             size="sm"
                             disabled={dispatchMut.isPending}
@@ -684,6 +732,7 @@ export function StockTransfersPage() {
                           </Button>
                         )}
                         {canTransfer &&
+                          isDestBranch &&
                           hasRemaining &&
                           (tr.status === "in_transit" ||
                             tr.status === "partially_received") && (
@@ -696,6 +745,7 @@ export function StockTransfersPage() {
                             </Button>
                           )}
                         {canCloseShortfall &&
+                          isDestBranch &&
                           hasRemaining &&
                           (tr.status === "in_transit" ||
                             tr.status === "partially_received") && (
@@ -712,7 +762,7 @@ export function StockTransfersPage() {
                               Close Shortfall
                             </Button>
                           )}
-                        {canTransfer && canCancel && (
+                        {canTransfer && isSourceBranch && canCancel && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -856,11 +906,11 @@ export function StockTransfersPage() {
                   value={effectiveDestLocId}
                   onChange={(v) => setDestLocId(v)}
                 >
-                  {locations
-                    .filter((l) => l.id !== effectiveSourceLocId)
-                    .map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {loc.code} — {loc.name}
+                  {destinations
+                    .filter((d) => d.id !== effectiveSourceLocId)
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.branch_code} · {d.code} — {d.name}
                       </option>
                     ))}
                 </LocationQuickAddSelect>
