@@ -135,7 +135,7 @@ def test_recurring_service_item_qr_and_subscription_crud(
             "service_item_id": semi_resp.json()["id"],
             "party_name": "Cloudflare Vendor",
             "direction": "vendor",
-            "reference_label": "qistara.tech",
+            "reference_label": "qistarah.tech",
             "start_date": (today - timedelta(days=170)).isoformat(),
             "next_renewal_date": (today + timedelta(days=10)).isoformat(),
         },

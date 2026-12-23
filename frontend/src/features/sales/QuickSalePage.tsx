@@ -473,7 +473,7 @@ export function QuickSalePage() {
           {receipt && (
             <div ref={receiptRef} className="space-y-3 font-mono text-sm">
               <div className="text-center">
-                <div className="font-bold">Qistara Tech</div>
+                <div className="font-bold">Qistarah Tech</div>
                 <div>Sales Receipt</div>
                 <div className="text-xs">
                   {receipt.invoice.invoice_number} · {receipt.payment.payment_number}

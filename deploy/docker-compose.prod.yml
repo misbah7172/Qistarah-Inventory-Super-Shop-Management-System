@@ -1,10 +1,10 @@
-# Qistara Inventory - production stack from prebuilt images on Docker Hub (misbah7172/qistara).
+# Qistarah Inventory - production stack from prebuilt images on Docker Hub (misbah7172/qistarah).
 #
 # Needs only this file and a .env next to it (copy .env.example, set strong values).
 #
 # FIRST DEPLOYMENT ONLY (fresh, empty database):
-#   docker volume create qistara_pgdata
-#   docker volume create qistara_attachments
+#   docker volume create qistarah_pgdata
+#   docker volume create qistarah_attachments
 #   docker compose -f docker-compose.prod.yml up -d
 #   docker compose -f docker-compose.prod.yml exec backend \
 #     python -m app.cli create-admin --username admin --email admin@example.com \
@@ -15,23 +15,23 @@
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# The database lives in the external volume `qistara_pgdata` and uploaded invoice images in
-# `qistara_attachments`. Compose never creates or deletes them, so `down`, `down -v`,
+# The database lives in the external volume `qistarah_pgdata` and uploaded invoice images in
+# `qistarah_attachments`. Compose never creates or deletes them, so `down`, `down -v`,
 # re-deploys or moving this folder cannot wipe the data; if a volume is missing, startup fails
 # instead of silently starting empty. Back up BOTH: COMPOSE_FILE=docker-compose.prod.yml backup.sh
 # Postgres is NOT published to the host/internet - only the backend can reach it.
 # Set IMAGE_SUFFIX=-6b9bba0 (a commit) in .env to pin a release; empty = newest build.
 
 # Fixed project name: container/network names don't depend on the folder name.
-name: qistara
+name: qistarah
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-qistara_inventory}
-      POSTGRES_USER: ${POSTGRES_USER:-qistara}
+      POSTGRES_DB: ${POSTGRES_DB:-qistarah_inventory}
+      POSTGRES_USER: ${POSTGRES_USER:-qistarah}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -42,16 +42,16 @@ services:
       retries: 10
 
   backend:
-    image: misbah7172/qistara:backend${IMAGE_SUFFIX:-}
+    image: misbah7172/qistarah:backend${IMAGE_SUFFIX:-}
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      APP_NAME: ${APP_NAME:-Qistara Inventory}
+      APP_NAME: ${APP_NAME:-Qistarah Inventory}
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-qistara}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qistara_inventory}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-qistarah}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qistarah_inventory}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
@@ -74,7 +74,7 @@ services:
       retries: 5
 
   web:
-    image: misbah7172/qistara:web${IMAGE_SUFFIX:-}
+    image: misbah7172/qistarah:web${IMAGE_SUFFIX:-}
     restart: unless-stopped
     depends_on:
       backend:
@@ -92,9 +92,9 @@ services:
 volumes:
   pgdata:
     external: true
-    name: qistara_pgdata
+    name: qistarah_pgdata
   attachments:
     external: true
-    name: qistara_attachments
+    name: qistarah_attachments
   caddy_data:
   caddy_config:

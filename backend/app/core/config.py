@@ -19,7 +19,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = Field(default="Qistara Inventory", alias="APP_NAME")
+    app_name: str = Field(default="Qistarah Inventory", alias="APP_NAME")
     app_env: Literal["development", "test", "production"] = Field(
         default="development", alias="APP_ENV"
     )
@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
     database_url: str = Field(
-        default="postgresql+psycopg://qistara:change-me-in-production@localhost:5432/qistara_inventory",
+        default="postgresql+psycopg://qistarah:change-me-in-production@localhost:5432/qistarah_inventory",
         alias="DATABASE_URL",
     )
 

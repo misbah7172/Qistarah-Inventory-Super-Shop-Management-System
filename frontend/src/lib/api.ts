@@ -28,7 +28,7 @@ export async function apiRequest<T>(
   }
 
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-    const csrfToken = readCookie("qistara_csrf");
+    const csrfToken = readCookie("qistarah_csrf");
     if (csrfToken && !headers.has("X-CSRF-Token")) {
       headers.set("X-CSRF-Token", csrfToken);
     }

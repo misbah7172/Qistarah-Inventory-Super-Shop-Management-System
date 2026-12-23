@@ -31,7 +31,7 @@ export const PRODUCT_SPEC_PRESETS: SpecPreset[] = [
 export const SERVICE_SPEC_PRESETS: SpecPreset[] = [
   { key: "Reference URL", placeholder: "https://provider.com/service" },
   { key: "Portal URL", placeholder: "https://panel.provider.com" },
-  { key: "Domain Name", placeholder: "e.g. qistara.tech" },
+  { key: "Domain Name", placeholder: "e.g. qistarah.tech" },
   { key: "Service Tier", placeholder: "e.g. Pro / Enterprise" },
   { key: "SLA", placeholder: "e.g. 99.9% Uptime / 4h Response" },
   { key: "Support URL", placeholder: "https://support.provider.com" },

@@ -8,7 +8,7 @@ from app.services.auth_service import create_user
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Qistara Inventory CLI")
+    parser = argparse.ArgumentParser(description="Qistarah Inventory CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     admin_cmd = subparsers.add_parser("create-admin", help="Create an admin user")

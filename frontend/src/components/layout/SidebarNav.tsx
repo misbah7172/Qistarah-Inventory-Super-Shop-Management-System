@@ -212,7 +212,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const STORAGE_KEY = "qistara.sidebar.openGroups";
+const STORAGE_KEY = "qistarah.sidebar.openGroups";
 
 function isItemActive(item: NavItem, pathname: string): boolean {
   if (item.to === "/") return pathname === "/";

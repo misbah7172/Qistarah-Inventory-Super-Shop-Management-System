@@ -1,4 +1,4 @@
-# Qistara Inventory — Simple User Guide
+# Qistarah Inventory — Simple User Guide
 
 This guide explains how to use every part of the platform in simple, everyday language.
 
@@ -432,4 +432,4 @@ Click a folder to see its files; click a file to open it, or its number to open 
 
 **Who sees what:** everyone with access to bills (`payables`), expenses or sales invoices sees those documents' files; uploading and removing needs the matching write permission. Removing a file hides it everywhere but keeps it on the server for the audit log.
 
-**Server & backups:** files live in the `attachments` Docker volume (`qistara_attachments` on the production server: create it once with `docker volume create qistara_attachments`). The backup scripts now save a `qistara_attachments_<date>.tar.gz` next to the database dump; restore it with `docker compose exec -T backend tar xzf - -C /app/data < qistara_attachments_<date>.tar.gz`.
+**Server & backups:** files live in the `attachments` Docker volume (`qistarah_attachments` on the production server: create it once with `docker volume create qistarah_attachments`). The backup scripts now save a `qistarah_attachments_<date>.tar.gz` next to the database dump; restore it with `docker compose exec -T backend tar xzf - -C /app/data < qistarah_attachments_<date>.tar.gz`.

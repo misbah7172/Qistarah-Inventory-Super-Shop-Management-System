@@ -1,14 +1,14 @@
-# CLAUDE.md — Qistara Inventory
+# CLAUDE.md — Qistarah Inventory
 
 Guidance for Claude Code in this repo. Current state, open work and next steps: **`docs/HANDOVER.md`**.
 
 ## What this is
 
-Qistara Inventory — internal, **single-company** inventory / light-ERP system for Qistara Tech: item catalogue, BOMs, manufacturing & disassembly with serial genealogy, barcodes & label printing, stock ledger with warehouse WAC and in-transit transfers, shipments, purchase orders, sales (quotations, sales invoices, customer payments, sales returns, quick sale), and accounting (GL, AP, AR, banking reconciliation, fixed assets & depreciation, recurring templates, financial statements and reports). Original specs (historical, not current truth): `qistara-inventory-prompt.md` (core app) and `writing-block.md` (shipments). User manual: `USER_GUIDE.md`.
+Qistarah Inventory — internal, **single-company** inventory / light-ERP system for Qistarah Tech: item catalogue, BOMs, manufacturing & disassembly with serial genealogy, barcodes & label printing, stock ledger with warehouse WAC and in-transit transfers, shipments, purchase orders, sales (quotations, sales invoices, customer payments, sales returns, quick sale), and accounting (GL, AP, AR, banking reconciliation, fixed assets & depreciation, recurring templates, financial statements and reports). Original specs (historical, not current truth): `qistarah-inventory-prompt.md` (core app) and `writing-block.md` (shipments). User manual: `USER_GUIDE.md`.
 
 ## Stack
 
-- **Backend:** Python ≥3.12 (host 3.13), FastAPI, Pydantic v2, SQLAlchemy 2.x **sync** (`Session`), Alembic, psycopg 3, PostgreSQL 16. Cookie-session auth (`qistara_session`, HttpOnly) + double-submit CSRF (`qistara_csrf` cookie → `X-CSRF-Token` header); Argon2id hashes. No JWT.
+- **Backend:** Python ≥3.12 (host 3.13), FastAPI, Pydantic v2, SQLAlchemy 2.x **sync** (`Session`), Alembic, psycopg 3, PostgreSQL 16. Cookie-session auth (`qistarah_session`, HttpOnly) + double-submit CSRF (`qistarah_csrf` cookie → `X-CSRF-Token` header); Argon2id hashes. No JWT.
 - **Frontend:** React 18 + TypeScript (strict) + Vite 6 + Tailwind + shadcn/ui (Radix) + React Router 7 + TanStack Query 5 + React Hook Form + Zod. `pnpm`. No frontend test runner configured (typecheck / lint / build only).
 - **Ops:** Docker Compose (`postgres` + `backend` + Caddy serving `frontend/dist` and proxying `/api/*`), backup scripts in `deploy/backup/`.
 
@@ -53,11 +53,11 @@ docs/SESSION-NOTES.md      continuation brief from the 2026-12-21 setup session 
 uv sync --dev
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000     # docs at http://127.0.0.1:8000/docs
-uv run pytest -q            # needs Postgres up; uses DB qistara_inventory_test from root .env
+uv run pytest -q            # needs Postgres up; uses DB qistarah_inventory_test from root .env
 uv run pytest tests/test_payables.py -q             # targeted
 uv run ruff check .         # line-length 100, rules E,F,I,B,UP
 uv run mypy app             # strict
-uv run python -m app.cli create-admin --username admin --email admin@qistara.local --full-name "Admin User" --password "<pw>"
+uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<pw>"
 uv run python -m app.seed_demo                      # demo data (idempotent)
 
 # Frontend (run from frontend/)
@@ -95,7 +95,7 @@ docker compose up --build -d   # caddy :80, backend internal :8000, postgres hos
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active admin exists; sole active admin self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.
 - **Frontend:** API calls only through `apiRequest` (`@/lib/api`); server state via TanStack Query; forms RHF + Zod; money via `lib/currency.ts`; CSV export `lib/csvExport.ts`; print via `lib/printHtml.ts`; permission-gated buttons via `useAuth().hasPermission("x:y")`. Pages are large (600–1500 lines) — read ranges, not whole files.
-- **Backend tests:** `tests/conftest.py` drops/recreates `public` schema of `qistara_inventory_test`, runs Alembic `head`, truncates tables before each test. Fixtures: `db_session`, `client` (sync `TestClient`, `get_db` overridden), helpers `make_user(db, username=..., role=UserRole.X)` and `login_client(client, username)` → `{"X-CSRF-Token": ...}` headers. Mirror the phase test closest to your change: `tests/test_erp_phase2_purchasing_ap_expenses.py`, `test_erp_phase3_sales_ar_quotations.py`, `test_erp_phase4_transfers_adjustments.py`, `test_erp_phase5_banking.py`, `test_erp_phase5_recurring.py`, `test_erp_phase5_fixed_assets.py`, `test_erp_phase6_reports_quick_sale.py`, `test_erp_review_fixes.py`.
+- **Backend tests:** `tests/conftest.py` drops/recreates `public` schema of `qistarah_inventory_test`, runs Alembic `head`, truncates tables before each test. Fixtures: `db_session`, `client` (sync `TestClient`, `get_db` overridden), helpers `make_user(db, username=..., role=UserRole.X)` and `login_client(client, username)` → `{"X-CSRF-Token": ...}` headers. Mirror the phase test closest to your change: `tests/test_erp_phase2_purchasing_ap_expenses.py`, `test_erp_phase3_sales_ar_quotations.py`, `test_erp_phase4_transfers_adjustments.py`, `test_erp_phase5_banking.py`, `test_erp_phase5_recurring.py`, `test_erp_phase5_fixed_assets.py`, `test_erp_phase6_reports_quick_sale.py`, `test_erp_review_fixes.py`.
 
 ## Invariants — never break
 
@@ -119,10 +119,10 @@ docker compose up --build -d   # caddy :80, backend internal :8000, postgres hos
 
 ## Gotchas
 
-- Host PostgreSQL is on **port 5433** (`.env` → `POSTGRES_PORT=5433`, `DATABASE_URL=...@localhost:5433/qistara_inventory`) because 5432 is used by another project. Never hardcode 5432.
-- `pytest` drops and recreates the `public` schema of `qistara_inventory_test` on session start — never point `DATABASE_URL` at real data when testing.
+- Host PostgreSQL is on **port 5433** (`.env` → `POSTGRES_PORT=5433`, `DATABASE_URL=...@localhost:5433/qistarah_inventory`) because 5432 is used by another project. Never hardcode 5432.
+- `pytest` drops and recreates the `public` schema of `qistarah_inventory_test` on session start — never point `DATABASE_URL` at real data when testing.
 - Backend on host reads the repo-root `.env`; containers get env from `docker-compose.yml`. `.env` is gitignored — never print or commit secrets.
 - Full stack Docker containers may already be running (`docker ps`): caddy `:80`, backend `:8000` internal, postgres `:5433` host.
-- **Dev DB is at Alembic head `a9b4c7d6e380` (phase 22)** as last verified on 2026-12-21. Another session may still be editing the repo: check `git status` / `git log` before building on fresh changes. Never run pytest while another session may be testing — both runs drop/recreate the `public` schema of the shared `qistara_inventory_test` DB, causing `UndefinedTable`/deadlock failures.
+- **Dev DB is at Alembic head `a9b4c7d6e380` (phase 22)** as last verified on 2026-12-21. Another session may still be editing the repo: check `git status` / `git log` before building on fresh changes. Never run pytest while another session may be testing — both runs drop/recreate the `public` schema of the shared `qistarah_inventory_test` DB, causing `UndefinedTable`/deadlock failures.
 - `No frontend tests / no CI` exist yet. The Starlette/httpx and Alembic warnings in pytest output are harmless.
-- `qistara-inventory-prompt.md` and `writing-block.md` are original specs (historical). Code + `USER_GUIDE.md` are current truth.
+- `qistarah-inventory-prompt.md` and `writing-block.md` are original specs (historical). Code + `USER_GUIDE.md` are current truth.

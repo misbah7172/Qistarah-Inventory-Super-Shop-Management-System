@@ -1108,7 +1108,7 @@ wheels = [
 ]
 
 [[package]]
-name = "qistara-inventory-backend"
+name = "qistarah-inventory-backend"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

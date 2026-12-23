@@ -9,8 +9,8 @@ from pwdlib import PasswordHash
 
 from app.core.config import get_settings
 
-SESSION_COOKIE_NAME = "qistara_session"
-CSRF_COOKIE_NAME = "qistara_csrf"
+SESSION_COOKIE_NAME = "qistarah_session"
+CSRF_COOKIE_NAME = "qistarah_csrf"
 
 _password_hasher = PasswordHash.recommended()
 

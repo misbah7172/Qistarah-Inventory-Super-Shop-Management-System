@@ -126,7 +126,7 @@ class ShipmentCreateRequest(BaseModel):
     address_id: uuid.UUID | None = None
     custom_recipient: ShipmentAddressSnapshotInput | None = None
     source_location_id: uuid.UUID | None = None
-    origin_address: str = Field(default="Qistara Warehouse", max_length=500)
+    origin_address: str = Field(default="Qistarah Warehouse", max_length=500)
     courier_name: str | None = Field(default=None, max_length=128)
     tracking_number: str | None = Field(default=None, max_length=128)
     shipment_date: date | None = None

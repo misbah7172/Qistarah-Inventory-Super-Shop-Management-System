@@ -1,4 +1,4 @@
-"""Idempotent demo dataset seeder covering all Qistara Inventory workflows."""
+"""Idempotent demo dataset seeder covering all Qistarah Inventory workflows."""
 
 from datetime import date, timedelta
 from decimal import Decimal
@@ -256,7 +256,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Custom Control Core Module",
             item_type=ItemType.CUSTOM_MODULE,
             category_id=cat_mod.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("3"),
             selling_price=Decimal("55.00"),
@@ -267,7 +267,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Custom Power & Display Module",
             item_type=ItemType.CUSTOM_MODULE,
             category_id=cat_mod.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("2"),
             selling_price=Decimal("48.00"),
@@ -278,7 +278,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Custom Multi-Sensor Pod",
             item_type=ItemType.CUSTOM_MODULE,
             category_id=cat_mod.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("2"),
             selling_price=Decimal("39.00"),
@@ -289,7 +289,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Automated Monitoring Machine Pro",
             item_type=ItemType.FINISHED_DEVICE,
             category_id=cat_mch.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("2"),
             selling_price=Decimal("220.00"),
@@ -301,7 +301,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Compact Field Machine Lite",
             item_type=ItemType.FINISHED_DEVICE,
             category_id=cat_mch.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("2"),
             selling_price=Decimal("145.00"),
@@ -312,7 +312,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
             name="Multi-Sensor Master Hub",
             item_type=ItemType.FINISHED_DEVICE,
             category_id=cat_mch.id,
-            brand="Qistara",
+            brand="Qistarah",
             unit_of_measure="pcs",
             min_stock_threshold=Decimal("1"),
             selling_price=Decimal("260.00"),

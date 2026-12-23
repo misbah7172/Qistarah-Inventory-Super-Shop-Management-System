@@ -1,28 +1,28 @@
-# HANDOVER.md — Qistara Inventory
+# HANDOVER.md — Qistarah Inventory
 
 > Living handover doc. Update it whenever project state or priorities change. Keep it factual and current: stale notes are worse than none.
 > Detailed rules for working in this repo live in `../CLAUDE.md`.
 
-**Last updated:** 2026-12-21 (evening) · **Handed over from:** Antigravity (Gemini) → Claude Code · **Repo:** `D:\Qistara_Tech`
+**Last updated:** 2026-12-21 (evening) · **Handed over from:** Antigravity (Gemini) → Claude Code · **Repo:** `D:\Qistarah_Tech`
 
 > **The repo was moving concurrently.** Another session committed ERP Phases 5b, 5c, 6, the demo seed and inline quick-add while this doc was refreshed. Re-check `git log --oneline -10` and `git status --short` before relying on details below.
 
 ## 1. What this is
 
-Qistara Inventory is Qistara Tech's internal, **single-company** inventory and light-ERP web app. It tracks a catalogue of components, custom modules, factory modules, finished devices and services; runs BOMs, manufacturing/assembly/disassembly with serial genealogy, barcodes and label printing, a stock ledger with per-warehouse weighted-average cost and in-transit warehouse transfers, shipments and returns, purchase orders and receiving, sales (quotations, sales invoices, customer receipts, sales returns, quick sale), and accounting (chart of accounts, journals, fiscal periods, opening balances, accounts payable, accounts receivable, banking & statement reconciliation, fixed assets & depreciation, recurring templates, financial statements and reports).
+Qistarah Inventory is Qistarah Tech's internal, **single-company** inventory and light-ERP web app. It tracks a catalogue of components, custom modules, factory modules, finished devices and services; runs BOMs, manufacturing/assembly/disassembly with serial genealogy, barcodes and label printing, a stock ledger with per-warehouse weighted-average cost and in-transit warehouse transfers, shipments and returns, purchase orders and receiving, sales (quotations, sales invoices, customer receipts, sales returns, quick sale), and accounting (chart of accounts, journals, fiscal periods, opening balances, accounts payable, accounts receivable, banking & statement reconciliation, fixed assets & depreciation, recurring templates, financial statements and reports).
 
 It is **not multi-tenant** (no company/organisation scoping).
 
 ## 2. Current state (verified 2026-12-21 at commit `f8f218a`)
 
-- **Git:** branch **`feat/erp-phase6-reports`** at `f8f218a` (`feat(ui): inline "+ Add new" in master-data dropdowns`), in sync with `origin/feat/erp-phase6-reports`, **18 commits ahead of `main`** (`b743951`), not merged. Earlier branches `feat/erp-phase1-*`, `feat/erp-phase2-*`, `feat/erp-phase3-sales-ar-quotations`, `feat/erp-phase4-transfers-adjustments`, `feat/erp-phase5-banking-recurring-fixed-assets`, `fix/erp-review-ledger-integrity`, `feat/item-clone-workflow`, `feat/inline-adds-and-stock-adjustment` are pushed to `origin`. Remote: `github.com/misbah7172/Qistara-Inventory-Management-System`.
+- **Git:** branch **`feat/erp-phase6-reports`** at `f8f218a` (`feat(ui): inline "+ Add new" in master-data dropdowns`), in sync with `origin/feat/erp-phase6-reports`, **18 commits ahead of `main`** (`b743951`), not merged. Earlier branches `feat/erp-phase1-*`, `feat/erp-phase2-*`, `feat/erp-phase3-sales-ar-quotations`, `feat/erp-phase4-transfers-adjustments`, `feat/erp-phase5-banking-recurring-fixed-assets`, `fix/erp-review-ledger-integrity`, `feat/item-clone-workflow`, `feat/inline-adds-and-stock-adjustment` are pushed to `origin`. Remote: `github.com/misbah7172/Qistarah-Inventory-Management-System`.
 - **Docs branch:** `CLAUDE.md`, `docs/HANDOVER.md`, `docs/SESSION-NOTES.md` are committed on `docs/claude-code-handover` (branched from `feat/erp-phase6-reports`), not merged.
 - **Commits on this branch after Phase 5a (`223b9ce`):** `b783ce8` Phase 5b recurring templates; `8cc536d` Phase 5c fixed assets & depreciation; `bdee706` sidebar scroll fix; `a2316b4` gate scheduled recurring runs on owner status + harden CSV exports; `4bdd545` Phase 6 financial statements, aging, sales/purchase reports and Quick Sale; `e143f57` demo seed; `f8f218a` inline "+ Add new" quick-add in master-data dropdowns.
-- **Schema:** **20** Alembic migrations (through phase 22, fixed assets). Code head = **`a9b4c7d6e380`** (phase 22). **Dev DB `qistara_inventory` is at head `a9b4c7d6e380`** (verified with `uv run alembic current`).
-- **Docker stack:** running — `qistara_tech-postgres-1` (postgres:16-alpine, host **5433**→5432), `qistara_tech-backend-1` (internal :8000, healthy), `qistara_tech-caddy-1` (:80/:443).
+- **Schema:** **20** Alembic migrations (through phase 22, fixed assets). Code head = **`a9b4c7d6e380`** (phase 22). **Dev DB `qistarah_inventory` is at head `a9b4c7d6e380`** (verified with `uv run alembic current`).
+- **Docker stack:** running — `qistarah_tech-postgres-1` (postgres:16-alpine, host **5433**→5432), `qistarah_tech-backend-1` (internal :8000, healthy), `qistarah_tech-caddy-1` (:80/:443).
 - **Backend checks:** **26** test files, **57** test functions. No clean full-suite result for Phases 3–6 is recorded in this handover (the last recorded clean full run was 39 passed at Phase 2; a run during Phase 5b collided with another session's pytest and was invalid). Ruff/mypy results not recorded. Run `uv run pytest -q`, `uv run ruff check .`, `uv run mypy app` when the repo is quiet.
 - **Frontend checks:** `pnpm typecheck` was clean at Phase 2; `pnpm lint`/`pnpm build` not re-run/recorded since. No frontend test runner and no CI workflows exist.
-- **Databases in the Postgres container:** `qistara_inventory` (dev) and `qistara_inventory_test` (pytest; schema rebuilt from migrations at each test session).
+- **Databases in the Postgres container:** `qistarah_inventory` (dev) and `qistarah_inventory_test` (pytest; schema rebuilt from migrations at each test session).
 
 ### Module status
 
@@ -81,7 +81,7 @@ cd frontend; pnpm typecheck ; pnpm lint ; pnpm build
 
 # Admin user / demo data
 cd backend
-uv run python -m app.cli create-admin --username admin --email admin@qistara.local --full-name "Admin User" --password "<strong-password>"
+uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<strong-password>"
 uv run python -m app.seed_demo        # idempotent demo dataset (~5 records per module)
 
 # Full stack containers
@@ -98,7 +98,7 @@ docker compose up --build -d           # Caddy on :80, backend internal :8000, P
 
 - **Modular monolith:** FastAPI routers `app/api/*.py` (32 files incl. `deps.py`/`__init__.py`) → 27 service modules `app/services/*_service.py` → SQLAlchemy 2.x **sync** models `app/models/*.py` (19 model modules) → PostgreSQL 16. All endpoints are sync `def`; `get_db` yields a `Session`, services call `db.commit()`. All routes under `/api`.
 - **Schemas & domain:** Pydantic v2 request/response models in `app/schemas/`; all statuses/enums in `app/domain/enums.py`; static role→permission map `app/domain/permissions.py`; domain rules in `app/domain/{bom_rules,po_rules,shipment_rules}.py`.
-- **Auth:** opaque session token in HttpOnly cookie `qistara_session`, stored hashed in `user_sessions`; double-submit CSRF (`qistara_csrf` cookie must equal `X-CSRF-Token` header on non-GET); Argon2id passwords; role checks via `require_permission("resource:action")`.
+- **Auth:** opaque session token in HttpOnly cookie `qistarah_session`, stored hashed in `user_sessions`; double-submit CSRF (`qistarah_csrf` cookie must equal `X-CSRF-Token` header on non-GET); Argon2id passwords; role checks via `require_permission("resource:action")`.
 - **Accounting engine:** `accounting_service.create_and_post_journal_entry(...)` is the single writer of `journal_entries`/`journal_lines` for subledgers; validates open fiscal period, ≥2 lines, debits == credits, account locks; `reverse_journal_entry` mirrors entries; `reconcile_general_ledger` checks ledger ties.
 - **Subledgers feeding the GL:** purchasing (PO receipts → GRNI/inventory/PPV), payables (bills, payments, expenses, purchase returns), sales (invoices, customer payments, sales returns, COGS), inventory (WAC, adjustments, transfers), banking (bank transactions), fixed assets (acquisition, depreciation `JournalSourceType.DEPRECIATION`, disposal), opening import; recurring templates create **draft** docs only; default GL account mapping stored in the `system_settings` singleton row (`bootstrap_accounting_defaults` seeds COA + first fiscal year at startup).
 - **Inventory ledger:** `inventory_service.apply_stock_movement` writes every `stock_movements` row and updates `inventory_balances` under `FOR UPDATE`; WAC per warehouse (`update_weighted_average_cost` / `unwind_weighted_average_cost`); transfers hold stock in-transit until receipt; serials tracked in `serial_units` + append-only `serial_genealogy`.
@@ -121,7 +121,7 @@ docker compose up --build -d           # Caddy on :80, backend internal :8000, P
 | `frontend/src/lib/` | `api.ts`, `accounts.ts`, `currency.ts`, `csvExport.ts`, `printHtml.ts`, `qrItemParser.ts`, `serialUtils.ts`, `specUtils.ts`, `utils.ts` |
 | `frontend/src/components/common/` | `QuickAddEntity.tsx`, `QuickAddSelects.tsx`, `ConfirmDeleteDialog`, etc. |
 | `deploy/` | `Caddyfile`, `Caddy.Dockerfile`, `backup/backup.ps1`, `backup/backup.sh` |
-| Root docs | `README.md`, `USER_GUIDE.md`, `qistara-inventory-prompt.md` (original core spec), `writing-block.md` (shipments spec), `CLAUDE.md`, `docs/HANDOVER.md`, `docs/SESSION-NOTES.md` |
+| Root docs | `README.md`, `USER_GUIDE.md`, `qistarah-inventory-prompt.md` (original core spec), `writing-block.md` (shipments spec), `CLAUDE.md`, `docs/HANDOVER.md`, `docs/SESSION-NOTES.md` |
 
 ## 5. Data model & contracts
 
@@ -142,16 +142,16 @@ docker compose up --build -d           # Caddy on :80, backend internal :8000, P
 - Posted financial documents/journals are reversed, not edited/deleted; drafts only may be updated/deleted. Period must be OPEN on the entry date. Applies to invoices, payments, returns, bank transactions, depreciation runs/disposals, transfers' dispatched stock.
 - Recurring templates only generate **draft** documents (never auto-post); scheduled runs are gated on owner status.
 - Maker-checker stock adjustments: if an admin requests an adjustment and another active admin exists, a different admin must approve; a sole active admin's self-approval is audited as `self_approved_sole_admin`.
-- Host Postgres is on **5433**; dev DB is at Alembic head `a9b4c7d6e380`. Pytest resets `qistara_inventory_test` (drops public schema) — don't run it with `DATABASE_URL` pointed at real data, and never run it while another session may be testing.
+- Host Postgres is on **5433**; dev DB is at Alembic head `a9b4c7d6e380`. Pytest resets `qistarah_inventory_test` (drops public schema) — don't run it with `DATABASE_URL` pointed at real data, and never run it while another session may be testing.
 - `BOOTSTRAP_ADMIN_*` and `bootstrap_accounting_defaults` run at app startup (lifespan).
 - Frontend page files are very large (some 600–1500 lines) — read with offsets/grep rather than opening whole files. Inline quick-add for master data lives in `components/common/QuickAddEntity.tsx` + `lib/accounts.ts`.
-- Original specs (`qistara-inventory-prompt.md`, `writing-block.md`) predate the ERP phases and contain outdated plans; treat code + `USER_GUIDE.md` as truth.
+- Original specs (`qistarah-inventory-prompt.md`, `writing-block.md`) predate the ERP phases and contain outdated plans; treat code + `USER_GUIDE.md` as truth.
 
 ## 7. Decisions log
 
 | Date | Decision | Why / alternatives |
 |---|---|---|
-| 2026-12-19 | Initial build in Antigravity: modular monolith FastAPI + sync SQLAlchemy + PostgreSQL 16 + React/Vite/Tailwind/shadcn; cookie sessions + CSRF instead of JWT | Spec in `qistara-inventory-prompt.md`; single-company internal tool |
+| 2026-12-19 | Initial build in Antigravity: modular monolith FastAPI + sync SQLAlchemy + PostgreSQL 16 + React/Vite/Tailwind/shadcn; cookie sessions + CSRF instead of JWT | Spec in `qistarah-inventory-prompt.md`; single-company internal tool |
 | 2026-12-20 | Shipments & recipients extension; maker-checker stock adjustments; inline quick-create controls | `writing-block.md` + follow-up phases 8, 14 |
 | 2026-12-20 | ERP Phase 1: default chart of accounts, GL journals, fiscal periods, opening CSV import, per-warehouse WAC valuation | Phase 15 migration `f2a9d3c4b510`; WAC chosen as inventory costing method |
 | 2026-12-20/21 | ERP Phase 2: PO receiving GL (GRNI), vendor bills, payments + allocations, expenses, purchase returns, reconciliations | Phase 16 migration `a3b7c9d1e420`; branch `feat/erp-phase2-purchasing-ap-expenses` |
@@ -175,7 +175,7 @@ docker compose up --build -d           # Caddy on :80, backend internal :8000, P
 
 ## 9. Open questions / risks
 
-- **Concurrent editing:** another Claude/Antigravity session has been committing into this repo throughout the day; re-check git state before starting work and never discard its uncommitted files. **Never run pytest while another session may be testing** — the shared `qistara_inventory_test` DB has its schema dropped/recreated and produces `UndefinedTable`/deadlock noise.
+- **Concurrent editing:** another Claude/Antigravity session has been committing into this repo throughout the day; re-check git state before starting work and never discard its uncommitted files. **Never run pytest while another session may be testing** — the shared `qistarah_inventory_test` DB has its schema dropped/recreated and produces `UndefinedTable`/deadlock noise.
 - No clean full-suite result for Phases 3–6 is recorded in this doc; the 26-file/57-test suite and the 20 migrations up to `a9b4c7d6e380` need a quiet verification pass before merging to `main`.
 - No frontend tests or CI; large UI page files (up to ~1500 lines) have no automated protection against regressions.
 - Service-layer immutability/period guards rely on all writes going through services; no DB triggers exist yet.
@@ -185,4 +185,4 @@ docker compose up --build -d           # Caddy on :80, backend internal :8000, P
 
 - **Antigravity plan:** `C:\Users\misba\.gemini\antigravity\brain\940f6337-4c1f-4dde-ba82-e23fb04e59c0\implementation_plan.md` (2026-12-19) — original architecture analysis and 10-phase checklist for core inventory + shipments. **Stale for ERP phases 15+.**
 - Git history on this branch (`git log --oneline main..HEAD`, plus `main` and the `feat/*` branches).
-- Specs: `qistara-inventory-prompt.md`, `writing-block.md`; user manual: `USER_GUIDE.md`; setup/ops: `README.md`.
+- Specs: `qistarah-inventory-prompt.md`, `writing-block.md`; user manual: `USER_GUIDE.md`; setup/ops: `README.md`.

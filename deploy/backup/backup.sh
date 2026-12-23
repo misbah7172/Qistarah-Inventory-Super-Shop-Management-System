@@ -6,15 +6,15 @@ set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-./deploy/backup/dumps}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
-POSTGRES_DB="${POSTGRES_DB:-qistara_inventory}"
-POSTGRES_USER="${POSTGRES_USER:-qistara}"
+POSTGRES_DB="${POSTGRES_DB:-qistarah_inventory}"
+POSTGRES_USER="${POSTGRES_USER:-qistarah}"
 COMPOSE_SERVICE="${COMPOSE_SERVICE:-postgres}"
 BACKEND_SERVICE="${BACKEND_SERVICE:-backend}"
 
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT_FILE="$BACKUP_DIR/qistara_inventory_${STAMP}.dump"
-DOCS_FILE="$BACKUP_DIR/qistara_attachments_${STAMP}.tar.gz"
+OUT_FILE="$BACKUP_DIR/qistarah_inventory_${STAMP}.dump"
+DOCS_FILE="$BACKUP_DIR/qistarah_attachments_${STAMP}.tar.gz"
 
 docker compose exec -T "$COMPOSE_SERVICE" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$OUT_FILE"
 if [ ! -s "$OUT_FILE" ]; then
@@ -30,7 +30,7 @@ if command -v sha256sum >/dev/null 2>&1; then
   sha256sum "$DOCS_FILE" > "${DOCS_FILE}.sha256"
 fi
 
-find "$BACKUP_DIR" -type f \( -name "qistara_inventory_*.dump*" -o -name "qistara_attachments_*.tar.gz*" \) \
+find "$BACKUP_DIR" -type f \( -name "qistarah_inventory_*.dump*" -o -name "qistarah_attachments_*.tar.gz*" \) \
   -mtime +"$RETENTION_DAYS" -delete
 echo "Backup created: $OUT_FILE"
 echo "Documents backup: $DOCS_FILE"

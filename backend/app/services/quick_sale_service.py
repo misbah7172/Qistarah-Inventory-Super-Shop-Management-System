@@ -39,7 +39,7 @@ CASH_ON_HAND_CODE = "1000"
 
 
 def _walk_in_customer(db: Session) -> Recipient:
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistara_walk_in_customer'))"))
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_walk_in_customer'))"))
     cust = db.scalar(
         select(Recipient)
         .where(

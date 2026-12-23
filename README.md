@@ -1,6 +1,6 @@
-# Qistara Inventory
+# Qistarah Inventory
 
-Internal inventory management, manufacturing genealogy, barcode/label printing, and shipment tracking application for Qistara Tech.
+Internal inventory management, manufacturing genealogy, barcode/label printing, and shipment tracking application for Qistarah Tech.
 
 ## Architecture
 - **Frontend:** React + TypeScript (strict) + Vite + Tailwind CSS + shadcn/ui + React Router + TanStack Query + React Hook Form + Zod
@@ -26,7 +26,7 @@ docker compose up -d postgres
 cd backend
 uv sync --dev
 uv run alembic upgrade head
-uv run python -m app.cli create-admin --username admin --email admin@qistara.local --full-name "Admin User" --password "<strong-password>"
+uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<strong-password>"
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
@@ -74,11 +74,11 @@ docker compose up --build -d
 1. Verify checksum (`sha256sum -c <file>.dump.sha256` or `Get-FileHash`).
 2. Restore into a clean verification database first before replacing production:
    ```bash
-   docker compose exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE qistara_restore_check;"
-   docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d qistara_restore_check --clean --if-exists < deploy/backup/dumps/qistara_inventory_YYYYMMDDTHHMMSSZ.dump
+   docker compose exec -T postgres psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE qistarah_restore_check;"
+   docker compose exec -T postgres pg_restore -U "$POSTGRES_USER" -d qistarah_restore_check --clean --if-exists < deploy/backup/dumps/qistarah_inventory_YYYYMMDDTHHMMSSZ.dump
    ```
 3. Verify schema & table counts:
    ```bash
-   docker compose exec -T postgres psql -U "$POSTGRES_USER" -d qistara_restore_check -c "SELECT count(*) FROM stock_movements;"
+   docker compose exec -T postgres psql -U "$POSTGRES_USER" -d qistarah_restore_check -c "SELECT count(*) FROM stock_movements;"
    ```
 4. For production restore, stop `backend` (`docker compose stop backend`), run `pg_restore --clean --if-exists` against `$POSTGRES_DB`, run `alembic upgrade head`, and restart `backend`.

@@ -17,7 +17,7 @@ export function AppShell() {
       <aside className="no-print hidden w-60 shrink-0 border-r bg-card sticky top-0 h-screen md:flex md:flex-col">
         <div className="flex h-14 items-center border-b px-4">
           <div className="flex flex-col">
-            <span className="text-sm font-bold tracking-tight">Qistara Inventory</span>
+            <span className="text-sm font-bold tracking-tight">Qistarah Inventory</span>
             <span className="text-[11px] text-muted-foreground">Operations &amp; Traceability</span>
           </div>
         </div>
@@ -35,7 +35,7 @@ export function AppShell() {
           />
           <aside className="relative z-10 flex w-64 flex-col border-r bg-card">
             <div className="flex h-14 items-center justify-between border-b px-4">
-              <span className="text-sm font-bold">Qistara Inventory</span>
+              <span className="text-sm font-bold">Qistarah Inventory</span>
               <Button
                 variant="ghost"
                 size="icon"
