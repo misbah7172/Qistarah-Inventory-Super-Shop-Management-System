@@ -1,6 +1,6 @@
-# Qistarah Inventory
+# Qistarah Inventory & Super Shop Management System
 
-Internal inventory management, manufacturing genealogy, barcode/label printing, and shipment tracking application for Qistarah Tech.
+Single-company, multi-branch inventory and super-shop system (POS, inventory, purchasing, wholesale credit, warehouses, expenses, accounting, reports) for a Bangladesh retail business. Requirements: [docs/SRS_Features_and_Functionality.md](docs/SRS_Features_and_Functionality.md). Build plan: [docs/ROADMAP.md](docs/ROADMAP.md). Current status: [docs/HANDOVER.md](docs/HANDOVER.md).
 
 ## Architecture
 - **Frontend:** React + TypeScript (strict) + Vite + Tailwind CSS + shadcn/ui + React Router + TanStack Query + React Hook Form + Zod
@@ -27,7 +27,7 @@ cd backend
 uv sync --dev
 uv run alembic upgrade head
 uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<strong-password>"
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8001
 ```
 
 Run backend checks:
