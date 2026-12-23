@@ -25,6 +25,7 @@ class StockAdjustment(Base):
 
     __tablename__ = "stock_adjustments"
     __table_args__ = (
+        Index("ix_stock_adjustments_branch_date", "branch_id", "requested_at"),
         Index("ix_stock_adjustments_status_requested_at", "status", "requested_at"),
         Index("ix_stock_adjustments_location", "location_id"),
         Index("ix_stock_adjustments_requested_by", "requested_by"),
@@ -32,6 +33,10 @@ class StockAdjustment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     reference_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     location_id: Mapped[uuid.UUID] = mapped_column(

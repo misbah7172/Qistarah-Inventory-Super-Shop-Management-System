@@ -96,6 +96,12 @@ class StockTransferOut(BaseModel):
     dest_location_id: uuid.UUID
     dest_location_code: str
     dest_location_name: str
+    source_branch_id: uuid.UUID | None = None
+    source_branch_code: str = ""
+    source_branch_name: str = ""
+    dest_branch_id: uuid.UUID | None = None
+    dest_branch_code: str = ""
+    dest_branch_name: str = ""
     status: str
     transfer_date: date
     notes: str | None = None
@@ -124,6 +130,18 @@ class StockTransferOut(BaseModel):
     receipts: list[StockTransferReceiptOut] = Field(default_factory=list)
 
 
+class TransferDestinationOut(BaseModel):
+    """A location an inter-branch transfer may be sent to (any active branch)."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    location_type: str
+    branch_id: uuid.UUID
+    branch_code: str
+    branch_name: str
+
+
 class InTransitQtyDiscrepancy(BaseModel):
     item_id: uuid.UUID
     item_sku: str
@@ -140,3 +158,6 @@ class TransferReconciliationOut(BaseModel):
     in_transit_subledger_value: Decimal
     gl_variance: Decimal
     quantity_discrepancies: list[InTransitQtyDiscrepancy] = Field(default_factory=list)
+    # Inter-branch Clearing: consolidated balance (must be 0) and per-branch balances.
+    interbranch_clearing_total: Decimal = Decimal("0")
+    interbranch_clearing_by_branch: dict[str, Decimal] = Field(default_factory=dict)

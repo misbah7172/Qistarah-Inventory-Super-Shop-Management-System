@@ -45,6 +45,7 @@ class VendorBill(Base):
 
     __tablename__ = "vendor_bills"
     __table_args__ = (
+        Index("ix_vendor_bills_branch_date", "branch_id", "bill_date"),
         Index("ix_vendor_bills_vendor", "vendor_id"),
         Index("ix_vendor_bills_status", "status"),
         Index("ix_vendor_bills_po", "purchase_order_id"),
@@ -58,6 +59,10 @@ class VendorBill(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     bill_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -224,6 +229,7 @@ class VendorPayment(Base):
 
     __tablename__ = "vendor_payments"
     __table_args__ = (
+        Index("ix_vendor_payments_branch_date", "branch_id", "payment_date"),
         Index("ix_vendor_payments_vendor", "vendor_id"),
         Index("ix_vendor_payments_date", "payment_date"),
         CheckConstraint("total_amount > 0", name="positive_vendor_payment_amount"),
@@ -231,6 +237,10 @@ class VendorPayment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     payment_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -314,6 +324,7 @@ class Expense(Base):
 
     __tablename__ = "expenses"
     __table_args__ = (
+        Index("ix_expenses_branch_date", "branch_id", "expense_date"),
         Index("ix_expenses_vendor", "vendor_id"),
         Index("ix_expenses_date", "expense_date"),
         Index("ix_expenses_status", "status"),
@@ -322,6 +333,10 @@ class Expense(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     expense_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -420,6 +435,7 @@ class PurchaseReturn(Base):
 
     __tablename__ = "purchase_returns"
     __table_args__ = (
+        Index("ix_purchase_returns_branch_date", "branch_id", "return_date"),
         Index("ix_purchase_returns_vendor", "vendor_id"),
         Index("ix_purchase_returns_po", "purchase_order_id"),
         Index("ix_purchase_returns_bill", "vendor_bill_id"),
@@ -428,6 +444,10 @@ class PurchaseReturn(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     return_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True

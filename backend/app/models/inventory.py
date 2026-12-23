@@ -83,6 +83,7 @@ class StockMovement(Base):
 
     __tablename__ = "stock_movements"
     __table_args__ = (
+        Index("ix_stock_movements_branch_date", "branch_id", "created_at"),
         CheckConstraint("quantity_delta <> 0", name="non_zero_quantity_delta"),
         Index("ix_stock_movements_item_created", "item_id", "created_at"),
         Index("ix_stock_movements_type_created", "movement_type", "created_at"),
@@ -92,6 +93,10 @@ class StockMovement(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     item_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False

@@ -33,6 +33,7 @@ class FixedAsset(Base):
 
     __tablename__ = "fixed_assets"
     __table_args__ = (
+        Index("ix_fixed_assets_branch_id", "branch_id"),
         Index("ix_fixed_assets_status", "status"),
         CheckConstraint("cost > 0", name="positive_asset_cost"),
         CheckConstraint("salvage_value >= 0 AND salvage_value < cost", name="valid_salvage"),
@@ -45,6 +46,10 @@ class FixedAsset(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=True,
     )
     asset_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(160), nullable=False)

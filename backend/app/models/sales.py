@@ -46,6 +46,7 @@ class Quotation(Base):
 
     __tablename__ = "quotations"
     __table_args__ = (
+        Index("ix_quotations_branch_date", "branch_id", "quote_date"),
         Index("ix_quotations_customer", "customer_id"),
         Index("ix_quotations_status", "status"),
         Index("ix_quotations_quote_date", "quote_date"),
@@ -56,6 +57,10 @@ class Quotation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     quotation_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -162,6 +167,7 @@ class SalesInvoice(Base):
 
     __tablename__ = "sales_invoices"
     __table_args__ = (
+        Index("ix_sales_invoices_branch_date", "branch_id", "invoice_date"),
         Index("ix_sales_invoices_customer", "customer_id"),
         Index("ix_sales_invoices_status", "status"),
         Index("ix_sales_invoices_due_date", "due_date"),
@@ -190,6 +196,10 @@ class SalesInvoice(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     invoice_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -367,6 +377,7 @@ class CustomerPayment(Base):
 
     __tablename__ = "customer_payments"
     __table_args__ = (
+        Index("ix_customer_payments_branch_date", "branch_id", "payment_date"),
         Index("ix_customer_payments_customer", "customer_id"),
         Index("ix_customer_payments_date", "payment_date"),
         CheckConstraint("total_amount > 0", name="positive_customer_payment_amount"),
@@ -374,6 +385,10 @@ class CustomerPayment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     payment_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -457,6 +472,7 @@ class SalesReturn(Base):
 
     __tablename__ = "sales_returns"
     __table_args__ = (
+        Index("ix_sales_returns_branch_date", "branch_id", "return_date"),
         Index("ix_sales_returns_customer", "customer_id"),
         Index("ix_sales_returns_invoice", "sales_invoice_id"),
         CheckConstraint("total_amount >= 0", name="non_negative_sales_return_total"),
@@ -464,6 +480,10 @@ class SalesReturn(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     return_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True

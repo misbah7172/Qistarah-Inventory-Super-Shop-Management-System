@@ -36,6 +36,7 @@ class PurchaseOrder(Base):
 
     __tablename__ = "purchase_orders"
     __table_args__ = (
+        Index("ix_purchase_orders_branch_date", "branch_id", "order_date"),
         Index("ix_purchase_orders_status", "status"),
         Index("ix_purchase_orders_vendor", "vendor_id"),
         Index("ix_purchase_orders_expected_date", "expected_date"),
@@ -43,6 +44,10 @@ class PurchaseOrder(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     po_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
     vendor_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -140,10 +145,17 @@ class PurchaseOrderReceipt(Base):
     """Partial or full goods receipt recorded against a Purchase Order."""
 
     __tablename__ = "purchase_order_receipts"
-    __table_args__ = (Index("ix_po_receipts_po", "purchase_order_id"),)
+    __table_args__ = (
+        Index("ix_po_receipts_po", "purchase_order_id"),
+        Index("ix_purchase_order_receipts_branch_date", "branch_id", "receipt_date"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     purchase_order_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

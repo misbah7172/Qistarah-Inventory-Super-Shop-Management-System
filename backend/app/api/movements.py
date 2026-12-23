@@ -6,7 +6,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.common import PaginatedResponse
@@ -28,6 +28,7 @@ def list_movements_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     _user: User = Depends(require_permission("movements:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PaginatedResponse[StockMovementOut]:
     items, total = list_movements(
@@ -41,6 +42,7 @@ def list_movements_endpoint(
         date_to=date_to,
         page=page,
         page_size=page_size,
+        scope=scope,
     )
     return PaginatedResponse(items=items, total=total, page=page, page_size=page_size)
 
@@ -49,9 +51,10 @@ def list_movements_endpoint(
 def delete_movement_endpoint(
     movement_id: uuid.UUID,
     current_user: User = Depends(require_permission("stock:reverse")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> None:
-    delete_movement(db, movement_id, actor_id=current_user.id)
+    delete_movement(db, movement_id, actor_id=current_user.id, scope=scope)
 
 
 @router.post(
@@ -63,6 +66,7 @@ def reverse_movement_endpoint(
     movement_id: uuid.UUID,
     payload: ReverseMovementRequest,
     current_user: User = Depends(require_permission("stock:reverse")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> StockMovementOut:
     return reverse_movement(
@@ -70,4 +74,5 @@ def reverse_movement_endpoint(
         movement_id,
         reason=payload.reason,
         actor_id=current_user.id,
+        scope=scope,
     )

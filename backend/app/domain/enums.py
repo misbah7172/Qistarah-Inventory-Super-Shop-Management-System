@@ -178,6 +178,7 @@ class AccountSubtype(StrEnum):
     BANK_CHARGES = "bank_charges"
     DEPRECIATION_EXPENSE = "depreciation_expense"
     VENDOR_ADVANCE = "vendor_advance"
+    INTERBRANCH_CLEARING = "interbranch_clearing"
 
 
 class NormalBalance(StrEnum):

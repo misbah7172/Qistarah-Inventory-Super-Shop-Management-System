@@ -22,6 +22,9 @@ __all__ = [
     "get_auth_context",
     "get_branch_scope",
     "get_current_user",
+    "head_office_listing",
+    "head_office_read",
+    "head_office_write",
     "require_permission",
 ]
 
@@ -110,3 +113,39 @@ def get_branch_scope(
     return BranchScope(
         active_branch_id=active, allowed_ids=allowed, is_group=access.can_view_all
     )
+
+
+# --------------------------------------------------------------- hidden modules: head office
+
+
+def head_office_read(
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BranchScope:
+    """Hidden-module detail / preview reads: the head office must be in scope (404)."""
+    from app.services.branch_guard import require_head_office_scope
+
+    require_head_office_scope(scope, db, write=False)
+    return scope
+
+
+def head_office_write(
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BranchScope:
+    """Hidden-module mutations: the active branch must be the head office (422; 404 when the
+    user cannot access the head office)."""
+    from app.services.branch_guard import require_head_office_scope
+
+    require_head_office_scope(scope, db, write=True)
+    return scope
+
+
+def head_office_listing(
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> bool:
+    """Hidden-module lists: True when the head office is in scope (else return an empty list)."""
+    from app.services.branch_guard import head_office_visible
+
+    return head_office_visible(scope, db)

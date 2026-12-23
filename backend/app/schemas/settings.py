@@ -46,6 +46,7 @@ class SystemSettingOut(BaseModel):
     default_unbilled_clearing_account_id: uuid.UUID | None = None
     default_sni_account_id: uuid.UUID | None = None
     default_sales_returns_account_id: uuid.UUID | None = None
+    default_interbranch_clearing_account_id: uuid.UUID | None = None
     updated_at: datetime
 
 

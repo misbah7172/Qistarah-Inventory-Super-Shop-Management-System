@@ -8,11 +8,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from sqlalchemy import Select
+from sqlalchemy import ColumnElement, Select, true
 
 from app.core.exceptions import NotFoundError, ValidationDomainError
 
-_S = TypeVar("_S", bound=Select[Any])
+_S = TypeVar("_S", bound=Select[*tuple[Any, ...]])
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,11 @@ class BranchScope:
     active_branch_id: uuid.UUID | None
     allowed_ids: frozenset[uuid.UUID]
     is_group: bool
+
+    @classmethod
+    def single(cls, branch_id: uuid.UUID) -> "BranchScope":
+        """Scope of exactly one branch, for system-driven work (recurring runs, seeding)."""
+        return cls(active_branch_id=branch_id, allowed_ids=frozenset({branch_id}), is_group=False)
 
     @property
     def is_all(self) -> bool:
@@ -34,6 +39,14 @@ class BranchScope:
         if self.is_group:
             return stmt
         return stmt.where(column.in_(self.allowed_ids))
+
+    def clause(self, column: Any) -> ColumnElement[bool]:
+        """The scope as a boolean SQL expression, for OR-ing several branch columns."""
+        if self.active_branch_id is not None:
+            return column == self.active_branch_id  # type: ignore[no-any-return]
+        if self.is_group:
+            return true()
+        return column.in_(self.allowed_ids)  # type: ignore[no-any-return]
 
     def require_write_branch(self) -> uuid.UUID:
         """Return the branch a mutation writes to; 'all branches' cannot be written to."""

@@ -3,6 +3,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
@@ -53,6 +54,16 @@ def _sort_key(branch: Branch) -> tuple[int, str]:
 
 def get_head_office(db: Session) -> Branch | None:
     return db.scalar(select(Branch).where(Branch.is_head_office.is_(True)))
+
+
+def default_branch_id(db: Session) -> uuid.UUID:
+    """Head-office branch id: the branch of the hidden modules (shipments, manufacturing,
+    disassembly), of company-wide system postings (depreciation run headers) and of legacy
+    fixed assets without a branch."""
+    ho_id = db.scalar(select(Branch.id).where(Branch.is_head_office.is_(True)))
+    if ho_id is None:
+        raise ValidationDomainError("No head office branch configured")
+    return ho_id
 
 
 def resolve_user_branch_access(db: Session, user: User) -> UserBranchAccess:
@@ -213,6 +224,75 @@ def create_branch(db: Session, payload: BranchCreateRequest, *, actor_id: uuid.U
     return branch
 
 
+def _branch_has_open_transfers(db: Session, branch_id: uuid.UUID) -> bool:
+    """True while a dispatched transfer from/to the branch is not fully received/closed."""
+    from app.domain.enums import StockTransferStatus
+    from app.models.transfer import StockTransfer
+
+    return (
+        db.scalar(
+            select(StockTransfer.id)
+            .where(
+                or_(
+                    StockTransfer.source_branch_id == branch_id,
+                    StockTransfer.dest_branch_id == branch_id,
+                ),
+                StockTransfer.status.in_(
+                    [
+                        StockTransferStatus.IN_TRANSIT.value,
+                        StockTransferStatus.PARTIALLY_RECEIVED.value,
+                    ]
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _branch_has_active_fixed_assets(db: Session, branch_id: uuid.UUID) -> bool:
+    """True while the branch carries a fixed asset that is not disposed or voided."""
+    from app.domain.enums import FixedAssetStatus
+    from app.models.fixed_assets import FixedAsset
+
+    return (
+        db.scalar(
+            select(FixedAsset.id)
+            .where(
+                FixedAsset.branch_id == branch_id,
+                FixedAsset.status.notin_(
+                    [FixedAssetStatus.DISPOSED.value, FixedAssetStatus.VOIDED.value]
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _branch_clearing_balance(db: Session, branch_id: uuid.UUID) -> Decimal:
+    """Net (debit - credit) of the branch's posted lines on Inter-branch Clearing (1495)."""
+    from app.domain.enums import JournalStatus
+    from app.models.accounting import JournalEntry, JournalLine
+    from app.services.settings_service import get_system_settings
+
+    clearing_id = get_system_settings(db).default_interbranch_clearing_account_id
+    if clearing_id is None:
+        return Decimal("0")
+    total = db.scalar(
+        select(func.coalesce(func.sum(JournalLine.debit - JournalLine.credit), 0))
+        .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+        .where(
+            JournalLine.account_id == clearing_id,
+            JournalLine.branch_id == branch_id,
+            JournalEntry.status.in_(
+                [JournalStatus.POSTED.value, JournalStatus.REVERSED.value]
+            ),
+        )
+    )
+    return Decimal(total or 0)
+
+
 def update_branch(
     db: Session,
     branch_id: uuid.UUID,
@@ -252,6 +332,22 @@ def update_branch(
         if _branch_holds_stock(db, branch.id):
             raise ConflictError(
                 "Branch cannot be deactivated while its locations hold stock"
+            )
+        if _branch_has_open_transfers(db, branch.id):
+            raise ConflictError(
+                "Branch cannot be deactivated while it is the source or destination of a "
+                "transfer that is still in transit; receive it or close its shortfall first"
+            )
+        if _branch_has_active_fixed_assets(db, branch.id):
+            raise ConflictError(
+                "Branch cannot be deactivated while it carries fixed assets that are not "
+                "disposed or voided"
+            )
+        clearing = _branch_clearing_balance(db, branch.id)
+        if clearing != 0:
+            raise ConflictError(
+                "Branch cannot be deactivated while its Inter-branch Clearing (1495) "
+                f"balance is not zero ({clearing}); settle it first"
             )
         branch.is_active = False
     elif payload.is_active is True:

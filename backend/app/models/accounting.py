@@ -142,6 +142,7 @@ class JournalEntry(Base):
 
     __tablename__ = "journal_entries"
     __table_args__ = (
+        Index("ix_journal_entries_branch_date", "branch_id", "entry_date"),
         CheckConstraint("total_debit >= 0", name="non_negative_je_debit"),
         CheckConstraint("total_credit >= 0", name="non_negative_je_credit"),
         CheckConstraint(
@@ -155,6 +156,10 @@ class JournalEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     entry_number: Mapped[str] = mapped_column(
         String(48), unique=True, nullable=False, index=True
@@ -211,6 +216,7 @@ class JournalLine(Base):
 
     __tablename__ = "journal_lines"
     __table_args__ = (
+        Index("ix_journal_lines_branch_account", "branch_id", "account_id"),
         UniqueConstraint("journal_entry_id", "line_no", name="uq_journal_lines_entry_line"),
         CheckConstraint(
             "(debit > 0 AND credit = 0) OR (credit > 0 AND debit = 0)",
@@ -222,6 +228,10 @@ class JournalLine(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"),
+        nullable=False,
     )
     journal_entry_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

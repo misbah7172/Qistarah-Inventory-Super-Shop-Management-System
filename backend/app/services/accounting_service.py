@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     AccountType,
@@ -31,6 +32,7 @@ from app.schemas.accounting import (
     AccountCreateRequest,
     AccountLedgerDiscrepancy,
     AccountUpdateRequest,
+    BranchLedgerImbalance,
     FiscalYearCreateRequest,
     FiscalYearOut,
     GlReconciliationOut,
@@ -121,6 +123,14 @@ DEFAULT_ACCOUNTS_SPEC: tuple[
         AccountSubtype.VENDOR_ADVANCE,
         NormalBalance.DEBIT,
         "",
+    ),
+    (
+        "1495",
+        "Inter-branch Clearing",
+        AccountType.ASSET,
+        AccountSubtype.INTERBRANCH_CLEARING,
+        NormalBalance.DEBIT,
+        "default_interbranch_clearing_account_id",
     ),
     (
         "1500",
@@ -256,8 +266,18 @@ CONTROL_ACCOUNT_SUBTYPES = frozenset(
         AccountSubtype.PREPAID_UNRECEIVED.value,
         AccountSubtype.VENDOR_ADVANCE.value,
         AccountSubtype.OPENING_BALANCE_EQUITY.value,
+        AccountSubtype.INTERBRANCH_CLEARING.value,
     }
 )
+
+# Control accounts carried by a subledger (open invoices / bills / stock / advances /
+# transfers). Their opening balances come from opening documents or the stock import, never
+# from a bare GL opening line; Opening Balance Equity is the import's own offset.
+SUBLEDGER_CONTROL_SUBTYPES = CONTROL_ACCOUNT_SUBTYPES - {
+    AccountSubtype.OPENING_BALANCE_EQUITY.value
+}
+
+INTERBRANCH_CLEARING_MEMO = "Inter-branch clearing"
 
 # Journals that may be reversed directly from the GL screen. Every other source type
 # belongs to a subledger document (bill, invoice, receipt, transfer...) which must be
@@ -364,7 +384,16 @@ def bootstrap_accounting_defaults(db: Session) -> None:
             db.flush()
             existing_accounts[code] = acc
             dirty = True
-        if settings_attr and getattr(sys_settings, settings_attr) is None:
+        if (
+            settings_attr
+            and getattr(sys_settings, settings_attr) is None
+            # Never wire a user-created account that happens to reuse the code of a
+            # later-added system account (e.g. 1495) into a control-account setting.
+            and (
+                subtype != AccountSubtype.INTERBRANCH_CLEARING
+                or acc.account_subtype == subtype.value
+            )
+        ):
             setattr(sys_settings, settings_attr, acc.id)
             dirty = True
 
@@ -396,6 +425,31 @@ def list_accounts(
     if account_type is not None:
         stmt = stmt.where(Account.account_type == account_type.value)
     return list(db.scalars(stmt).all())
+
+
+def scoped_account_balances(db: Session, scope: BranchScope) -> dict[uuid.UUID, Decimal]:
+    """Account balances (normal-balance sign) from the posted lines of the scope's branches.
+
+    ``accounts.current_balance`` is the company-wide figure; a single-branch view must not
+    see it, so ``GET /accounting/accounts`` uses this unless "All branches" is selected."""
+    posted_statuses = (JournalStatus.POSTED.value, JournalStatus.REVERSED.value)
+    rows = db.execute(
+        select(
+            JournalLine.account_id,
+            Account.normal_balance,
+            func.coalesce(func.sum(JournalLine.debit), 0),
+            func.coalesce(func.sum(JournalLine.credit), 0),
+        )
+        .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+        .join(Account, JournalLine.account_id == Account.id)
+        .where(JournalEntry.status.in_(posted_statuses), scope.clause(JournalLine.branch_id))
+        .group_by(JournalLine.account_id, Account.normal_balance)
+    ).all()
+    out: dict[uuid.UUID, Decimal] = {}
+    for account_id, normal, debit, credit in rows:
+        d, c = Decimal(debit), Decimal(credit)
+        out[account_id] = quantize_money(d - c if normal == NormalBalance.DEBIT.value else c - d)
+    return out
 
 
 def create_account(
@@ -700,11 +754,35 @@ def resolve_open_period_for_date(db: Session, entry_date: date) -> AccountingPer
     return period
 
 
-def _to_journal_out(je: JournalEntry, users_by_id: dict[uuid.UUID, str]) -> JournalEntryOut:
+def _journal_visible_clause(scope: BranchScope) -> Any:
+    """A journal is visible when its header branch or any of its line branches is in scope."""
+    return scope.clause(JournalEntry.branch_id) | JournalEntry.id.in_(
+        select(JournalLine.journal_entry_id).where(scope.clause(JournalLine.branch_id))
+    )
+
+
+def _to_journal_out(
+    je: JournalEntry,
+    users_by_id: dict[uuid.UUID, str],
+    scope: BranchScope | None = None,
+) -> JournalEntryOut:
+    """Outside "All branches" only the lines of visible branches are returned; the rest is
+    summarised as ``hidden_lines_count`` / ``hidden_total`` (each branch balances, so the
+    hidden lines' debits equal their credits)."""
+    lines = list(je.lines)
+    hidden_count = 0
+    hidden_total = Decimal("0")
+    if scope is not None and not scope.is_all:
+        visible = [ln for ln in lines if scope.is_visible(ln.branch_id)]
+        hidden = [ln for ln in lines if not scope.is_visible(ln.branch_id)]
+        hidden_count = len(hidden)
+        hidden_total = quantize_money(sum((ln.debit for ln in hidden), Decimal("0")))
+        lines = visible
     return JournalEntryOut(
         id=je.id,
         entry_number=je.entry_number,
         entry_date=je.entry_date,
+        branch_id=je.branch_id,
         period_id=je.period_id,
         period_name=je.period.name if je.period else "",
         status=je.status,
@@ -722,6 +800,8 @@ def _to_journal_out(je: JournalEntry, users_by_id: dict[uuid.UUID, str]) -> Jour
         posted_by_username=users_by_id.get(je.posted_by) if je.posted_by else None,
         posted_at=je.posted_at,
         created_at=je.created_at,
+        hidden_lines_count=hidden_count,
+        hidden_total=hidden_total,
         lines=[
             JournalLineOut(
                 id=ln.id,
@@ -733,16 +813,19 @@ def _to_journal_out(je: JournalEntry, users_by_id: dict[uuid.UUID, str]) -> Jour
                 recipient_id=ln.recipient_id,
                 location_id=ln.location_id,
                 item_id=ln.item_id,
+                branch_id=ln.branch_id,
                 description=ln.description,
                 debit=ln.debit,
                 credit=ln.credit,
             )
-            for ln in je.lines
+            for ln in lines
         ],
     )
 
 
-def _load_journal(db: Session, entry_id: uuid.UUID) -> JournalEntryOut:
+def _load_journal(
+    db: Session, entry_id: uuid.UUID, scope: BranchScope | None = None
+) -> JournalEntryOut:
     je = db.scalar(
         select(JournalEntry)
         .options(
@@ -753,6 +836,10 @@ def _load_journal(db: Session, entry_id: uuid.UUID) -> JournalEntryOut:
     )
     if je is None:
         raise NotFoundError("Journal entry not found")
+    if scope is not None and not (
+        scope.is_visible(je.branch_id) or any(scope.is_visible(ln.branch_id) for ln in je.lines)
+    ):
+        raise NotFoundError("Journal entry not found")
     user_ids = {uid for uid in (je.created_by, je.posted_by) if uid is not None}
     from app.models.auth import User
 
@@ -760,7 +847,112 @@ def _load_journal(db: Session, entry_id: uuid.UUID) -> JournalEntryOut:
         u.id: u.username
         for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()
     }
-    return _to_journal_out(je, users)
+    return _to_journal_out(je, users, scope)
+
+
+def _validate_posting_branches(db: Session, branch_ids: set[uuid.UUID]) -> None:
+    """Every branch a journal posts to must exist and be active (422 otherwise)."""
+    from app.models.branch import Branch
+
+    found = {
+        b.id: b for b in db.scalars(select(Branch).where(Branch.id.in_(list(branch_ids)))).all()
+    }
+    for bid in sorted(branch_ids, key=str):
+        branch = found.get(bid)
+        if branch is None:
+            raise ValidationDomainError(f"Branch {bid} not found for journal posting")
+        if not branch.is_active:
+            raise ValidationDomainError(
+                f"Branch '{branch.code}' is inactive; journals cannot post to it"
+            )
+
+
+def _branch_nets(
+    rows: list[tuple[uuid.UUID, Decimal, Decimal]],
+) -> dict[uuid.UUID, Decimal]:
+    """Net (debit - credit) per line branch, non-zero branches only."""
+    nets: dict[uuid.UUID, Decimal] = {}
+    for bid, debit, credit in rows:
+        nets[bid] = quantize_money(nets.get(bid, Decimal("0")) + debit - credit)
+    return {bid: net for bid, net in nets.items() if net != Decimal("0")}
+
+
+def _assert_balanced_per_branch(
+    db: Session, rows: list[tuple[uuid.UUID, Decimal, Decimal]]
+) -> None:
+    """Every branch's share of a journal must balance on its own (422 otherwise).
+
+    Cross-branch postings balance through Inter-branch Clearing (1495): transfer receipts
+    build those lines themselves, manual journals get them from
+    ``_with_interbranch_clearing``.
+    """
+    nets = _branch_nets(rows)
+    if not nets:
+        return
+    from app.models.branch import Branch
+
+    codes = {
+        b.id: b.code
+        for b in db.scalars(select(Branch).where(Branch.id.in_(list(nets)))).all()
+    }
+    detail = ", ".join(
+        f"{codes.get(bid, str(bid))} {net:+}" for bid, net in sorted(nets.items(), key=str)
+    )
+    raise ValidationDomainError(
+        f"Journal is not balanced per branch (debits - credits: {detail}); "
+        "cross-branch postings must go through Inter-branch Clearing"
+    )
+
+
+def _with_interbranch_clearing(
+    db: Session, lines: list[JournalLineInput], header_branch_id: uuid.UUID
+) -> list[JournalLineInput]:
+    """Manual journals: add system clearing lines so each branch balances.
+
+    For every non-header branch with net N = debits - credits != 0 add a line on that branch
+    to Inter-branch Clearing for -N and the opposite line on the header branch for +N.
+    """
+    nets = _branch_nets(
+        [
+            (
+                ln.branch_id or header_branch_id,
+                quantize_money(ln.debit),
+                quantize_money(ln.credit),
+            )
+            for ln in lines
+            if (ln.branch_id or header_branch_id) != header_branch_id
+        ]
+    )
+    if not nets:
+        return list(lines)
+    clearing_id = get_system_settings(db).default_interbranch_clearing_account_id
+    if clearing_id is None:
+        raise ValidationDomainError(
+            "Default Inter-branch Clearing account (1495) is not configured"
+        )
+    zero = Decimal("0")
+    out = list(lines)
+    for bid in sorted(nets, key=str):
+        net = nets[bid]
+        out.append(
+            JournalLineInput(
+                account_id=clearing_id,
+                debit=-net if net < zero else zero,
+                credit=net if net > zero else zero,
+                branch_id=bid,
+                description=INTERBRANCH_CLEARING_MEMO,
+            )
+        )
+        out.append(
+            JournalLineInput(
+                account_id=clearing_id,
+                debit=net if net > zero else zero,
+                credit=-net if net < zero else zero,
+                branch_id=header_branch_id,
+                description=INTERBRANCH_CLEARING_MEMO,
+            )
+        )
+    return out
 
 
 def create_and_post_journal_entry(
@@ -772,17 +964,26 @@ def create_and_post_journal_entry(
     source_type: JournalSourceType,
     source_id: str,
     actor_id: uuid.UUID,
+    branch_id: uuid.UUID,
     source_reference: str | None = None,
     is_opening: bool = False,
     post_immediately: bool = True,
     reversed_entry_id: uuid.UUID | None = None,
     commit: bool = True,
 ) -> JournalEntry:
-    """Validate, balance, and create a draft or posted JournalEntry atomically."""
+    """Validate, balance, and create a draft or posted JournalEntry atomically.
+
+    ``branch_id`` is the document's branch (journal header); lines default to it and may
+    carry their own branch (inter-branch transfers). A posted journal must balance in total
+    **and per line branch** (422 otherwise).
+    """
     if len(lines) < 2:
         raise ValidationDomainError("A double-entry journal requires at least 2 lines")
 
     period = resolve_open_period_for_date(db, entry_date)
+    _validate_posting_branches(
+        db, {branch_id} | {ln.branch_id for ln in lines if ln.branch_id is not None}
+    )
 
     if reversed_entry_id is not None:
         # Central guard: a journal can be reversed only once and only while POSTED,
@@ -796,6 +997,10 @@ def create_and_post_journal_entry(
             raise ConflictError(
                 f"Journal '{reversed_original.entry_number}' has status "
                 f"'{reversed_original.status}' and cannot be reversed again"
+            )
+        if reversed_original.branch_id != branch_id:
+            raise ValidationDomainError(
+                f"A reversal must post on the branch of journal '{reversed_original.entry_number}'"
             )
 
     account_ids = sorted({line_in.account_id for line_in in lines}, key=str)
@@ -836,6 +1041,7 @@ def create_and_post_journal_entry(
                 recipient_id=line_in.recipient_id,
                 location_id=line_in.location_id,
                 item_id=line_in.item_id,
+                branch_id=line_in.branch_id or branch_id,
                 description=line_in.description.strip() if line_in.description else None,
                 debit=d,
                 credit=c,
@@ -849,12 +1055,17 @@ def create_and_post_journal_entry(
             f"Unbalanced journal entry: total debits ({total_debit}) != "
             f"total credits ({total_credit})"
         )
+    if post_immediately:
+        _assert_balanced_per_branch(
+            db, [(ln.branch_id, ln.debit, ln.credit) for ln in prepared_lines]
+        )
 
     entry_number = next_sequence_codes(db, prefix="JE", count=1, width=6)[0]
     now = datetime.now(UTC)
     je = JournalEntry(
         entry_number=entry_number,
         entry_date=entry_date,
+        branch_id=branch_id,
         period_id=period.id,
         status=JournalStatus.POSTED.value if post_immediately else JournalStatus.DRAFT.value,
         source_type=source_type.value,
@@ -893,6 +1104,7 @@ def create_and_post_journal_entry(
             entity_id=str(je.id),
             details={
                 "entry_number": je.entry_number,
+                "branch_id": str(branch_id),
                 "source_type": je.source_type,
                 "source_id": je.source_id,
                 "total_debit": str(total_debit),
@@ -914,25 +1126,65 @@ def create_and_post_journal_entry(
     return je
 
 
+def _assert_journal_write_access(scope: BranchScope | None, branch_id: uuid.UUID) -> None:
+    """Mutations need one active branch and the journal must belong to it (404 otherwise)."""
+    if scope is None:
+        return
+    scope.require_write_branch()
+    scope.assert_visible(branch_id, "Journal entry not found")
+
+
 def create_manual_journal_entry(
     db: Session,
     payload: JournalEntryCreateRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     idempotency_key: str | None = None,
 ) -> JournalEntryOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    """Manual journal on the request's active branch.
+
+    Lines may name another branch only when the user can access it (inter-branch adjustment);
+    each such branch is balanced by system-generated Inter-branch Clearing lines (the user
+    still cannot name the clearing account directly).
+    """
+    branch_id = scope.require_write_branch()
+    for idx, line in enumerate(payload.lines, start=1):
+        if (
+            line.branch_id is not None
+            and line.branch_id != branch_id
+            and not scope.is_group
+            and line.branch_id not in scope.allowed_ids
+        ):
+            raise ValidationDomainError(f"Line {idx}: you do not have access to that branch")
+    if db.scalar(
+        select(Account.id)
+        .where(
+            Account.id.in_([ln.account_id for ln in payload.lines]),
+            Account.account_subtype == AccountSubtype.INTERBRANCH_CLEARING.value,
+        )
+        .limit(1)
+    ):
+        raise ValidationDomainError(
+            "The Inter-branch Clearing account is posted only by inter-branch transfers; "
+            "it cannot be used in a manual journal"
+        )
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="manual_journal", key=idempotency_key, request_hash=req_hash
     )
     if cached is not None:
         return JournalEntryOut.model_validate(cached)
 
+    # Lines on other branches are balanced per branch through system clearing lines.
+    lines = _with_interbranch_clearing(db, list(payload.lines), branch_id)
     je = create_and_post_journal_entry(
         db,
         entry_date=payload.entry_date,
         memo=payload.memo,
-        lines=payload.lines,
+        lines=lines,
         source_type=(
             JournalSourceType.OPENING_BALANCE
             if payload.is_opening
@@ -941,6 +1193,7 @@ def create_manual_journal_entry(
         source_id=payload.source_reference or "manual",
         source_reference=payload.source_reference,
         actor_id=actor_id,
+        branch_id=branch_id,
         is_opening=payload.is_opening,
         post_immediately=payload.post_immediately,
         commit=False,
@@ -960,7 +1213,11 @@ def create_manual_journal_entry(
 
 
 def post_draft_journal_entry(
-    db: Session, entry_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session,
+    entry_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> JournalEntryOut:
     je = db.scalar(
         select(JournalEntry)
@@ -970,12 +1227,15 @@ def post_draft_journal_entry(
     )
     if je is None:
         raise NotFoundError("Journal entry not found")
+    _assert_journal_write_access(scope, je.branch_id)
     if je.status != JournalStatus.DRAFT.value:
         raise ConflictError(f"Journal entry '{je.entry_number}' is '{je.status}', not draft")
     if je.total_debit != je.total_credit:
         raise ValidationDomainError("Cannot post unbalanced journal entry")
+    _assert_balanced_per_branch(db, [(ln.branch_id, ln.debit, ln.credit) for ln in je.lines])
 
     resolve_open_period_for_date(db, je.entry_date)
+    _validate_posting_branches(db, {je.branch_id} | {ln.branch_id for ln in je.lines})
     account_ids = sorted({ln.account_id for ln in je.lines}, key=str)
     locked_accounts = {
         a.id: a
@@ -1007,11 +1267,15 @@ def post_draft_journal_entry(
         details={"entry_number": je.entry_number},
     )
     db.commit()
-    return _load_journal(db, je.id)
+    return _load_journal(db, je.id, scope)
 
 
 def delete_draft_journal_entry(
-    db: Session, entry_id: uuid.UUID, *, actor_id: uuid.UUID
+    db: Session,
+    entry_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> None:
     """Allow deleting DRAFT entries only; posted/reversed journals are strictly immutable."""
     je = db.scalar(
@@ -1019,6 +1283,7 @@ def delete_draft_journal_entry(
     )
     if je is None:
         raise NotFoundError("Journal entry not found")
+    _assert_journal_write_access(scope, je.branch_id)
     if je.status != JournalStatus.DRAFT.value:
         raise ConflictError(
             f"Posted journal '{je.entry_number}' cannot be deleted; use Reversal instead."
@@ -1042,6 +1307,7 @@ def reverse_journal_entry(
     payload: JournalEntryReverseRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope | None = None,
 ) -> JournalEntryOut:
     """Create a balanced compensating reversal JE and mark original REVERSED."""
     original = db.scalar(
@@ -1052,6 +1318,7 @@ def reverse_journal_entry(
     )
     if original is None:
         raise NotFoundError("Journal entry not found")
+    _assert_journal_write_access(scope, original.branch_id)
     if original.status != JournalStatus.POSTED.value:
         raise ConflictError(
             f"Journal '{original.entry_number}' has status '{original.status}' "
@@ -1079,6 +1346,7 @@ def reverse_journal_entry(
             recipient_id=ln.recipient_id,
             location_id=ln.location_id,
             item_id=ln.item_id,
+            branch_id=ln.branch_id,
             description=f"Reversal of {original.entry_number}: {ln.description or ''}".strip(),
         )
         for ln in original.lines
@@ -1093,6 +1361,7 @@ def reverse_journal_entry(
         source_reference=original.entry_number,
         reversed_entry_id=original.id,
         actor_id=actor_id,
+        branch_id=original.branch_id,
         post_immediately=True,
         commit=False,
     )
@@ -1110,7 +1379,7 @@ def reverse_journal_entry(
         },
     )
     db.commit()
-    return _load_journal(db, rev_je.id)
+    return _load_journal(db, rev_je.id, scope)
 
 
 def list_journal_entries(
@@ -1122,6 +1391,7 @@ def list_journal_entries(
     date_from: date | None = None,
     date_to: date | None = None,
     limit: int = 100,
+    scope: BranchScope | None = None,
 ) -> list[JournalEntryOut]:
     bootstrap_accounting_defaults(db)
     stmt = (
@@ -1133,6 +1403,8 @@ def list_journal_entries(
         .order_by(JournalEntry.entry_date.desc(), JournalEntry.created_at.desc())
         .limit(limit)
     )
+    if scope is not None and not (scope.is_all and scope.is_group):
+        stmt = stmt.where(_journal_visible_clause(scope))
     if status_filter:
         stmt = stmt.where(JournalEntry.status == status_filter)
     if source_type:
@@ -1164,11 +1436,13 @@ def list_journal_entries(
         if user_ids
         else {}
     )
-    return [_to_journal_out(je, users) for je in entries]
+    return [_to_journal_out(je, users, scope) for je in entries]
 
 
-def get_journal_entry(db: Session, entry_id: uuid.UUID) -> JournalEntryOut:
-    return _load_journal(db, entry_id)
+def get_journal_entry(
+    db: Session, entry_id: uuid.UUID, scope: BranchScope | None = None
+) -> JournalEntryOut:
+    return _load_journal(db, entry_id, scope)
 
 
 def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
@@ -1186,6 +1460,36 @@ def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
     ).one()
     total_debits = quantize_money(Decimal(totals[0]))
     total_credits = quantize_money(Decimal(totals[1]))
+
+    # Every journal balances per branch, so every branch's ledger must balance as well.
+    from app.models.branch import Branch
+
+    branch_imbalances: list[BranchLedgerImbalance] = []
+    for bid, code, b_debit, b_credit in db.execute(
+        select(
+            JournalLine.branch_id,
+            Branch.code,
+            func.coalesce(func.sum(JournalLine.debit), 0),
+            func.coalesce(func.sum(JournalLine.credit), 0),
+        )
+        .join(JournalEntry, JournalLine.journal_entry_id == JournalEntry.id)
+        .join(Branch, JournalLine.branch_id == Branch.id)
+        .where(JournalEntry.status.in_(posted_statuses))
+        .group_by(JournalLine.branch_id, Branch.code)
+        .order_by(Branch.code.asc())
+    ).all():
+        b_d = quantize_money(Decimal(b_debit))
+        b_c = quantize_money(Decimal(b_credit))
+        if b_d != b_c:
+            branch_imbalances.append(
+                BranchLedgerImbalance(
+                    branch_id=bid,
+                    branch_code=code,
+                    total_debits=b_d,
+                    total_credits=b_c,
+                    difference=quantize_money(b_d - b_c),
+                )
+            )
 
     by_account_rows = db.execute(
         select(
@@ -1239,9 +1543,10 @@ def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
 
     _ = Location
     return GlReconciliationOut(
-        is_balanced=(total_debits == total_credits),
+        is_balanced=(total_debits == total_credits and not branch_imbalances),
         total_posted_debits=total_debits,
         total_posted_credits=total_credits,
+        branch_imbalances=branch_imbalances,
         accounts_reconciled=len(discrepancies) == 0,
         account_discrepancies=discrepancies,
         inventory_subledger_value=subledger_val,
@@ -1269,4 +1574,5 @@ def get_settings_for_account_resolution(db: Session) -> dict[str, Any]:
         "unbilled_clearing": s.default_unbilled_clearing_account_id,
         "sni": s.default_sni_account_id,
         "sales_returns": s.default_sales_returns_account_id,
+        "interbranch_clearing": s.default_interbranch_clearing_account_id,
     }
