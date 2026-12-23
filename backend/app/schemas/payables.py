@@ -99,6 +99,10 @@ class VendorBillLineOut(BaseModel):
 
 class VendorBillSummaryOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     bill_number: str
     vendor_id: uuid.UUID
     vendor_name: str
@@ -165,6 +169,10 @@ class VendorPaymentAllocationOut(BaseModel):
 
 class VendorPaymentOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     payment_number: str
     vendor_id: uuid.UUID
     vendor_name: str
@@ -244,6 +252,10 @@ class ExpenseLineOut(BaseModel):
 
 class ExpenseOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     expense_number: str
     vendor_id: uuid.UUID | None
     payee_name: str
@@ -312,6 +324,10 @@ class PurchaseReturnLineOut(BaseModel):
 
 class PurchaseReturnOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     return_number: str
     vendor_id: uuid.UUID
     vendor_name: str

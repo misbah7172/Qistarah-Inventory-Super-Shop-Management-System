@@ -97,6 +97,9 @@ class PurchaseOrderReceiptLineOut(BaseModel):
 
 class PurchaseOrderReceiptOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
     receipt_number: str
     location_id: uuid.UUID
     location_code: str
@@ -115,6 +118,10 @@ class PurchaseOrderReceiptOut(BaseModel):
 
 class PurchaseOrderSummaryOut(BaseModel):
     id: uuid.UUID
+    # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
+    # replays valid.
+    branch_id: uuid.UUID | None = None
+    branch_code: str = ""
     po_number: str
     vendor_id: uuid.UUID | None
     supplier_name: str

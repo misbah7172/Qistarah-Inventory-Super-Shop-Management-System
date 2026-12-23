@@ -20,11 +20,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import AttachmentEntityType, AttachmentPartyType
 from app.domain.permissions import has_permission
 from app.models.attachments import DocumentAttachment
@@ -34,6 +35,7 @@ from app.models.sales import SalesInvoice
 from app.models.shipment import Recipient
 from app.schemas.attachments import AttachmentOut, FolderMonthOut, FolderPartyOut
 from app.services.audit_service import record_audit
+from app.services.branch_guard import can_access_branch
 
 # Invoice photos stay readable at this size while shrinking phone pictures a lot.
 MAX_IMAGE_EDGE = 2400
@@ -86,6 +88,68 @@ def _require(role: str, entity_type: AttachmentEntityType, *, write: bool) -> No
     perm = (WRITE_PERMISSION if write else READ_PERMISSION)[entity_type]
     if not has_permission(role, perm):
         raise ForbiddenError(f"Permission '{perm}' is required for this document")
+
+
+# Branch-scoped document types (Phase 1 parts 2b and 2c): every attachable document type.
+_BRANCH_MODELS: dict[
+    AttachmentEntityType, type[VendorBill] | type[Expense] | type[SalesInvoice]
+] = {
+    AttachmentEntityType.VENDOR_BILL: VendorBill,
+    AttachmentEntityType.EXPENSE: Expense,
+    AttachmentEntityType.SALES_INVOICE: SalesInvoice,
+}
+_NOT_FOUND = {
+    AttachmentEntityType.VENDOR_BILL: "Vendor bill not found",
+    AttachmentEntityType.EXPENSE: "Expense not found",
+    AttachmentEntityType.SALES_INVOICE: "Sales invoice not found",
+}
+
+
+def _assert_entity_in_scope(
+    db: Session,
+    scope: BranchScope,
+    entity_type: AttachmentEntityType,
+    entity_id: uuid.UUID,
+    *,
+    for_write: bool = False,
+    by_access: bool = False,
+) -> None:
+    """Attachments follow their document's branch: outside the scope they are 404.
+
+    ``by_access`` checks only that the user may access the document's branch (not that it is
+    the active one): file downloads come from ``<img src>`` / links that cannot send the
+    ``X-Branch-Id`` header.
+    """
+    model = _BRANCH_MODELS.get(entity_type)
+    if model is None:
+        return
+    if for_write:
+        scope.require_write_branch()
+    branch_id = db.scalar(select(model.branch_id).where(model.id == entity_id))
+    visible = (
+        branch_id is not None and can_access_branch(scope, branch_id)
+        if by_access
+        else scope.is_visible(branch_id)
+    )
+    if not visible:
+        raise NotFoundError(_NOT_FOUND[entity_type])
+
+
+def _visible_entities_clause(scope: BranchScope) -> ColumnElement[bool]:
+    """Attachment rows whose document is inside the scope (for folder listings)."""
+    parts: list[ColumnElement[bool]] = []
+    for entity_type, model in _BRANCH_MODELS.items():
+        ids = scope.filter(select(model.id), model.branch_id)
+        parts.append(
+            and_(
+                DocumentAttachment.entity_type == entity_type.value,
+                DocumentAttachment.entity_id.in_(ids),
+            )
+        )
+    parts.append(
+        DocumentAttachment.entity_type.not_in([t.value for t in _BRANCH_MODELS])
+    )
+    return or_(*parts)
 
 
 def _recipient_name(db: Session, recipient_id: uuid.UUID | None) -> str | None:
@@ -199,8 +263,10 @@ def upload_attachment(
     data: bytes,
     actor_id: uuid.UUID,
     actor_role: str,
+    scope: BranchScope,
 ) -> AttachmentOut:
     _require(actor_role, entity_type, write=True)
+    _assert_entity_in_scope(db, scope, entity_type, entity_id, for_write=True)
     if not data:
         raise ValidationDomainError("The uploaded file is empty")
     info = _resolve_entity(db, entity_type, entity_id)
@@ -282,8 +348,10 @@ def list_attachments(
     entity_type: AttachmentEntityType,
     entity_id: uuid.UUID,
     actor_role: str,
+    scope: BranchScope,
 ) -> list[AttachmentOut]:
     _require(actor_role, entity_type, write=False)
+    _assert_entity_in_scope(db, scope, entity_type, entity_id)
     rows = db.scalars(
         select(DocumentAttachment)
         .where(
@@ -305,10 +373,15 @@ def _get_live(db: Session, attachment_id: uuid.UUID) -> DocumentAttachment:
 
 
 def get_attachment_file(
-    db: Session, attachment_id: uuid.UUID, *, actor_role: str
+    db: Session, attachment_id: uuid.UUID, *, actor_role: str, scope: BranchScope
 ) -> tuple[Path, DocumentAttachment]:
     att = _get_live(db, attachment_id)
-    _require(actor_role, AttachmentEntityType(att.entity_type), write=False)
+    entity_type = AttachmentEntityType(att.entity_type)
+    _require(actor_role, entity_type, write=False)
+    try:
+        _assert_entity_in_scope(db, scope, entity_type, att.entity_id, by_access=True)
+    except NotFoundError:
+        raise NotFoundError("Attachment not found") from None
     root = _root().resolve()
     path = (root / att.storage_path).resolve()
     if root not in path.parents or not path.is_file():
@@ -317,11 +390,21 @@ def get_attachment_file(
 
 
 def delete_attachment(
-    db: Session, attachment_id: uuid.UUID, *, actor_id: uuid.UUID, actor_role: str
+    db: Session,
+    attachment_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    actor_role: str,
+    scope: BranchScope,
 ) -> None:
     """Soft delete: hidden everywhere, file kept on disk for the audit trail."""
     att = _get_live(db, attachment_id)
-    _require(actor_role, AttachmentEntityType(att.entity_type), write=True)
+    entity_type = AttachmentEntityType(att.entity_type)
+    _require(actor_role, entity_type, write=True)
+    try:
+        _assert_entity_in_scope(db, scope, entity_type, att.entity_id, for_write=True)
+    except NotFoundError:
+        raise NotFoundError("Attachment not found") from None
     att.is_deleted = True
     att.deleted_by = actor_id
     att.deleted_at = datetime.now(UTC)
@@ -340,8 +423,12 @@ def delete_attachment(
     db.commit()
 
 
-def list_folders(db: Session, *, actor_role: str) -> list[FolderMonthOut]:
-    """Month folders (newest first), each with its vendors/ and clients/ sub-folders."""
+def list_folders(
+    db: Session, *, actor_role: str, scope: BranchScope
+) -> list[FolderMonthOut]:
+    """Month folders (newest first), each with its vendors/ and clients/ sub-folders.
+
+    Only attachments of documents inside the branch scope are counted."""
     types = [t.value for t in readable_entity_types(actor_role)]
     if not types:
         return []
@@ -355,6 +442,7 @@ def list_folders(db: Session, *, actor_role: str) -> list[FolderMonthOut]:
         .where(
             DocumentAttachment.is_deleted.is_(False),
             DocumentAttachment.entity_type.in_(types),
+            _visible_entities_clause(scope),
         )
         .group_by(
             DocumentAttachment.period,
@@ -378,6 +466,7 @@ def browse_folder(
     party_type: AttachmentPartyType,
     party_name: str | None,
     actor_role: str,
+    scope: BranchScope,
 ) -> list[AttachmentOut]:
     if not re.fullmatch(r"\d{4}-\d{2}", period):
         raise ValidationDomainError("Month must look like 2026-12")
@@ -389,7 +478,9 @@ def browse_folder(
         DocumentAttachment.entity_type.in_(types),
         DocumentAttachment.period == period,
         DocumentAttachment.party_type == party_type.value,
+        _visible_entities_clause(scope),
     )
+
     if party_name:
         stmt = stmt.where(DocumentAttachment.party_name == party_name)
     rows = db.scalars(
