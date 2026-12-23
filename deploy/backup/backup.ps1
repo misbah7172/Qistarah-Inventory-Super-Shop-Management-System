@@ -3,8 +3,8 @@ param(
     [int]$RetentionDays = 30,
     [string]$Database = "qistarah_inventory",
     [string]$User = "qistarah",
-    [string]$Container = "qistarah_tech-postgres-1",
-    [string]$BackendContainer = "qistarah_tech-backend-1"
+    [string]$Container = "qistarah-postgres-1",
+    [string]$BackendContainer = "qistarah-backend-1"
 )
 
 $ErrorActionPreference = "Stop"
