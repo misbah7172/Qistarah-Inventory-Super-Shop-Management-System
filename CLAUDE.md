@@ -1,14 +1,23 @@
-# CLAUDE.md — Qistara Inventory
+# CLAUDE.md — Qistarah Inventory & Super Shop
 
-Guidance for Claude Code in this repo. Current state, open work and next steps: **`docs/HANDOVER.md`**.
+Guidance for Claude Code in this repo. Current state and next step: **`docs/HANDOVER.md`**. Product requirements: **`docs/SRS_Features_and_Functionality.md`**. Phased build plan: **`docs/ROADMAP.md`** (read only the phase you are working on).
 
 ## What this is
 
-Qistara Inventory — internal, **single-company** inventory / light-ERP system for Qistara Tech: item catalogue, BOMs, manufacturing & disassembly with serial genealogy, barcodes & label printing, stock ledger with warehouse WAC and in-transit transfers, shipments, purchase orders, sales (quotations, sales invoices, customer payments, sales returns, quick sale), and accounting (GL, AP, AR, banking reconciliation, fixed assets & depreciation, recurring templates, financial statements and reports). Original specs (historical, not current truth): `qistara-inventory-prompt.md` (core app) and `writing-block.md` (shipments). User manual: `USER_GUIDE.md`.
+Qistarah Inventory & Super Shop Management System — a **single-company, multi-branch** retail / super-shop system (first deployment: a cookware and kitchenware shop in Bangladesh; BDT, Asia/Dhaka). It is built on a copy of the Qistara Inventory light-ERP (forked 2026-12-23 at Qistara commit `f6cced4`), so the following already exist and are reused: item catalogue, barcodes & label printing, stock ledger with per-warehouse WAC and in-transit transfers, maker-checker stock adjustments, purchase orders → receipt → vendor bill → payment (with vendor advances), expenses (with edit/correction), quotations, sales invoices, customer payments, sales returns, Quick Sale, and accounting (GL, AP, AR, banking reconciliation, recurring templates, fixed assets, financial reports), document attachments.
+
+**Product direction (decided — do not re-litigate):**
+- Single company; **no `company_id` / tenancy**. Multi-**branch** is the big new axis (Roadmap Phase 1: `branch_id` keys, users bound to branches, branch-scoped queries).
+- Posted documents (invoices included) are **never edited or deleted, even by Super Admin**; corrections are cancellations/reversals/returns.
+- **Sales masking (SRS §4) is deferred** pending the PM's business/legal justification. Do not build it or reserve schema for it.
+- Out-of-scope modules (manufacturing, BOM, disassembly, custom modules, finished goods, shipments, recipients) are **hidden in the UI only** via `frontend/src/lib/modules.ts`; their backend code, tables and tests stay and must keep passing.
+- VAT fields are captured only; no statutory filing. Bank feeds/bKash API, SMS and offline POS come in later roadmap phases.
+
+Historical specs of the original product: `qistarah-inventory-prompt.md`, `writing-block.md` (not current truth). User manual: `USER_GUIDE.md` (still describes the inherited modules; update it as features change).
 
 ## Stack
 
-- **Backend:** Python ≥3.12 (host 3.13), FastAPI, Pydantic v2, SQLAlchemy 2.x **sync** (`Session`), Alembic, psycopg 3, PostgreSQL 16. Cookie-session auth (`qistara_session`, HttpOnly) + double-submit CSRF (`qistara_csrf` cookie → `X-CSRF-Token` header); Argon2id hashes. No JWT.
+- **Backend:** Python ≥3.12 (host 3.13), FastAPI, Pydantic v2, SQLAlchemy 2.x **sync** (`Session`), Alembic, psycopg 3, PostgreSQL 16. Cookie-session auth (`qistarah_session`, HttpOnly) + double-submit CSRF (`qistarah_csrf` cookie → `X-CSRF-Token` header); Argon2id hashes. No JWT.
 - **Frontend:** React 18 + TypeScript (strict) + Vite 6 + Tailwind + shadcn/ui (Radix) + React Router 7 + TanStack Query 5 + React Hook Form + Zod. `pnpm`. No frontend test runner configured (typecheck / lint / build only).
 - **Ops:** Docker Compose (`postgres` + `backend` + Caddy serving `frontend/dist` and proxying `/api/*`), backup scripts in `deploy/backup/`.
 
@@ -28,9 +37,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        20 committed migrations (through phase 22, fixed assets);
-                           head = a9b4c7d6e380 (phase 22)
-  tests/                   26 pytest files, 57 test functions, real PostgreSQL test DB
+  alembic/versions/        22 committed migrations (through phase 24, attachments + expense edit);
+                           head = c7e2a9f4d150 (phase 24). New work starts at phase 25.
+  tests/                   28 pytest files, 63 test functions, real PostgreSQL test DB
                            (do not run two suites at once)
 frontend/src/
   routes/router.tsx        all app routes
@@ -39,11 +48,14 @@ frontend/src/
                            boms, reports (incl. FinancialReportsPage), users, inventory,
                            movements, auth
   components/ui/           shadcn primitives; components/common (QuickAddSelects, ConfirmDeleteDialog...)
+  lib/modules.ts           HIDDEN_MODULE_PATHS: out-of-scope modules hidden from nav + redirected routes
   lib/api.ts               apiRequest(): prefixes /api, credentials include, adds CSRF header, ApiError
   types/api.ts             hand-written TS types mirroring backend schemas
 deploy/                    Caddyfile, Caddy.Dockerfile, backup/backup.ps1 + backup.sh
-docs/HANDOVER.md           state, commands, gotchas, next steps (read this for current work)
-docs/SESSION-NOTES.md      continuation brief from the 2026-12-21 setup session (may go stale)
+docs/HANDOVER.md           state, commands, gotchas, next step (read this for current work)
+docs/ROADMAP.md            architect plan: decisions D1-D5, architecture, Phases 0-7, risks, PM questions
+docs/SRS_Features_and_Functionality.md   the client SRS (requirements source)
+docs/SESSION-NOTES.md      historical brief from the original Qistara project (stale)
 ```
 
 ## Commands
@@ -52,24 +64,24 @@ docs/SESSION-NOTES.md      continuation brief from the 2026-12-21 setup session 
 # Backend (run from backend/)
 uv sync --dev
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --port 8000     # docs at http://127.0.0.1:8000/docs
-uv run pytest -q            # needs Postgres up; uses DB qistara_inventory_test from root .env
+uv run uvicorn app.main:app --reload --port 8001     # docs at http://127.0.0.1:8001/docs
+uv run pytest -q            # needs Postgres up; uses DB qistarah_inventory_test from root .env
 uv run pytest tests/test_payables.py -q             # targeted
 uv run ruff check .         # line-length 100, rules E,F,I,B,UP
 uv run mypy app             # strict
-uv run python -m app.cli create-admin --username admin --email admin@qistara.local --full-name "Admin User" --password "<pw>"
+uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<pw>"
 uv run python -m app.seed_demo                      # demo data (idempotent)
 
 # Frontend (run from frontend/)
 pnpm install
-pnpm dev                    # :5173, proxies /api -> http://127.0.0.1:8000
+pnpm dev                    # :5174, proxies /api -> http://127.0.0.1:8001
 pnpm typecheck              # tsc -b --noEmit
 pnpm lint                   # eslint .
 pnpm build                  # tsc -b && vite build
 
 # Full stack
 docker compose up -d postgres
-docker compose up --build -d   # caddy :80, backend internal :8000, postgres host 5433 (see .env POSTGRES_PORT)
+docker compose up --build -d   # project 'qistarah': caddy host :8080, backend internal :8000, postgres host 5434
 ```
 
 ## Architecture & conventions (actual codebase — follow these)
@@ -95,7 +107,7 @@ docker compose up --build -d   # caddy :80, backend internal :8000, postgres hos
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active admin exists; sole active admin self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.
 - **Frontend:** API calls only through `apiRequest` (`@/lib/api`); server state via TanStack Query; forms RHF + Zod; money via `lib/currency.ts`; CSV export `lib/csvExport.ts`; print via `lib/printHtml.ts`; permission-gated buttons via `useAuth().hasPermission("x:y")`. Pages are large (600–1500 lines) — read ranges, not whole files.
-- **Backend tests:** `tests/conftest.py` drops/recreates `public` schema of `qistara_inventory_test`, runs Alembic `head`, truncates tables before each test. Fixtures: `db_session`, `client` (sync `TestClient`, `get_db` overridden), helpers `make_user(db, username=..., role=UserRole.X)` and `login_client(client, username)` → `{"X-CSRF-Token": ...}` headers. Mirror the phase test closest to your change: `tests/test_erp_phase2_purchasing_ap_expenses.py`, `test_erp_phase3_sales_ar_quotations.py`, `test_erp_phase4_transfers_adjustments.py`, `test_erp_phase5_banking.py`, `test_erp_phase5_recurring.py`, `test_erp_phase5_fixed_assets.py`, `test_erp_phase6_reports_quick_sale.py`, `test_erp_review_fixes.py`.
+- **Backend tests:** `tests/conftest.py` drops/recreates `public` schema of `qistarah_inventory_test`, runs Alembic `head`, truncates tables before each test. Fixtures: `db_session`, `client` (sync `TestClient`, `get_db` overridden), helpers `make_user(db, username=..., role=UserRole.X)` and `login_client(client, username)` → `{"X-CSRF-Token": ...}` headers. Mirror the phase test closest to your change: `tests/test_erp_phase2_purchasing_ap_expenses.py`, `test_erp_phase3_sales_ar_quotations.py`, `test_erp_phase4_transfers_adjustments.py`, `test_erp_phase5_banking.py`, `test_erp_phase5_recurring.py`, `test_erp_phase5_fixed_assets.py`, `test_erp_phase6_reports_quick_sale.py`, `test_erp_review_fixes.py`.
 
 ## Invariants — never break
 
@@ -110,7 +122,7 @@ docker compose up --build -d   # caddy :80, backend internal :8000, postgres hos
 
 ## How to work here
 
-- Read `docs/HANDOVER.md` first for current status and next steps. For an unfamiliar area, use the `codebase-explorer` subagent or read `api/<domain>.py` → `services/<domain>_service.py` → `models` → page.
+- Read `docs/HANDOVER.md` first for current status and next steps. Build one `docs/ROADMAP.md` phase at a time, on a feature branch (e.g. `phase-1/branches`); keep `main` releasable. For an unfamiliar area, use the `codebase-explorer` subagent or read `api/<domain>.py` → `services/<domain>_service.py` → `models` → page.
 - Plan before implementing new modules or accounting flows (`erp-architect` subagent or plan mode). Implement by mirroring the closest existing module: migration → model (+ `models/__init__.py`) → schema → service → router → tests → frontend (types → page → route).
 - Useful global agents: `erp-architect`, `erp-module-builder`, `accounting-reviewer` (GL/AP/AR changes), `erp-security-reviewer` (auth/permissions/endpoints), `erp-test-writer` (new-module invariant tests), `erp-unit-regression-tester` (unit tests, bug-fix regression tests, characterization before refactors, suite triage), `codebase-explorer`.
 - Verify with `uv run pytest -q`, `uv run ruff check .`, `uv run mypy app`, and on the frontend `pnpm typecheck`, `pnpm lint`, `pnpm build`. Report exact commands and results.
@@ -119,10 +131,10 @@ docker compose up --build -d   # caddy :80, backend internal :8000, postgres hos
 
 ## Gotchas
 
-- Host PostgreSQL is on **port 5433** (`.env` → `POSTGRES_PORT=5433`, `DATABASE_URL=...@localhost:5433/qistara_inventory`) because 5432 is used by another project. Never hardcode 5432.
-- `pytest` drops and recreates the `public` schema of `qistara_inventory_test` on session start — never point `DATABASE_URL` at real data when testing.
-- Backend on host reads the repo-root `.env`; containers get env from `docker-compose.yml`. `.env` is gitignored — never print or commit secrets.
-- Full stack Docker containers may already be running (`docker ps`): caddy `:80`, backend `:8000` internal, postgres `:5433` host.
-- **Dev DB is at Alembic head `a9b4c7d6e380` (phase 22)** as last verified on 2026-12-21. Another session may still be editing the repo: check `git status` / `git log` before building on fresh changes. Never run pytest while another session may be testing — both runs drop/recreate the `public` schema of the shared `qistara_inventory_test` DB, causing `UndefinedTable`/deadlock failures.
-- `No frontend tests / no CI` exist yet. The Starlette/httpx and Alembic warnings in pytest output are harmless.
-- `qistara-inventory-prompt.md` and `writing-block.md` are original specs (historical). Code + `USER_GUIDE.md` are current truth.
+- **Sibling project on the same PC:** the original Qistara app lives in `D:\Qistara_Tech` and uses ports 80/443 (Caddy), 8000 (backend), 5173 (Vite) and Postgres **5433**. This project is deliberately offset: Postgres **5434** (compose project `qistarah`, container `qistarah-postgres-1`), backend **8001**, Vite **5174**, Caddy **8080/8443**. Never point this repo at 5433 or the `qistara_*` databases, and never hardcode 5432.
+- Databases: `qistarah_inventory` (dev) and `qistarah_inventory_test` (pytest). Cookies are `qistarah_session` / `qistarah_csrf`, so both apps can be logged in on localhost at once.
+- `pytest` drops and recreates the `public` schema of `qistarah_inventory_test` on session start — never point `DATABASE_URL` at real data when testing, and never run two suites at once.
+- Backend on host reads the repo-root `.env`; containers get env from `docker-compose.yml`. `.env` is gitignored — never print or commit secrets. `deploy/backup/dumps/` and `data/` may contain copies of the original project's data: gitignored, never commit them.
+- Production compose (`deploy/docker-compose.prod.yml`) uses project `qistarah`, external volumes `qistarah_pgdata` / `qistarah_attachments`, and images `misbah7172/qistarah:backend|web`. CI (`.github/workflows/docker-publish.yml`) publishes on push to `release` and needs `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets in this repo.
+- Prettier is **not** a project dependency — don't run `npx prettier` (it downloads one and reformats whole files). ESLint via `pnpm lint` only.
+- No frontend tests yet. The Starlette/httpx and Alembic warnings in pytest output are harmless.

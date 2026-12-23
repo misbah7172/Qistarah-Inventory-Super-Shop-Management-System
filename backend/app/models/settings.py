@@ -23,7 +23,7 @@ class SystemSetting(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     company_name: Mapped[str] = mapped_column(
-        String(128), nullable=False, default="Qistara Inventory"
+        String(128), nullable=False, default="Qistarah Inventory"
     )
     serial_prefix_custom_module: Mapped[str] = mapped_column(
         String(24), nullable=False, default="QST-CM"

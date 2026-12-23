@@ -44,7 +44,7 @@ def test_finished_device_assembly_genealogy_and_disassembly(
     fmod = _make_item(client, headers, "FM-GPS", "Factory GPS Module", "factory_module")
     cmod = _make_item(client, headers, "CM-LORA", "Custom LoRa Module", "custom_module", True)
     device = _make_item(
-        client, headers, "FD-TRACKER", "Qistara Tracker V1", "finished_device", True
+        client, headers, "FD-TRACKER", "Qistarah Tracker V1", "finished_device", True
     )
 
     # Informational composition on factory GPS module (1 ESP32 inside)

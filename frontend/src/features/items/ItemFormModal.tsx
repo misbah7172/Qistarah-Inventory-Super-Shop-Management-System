@@ -1000,11 +1000,11 @@ export function ItemFormModal({
               </Label>
               <Input
                 id="brand"
-                list="qistara-brand-suggestions"
+                list="qistarah-brand-suggestions"
                 placeholder={isService ? "e.g. Cloudflare, AWS, Custom" : "Enter brand or manufacturer"}
                 {...register("brand")}
               />
-              <datalist id="qistara-brand-suggestions">
+              <datalist id="qistarah-brand-suggestions">
                 {(suggestionsQuery.data?.brands ?? []).map((b) => (
                   <option key={b} value={b} />
                 ))}
@@ -1014,11 +1014,11 @@ export function ItemFormModal({
               <Label htmlFor="supplier">{isService ? "Provider / Vendor" : "Supplier"}</Label>
               <Input
                 id="supplier"
-                list="qistara-supplier-suggestions"
+                list="qistarah-supplier-suggestions"
                 placeholder={isService ? "Enter service provider or vendor" : "Enter supplier name"}
                 {...register("supplier")}
               />
-              <datalist id="qistara-supplier-suggestions">
+              <datalist id="qistarah-supplier-suggestions">
                 {(suggestionsQuery.data?.suppliers ?? []).map((s) => (
                   <option key={s} value={s} />
                 ))}

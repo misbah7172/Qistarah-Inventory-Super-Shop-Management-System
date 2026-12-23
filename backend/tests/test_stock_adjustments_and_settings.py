@@ -45,7 +45,7 @@ def test_quick_add_units_and_item_suggestions(
             "sku": "COMP-BOX-01",
             "name": "Enclosure Kit",
             "item_type": "component",
-            "brand": "QistaraMech",
+            "brand": "QistarahMech",
             "supplier": "Direct Factory",
             "unit_of_measure": "box",
         },
@@ -55,7 +55,7 @@ def test_quick_add_units_and_item_suggestions(
 
     sugg = client.get("/api/items/suggestions", headers=mgr_h)
     assert sugg.status_code == 200
-    assert "QistaraMech" in sugg.json()["brands"]
+    assert "QistarahMech" in sugg.json()["brands"]
     assert "Direct Factory" in sugg.json()["suppliers"]
     assert "Alpha Vendors Ltd" in sugg.json()["suppliers"]
     client.post("/api/auth/logout", headers=mgr_h)

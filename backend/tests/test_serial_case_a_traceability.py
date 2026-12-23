@@ -61,7 +61,7 @@ def test_case_a_serialized_receiving_po_assembly_and_parent_traceability(
         "/api/items",
         json={
             "sku": "MCH-KIOSK-V1",
-            "name": "Qistara Kiosk Machine V1",
+            "name": "Qistarah Kiosk Machine V1",
             "item_type": "finished_device",
             "unit_of_measure": "pcs",
             "is_serialized": True,

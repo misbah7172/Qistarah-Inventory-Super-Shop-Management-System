@@ -193,7 +193,7 @@ def upgrade() -> None:
             "INSERT INTO system_settings (id, company_name, serial_prefix_custom_module, "
             "serial_prefix_finished_device, serial_prefix_factory_module, shipment_prefix, "
             "default_label_size, allowed_units) VALUES "
-            "(1, 'Qistara Inventory', 'QST-CM', 'QST-FD', 'QST-FM', 'QST-SHP', '50x30mm', "
+            "(1, 'Qistarah Inventory', 'QST-CM', 'QST-FD', 'QST-FM', 'QST-SHP', '50x30mm', "
             "'[\"pcs\", \"m\", \"kg\", \"reel\", \"set\"]'::jsonb)"
         )
     )

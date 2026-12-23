@@ -34,7 +34,7 @@ def _setup_custom_module_scenario(
         "/api/items",
         json={
             "sku": "CM-LORA-V1",
-            "name": "Qistara LoRa Module V1",
+            "name": "Qistarah LoRa Module V1",
             "item_type": "custom_module",
             "is_serialized": True,
         },

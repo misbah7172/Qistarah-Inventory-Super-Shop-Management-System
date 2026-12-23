@@ -31,6 +31,7 @@ import {
   renewalBadgeVariant,
 } from "@/features/items/ServicesPage";
 import { shipmentStatusVariant } from "@/features/shipments/ShipmentsListPage";
+import { isHiddenModulePath } from "@/lib/modules";
 import { apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
@@ -118,9 +119,13 @@ export function DashboardPage() {
       apiRequest<PaginatedResponse<StockMovement>>("/movements?page=1&page_size=8"),
   });
 
+  const showShipments = !isHiddenModulePath("/shipments");
+  const showManufactured = !isHiddenModulePath("/modules");
+
   const shipmentsQuery = useQuery({
     queryKey: ["shipments", "dashboard-summary"],
     queryFn: () => apiRequest<ShipmentSummary[]>("/shipments"),
+    enabled: showShipments,
   });
 
   const posQuery = useQuery({
@@ -193,18 +198,22 @@ export function DashboardPage() {
           value={formatNumber(sumByType("factory_module"))}
           icon={Boxes}
         />
-        <StatCard
-          label="Custom Modules"
-          hint="Available units of all custom module items"
-          value={formatNumber(sumByType("custom_module"))}
-          icon={Boxes}
-        />
-        <StatCard
-          label="Finished Machines"
-          hint="Available units of all finished product / machine items"
-          value={formatNumber(sumByType("finished_device"))}
-          icon={Smartphone}
-        />
+        {showManufactured && (
+          <>
+            <StatCard
+              label="Custom Modules"
+              hint="Available units of all custom module items"
+              value={formatNumber(sumByType("custom_module"))}
+              icon={Boxes}
+            />
+            <StatCard
+              label="Finished Machines"
+              hint="Available units of all finished product / machine items"
+              value={formatNumber(sumByType("finished_device"))}
+              icon={Smartphone}
+            />
+          </>
+        )}
         <StatCard
           label="Service Items"
           hint="Number of service items in the catalogue"
@@ -222,25 +231,29 @@ export function DashboardPage() {
           value={formatNumber(openPOs.length)}
           to="/purchase-orders"
         />
-        <StatCard
-          size="sm"
-          label="Total Shipments"
-          value={formatNumber(shipments.length)}
-          to="/shipments"
-        />
-        <StatCard size="sm" label="Prepared" value={formatNumber(countShipStatus(["prepared"]))} />
-        <StatCard
-          size="sm"
-          label="In Transit"
-          hint="Dispatched, in transit or out for delivery"
-          value={formatNumber(countShipStatus(["dispatched", "in_transit", "out_for_delivery"]))}
-        />
-        <StatCard
-          size="sm"
-          label="Delivered"
-          value={formatNumber(countShipStatus(["delivered"]))}
-        />
-        <StatCard size="sm" label="Returned" value={formatNumber(countShipStatus(["returned"]))} />
+        {showShipments && (
+          <>
+            <StatCard
+              size="sm"
+              label="Total Shipments"
+              value={formatNumber(shipments.length)}
+              to="/shipments"
+            />
+            <StatCard size="sm" label="Prepared" value={formatNumber(countShipStatus(["prepared"]))} />
+            <StatCard
+              size="sm"
+              label="In Transit"
+              hint="Dispatched, in transit or out for delivery"
+              value={formatNumber(countShipStatus(["dispatched", "in_transit", "out_for_delivery"]))}
+            />
+            <StatCard
+              size="sm"
+              label="Delivered"
+              value={formatNumber(countShipStatus(["delivered"]))}
+            />
+            <StatCard size="sm" label="Returned" value={formatNumber(countShipStatus(["returned"]))} />
+          </>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -304,54 +317,56 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Truck className="h-4 w-4" />
-              Pending &amp; Active Deliveries
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Shipment</TableHead>
-                  <TableHead>Recipient</TableHead>
-                  <TableHead>Location</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {pendingShipments.length === 0 ? (
+        {showShipments && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Truck className="h-4 w-4" />
+                Pending &amp; Active Deliveries
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
-                      No pending deliveries.
-                    </TableCell>
+                    <TableHead>Shipment</TableHead>
+                    <TableHead>Recipient</TableHead>
+                    <TableHead>Location</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                ) : (
-                  pendingShipments.map((sh) => (
-                    <TableRow key={sh.id}>
-                      <TableCell className="font-mono text-xs font-semibold">
-                        <Link to={`/shipments/${sh.id}`} className="text-primary hover:underline">
-                          {sh.shipment_code}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="text-sm">{sh.snap_recipient_name}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {sh.current_location ?? `${sh.snap_city}, ${sh.snap_country}`}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={shipmentStatusVariant(sh.status)} className="capitalize">
-                          {sh.status.replace(/_/g, " ")}
-                        </Badge>
+                </TableHeader>
+                <TableBody>
+                  {pendingShipments.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                        No pending deliveries.
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+                  ) : (
+                    pendingShipments.map((sh) => (
+                      <TableRow key={sh.id}>
+                        <TableCell className="font-mono text-xs font-semibold">
+                          <Link to={`/shipments/${sh.id}`} className="text-primary hover:underline">
+                            {sh.shipment_code}
+                          </Link>
+                        </TableCell>
+                        <TableCell className="text-sm">{sh.snap_recipient_name}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {sh.current_location ?? `${sh.snap_city}, ${sh.snap_country}`}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={shipmentStatusVariant(sh.status)} className="capitalize">
+                            {sh.status.replace(/_/g, " ")}
+                          </Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       <Card>

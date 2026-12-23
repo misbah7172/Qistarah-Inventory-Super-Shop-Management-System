@@ -149,7 +149,7 @@ def test_core_prompt_loose_vs_embedded_example(
         client, headers, sku="FM-BOARD", name="Factory LoRa Board", item_type="factory_module"
     )
     custom_mod = _create_item(
-        client, headers, sku="CM-LORA-V1", name="Qistara LoRa Module V1", item_type="custom_module"
+        client, headers, sku="CM-LORA-V1", name="Qistarah LoRa Module V1", item_type="custom_module"
     )
 
     # Factory module informational composition: 1 ESP32

@@ -151,7 +151,7 @@ class Shipment(Base):
     snap_country: Mapped[str] = mapped_column(String(96), nullable=False)
 
     origin_address: Mapped[str] = mapped_column(
-        Text, nullable=False, default="Qistara Warehouse"
+        Text, nullable=False, default="Qistarah Warehouse"
     )
     current_location: Mapped[str | None] = mapped_column(String(160), nullable=True)
     courier_name: Mapped[str | None] = mapped_column(String(128), nullable=True)

@@ -7,7 +7,7 @@
 - **Skills** (`~/.claude/skills/`): `erp-core-conventions`, `erp-accounting-rules`, `erp-rbac-permissions`, `erp-module-scaffold` (with `references/templates.md`), `erp-testing`, `erp-security-hardening`, `erp-unit-regression-testing`.
 - **Agents** (`~/.claude/agents/`): `erp-architect`, `erp-module-builder`, `accounting-reviewer`, `erp-security-reviewer`, `erp-test-writer`, `erp-unit-regression-tester`, `codebase-explorer` (sonnet, read-only). All use `model: inherit` except explorer.
 - **Output discipline** (in `erp-core-conventions` → "Verification output discipline", repeated in every agent): run targeted quiet checks, redirect big logs to a file, print only exit code + last ~40 lines / error lines, report commands + exit codes + counts, never paste full logs.
-- **Not moved to project scope.** Skills/agents remain global, so metadata loads in every project. Optional: copy to `D:\Qistara_Tech\.claude\skills` + `.claude/agents` and update the skill paths inside the agents.
+- **Not moved to project scope.** Skills/agents remain global, so metadata loads in every project. Optional: copy to `D:\Qistarah_Tech\.claude\skills` + `.claude/agents` and update the skill paths inside the agents.
 - Kit index and docs: `D:\Claude-Skills\README.md`, `CLAUDE.md.template`, `HANDOVER.md.template`.
 
 ## Repo docs (committed)
@@ -21,7 +21,7 @@ Another session was active all day and committed ERP phases 3–6 plus follow-up
 
 - **Branch:** `feat/erp-phase6-reports` at `f8f218a`, in sync with `origin`, **18 commits ahead of `main`**, not merged.
 - **New since the first handover:** `b783ce8` Phase 5b recurring templates; `8cc536d` Phase 5c fixed assets & depreciation; `bdee706` sidebar scroll fix; `a2316b4` recurring scheduled-run owner-status gate + CSV export hardening; `4bdd545` Phase 6 financial statements, aging, sales/purchase reports and Quick Sale; `e143f57` demo seed; `f8f218a` inline "+ Add new" quick-add UI.
-- **Schema:** 20 migrations, head `a9b4c7d6e380` (phase 22). Dev DB `qistara_inventory` verified at `a9b4c7d6e380` (`uv run alembic current`).
+- **Schema:** 20 migrations, head `a9b4c7d6e380` (phase 22). Dev DB `qistarah_inventory` verified at `a9b4c7d6e380` (`uv run alembic current`).
 - **Docker stack:** running — caddy :80/:443, backend internal :8000 (healthy), postgres host 5433.
 - **Tests:** 26 pytest files, 57 test functions. No clean full-suite result for phases 3–6 recorded (last recorded clean run: 39 passed at Phase 2). Ruff/mypy not recorded. Frontend: `pnpm typecheck` clean at Phase 2; lint/build not recorded; no frontend test runner, no CI.
 
@@ -40,7 +40,7 @@ Another session was active all day and committed ERP phases 3–6 plus follow-up
 4. **Production hardening:** `.env` review (`SECRET_KEY`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE`, `CORS_ORIGINS`, `SITE_ADDRESS`) and rebuild Docker to match `HEAD`. Decide how `POST /api/recurring/run-due` is scheduled in production.
 5. Confirm with the user whether more ERP modules are planned.
 
-## Suggested first prompt in a fresh session (in `D:\Qistara_Tech`)
+## Suggested first prompt in a fresh session (in `D:\Qistarah_Tech`)
 
 ```
 Read CLAUDE.md and docs/HANDOVER.md, then run git log --oneline -8 and
@@ -51,4 +51,4 @@ Plan first, wait for approval. Do not run pytest if another session may be testi
 
 ## Context hygiene reminder
 
-Keep sessions short per task; start fresh for unrelated work; use `/compact` with a focus instruction if continuing; monitor `/context`; keep heavy exploration in subagents. Fixed overhead from this kit is small (~6–8k tokens); messages dominate. Never run pytest concurrently with another session on this repo — both runs drop/recreate the `public` schema of `qistara_inventory_test`.
+Keep sessions short per task; start fresh for unrelated work; use `/compact` with a focus instruction if continuing; monitor `/context`; keep heavy exploration in subagents. Fixed overhead from this kit is small (~6–8k tokens); messages dominate. Never run pytest concurrently with another session on this repo — both runs drop/recreate the `public` schema of `qistarah_inventory_test`.

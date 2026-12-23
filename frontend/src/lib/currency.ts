@@ -13,6 +13,6 @@ export function useCurrency(): { code: string; symbol: string; companyName: stri
   return {
     code: settingsQuery.data?.currency_code ?? "USD",
     symbol: settingsQuery.data?.currency_symbol ?? "$",
-    companyName: settingsQuery.data?.company_name ?? "Qistara Inventory",
+    companyName: settingsQuery.data?.company_name ?? "Qistarah Inventory",
   };
 }

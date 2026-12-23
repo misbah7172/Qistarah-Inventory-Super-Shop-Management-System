@@ -244,7 +244,7 @@ def test_post_resolve_supports_urls_and_json_qr_payloads(
     assert r_abc_deadkey.json()["status"] == "matched"
     assert r_abc_deadkey.json()["barcode_value"] == "ABC001"
 
-    eq_code = "https://tag.qistara.test?id=42&lot=A,1"
+    eq_code = "https://tag.qistarah.test?id=42&lot=A,1"
     custom_eq = client.post(
         "/api/barcodes",
         json={

@@ -1,4 +1,4 @@
-# Build and publish the Docker images to Docker Hub (misbah7172/qistara).
+# Build and publish the Docker images to Docker Hub (misbah7172/qistarah).
 #
 # Runs when you push to the `release` branch, or by hand from the Actions tab.
 # Publishes only if the backend checks and tests pass.
@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: misbah7172/qistara
+  IMAGE: misbah7172/qistarah
 
 jobs:
   backend-checks:
@@ -35,17 +35,17 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: qistara_inventory_test
-          POSTGRES_USER: qistara
+          POSTGRES_DB: qistarah_inventory_test
+          POSTGRES_USER: qistarah
           POSTGRES_PASSWORD: ci-only-password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U qistara -d qistara_inventory_test"
+          --health-cmd "pg_isready -U qistarah -d qistarah_inventory_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      # Tests replace the database name with qistara_inventory_test.
-      DATABASE_URL: postgresql+psycopg://qistara:ci-only-password@localhost:5432/qistara_inventory_test
+      # Tests replace the database name with qistarah_inventory_test.
+      DATABASE_URL: postgresql+psycopg://qistarah:ci-only-password@localhost:5432/qistarah_inventory_test
       SECRET_KEY: ci-only-secret
       APP_ENV: test
     defaults:

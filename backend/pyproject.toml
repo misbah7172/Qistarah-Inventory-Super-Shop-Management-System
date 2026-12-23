@@ -1,7 +1,7 @@
 [project]
-name = "qistara-inventory-backend"
+name = "qistarah-inventory-backend"
 version = "0.1.0"
-description = "Qistara Inventory backend modular monolith"
+description = "Qistarah Inventory backend modular monolith"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115.0,<1.0.0",

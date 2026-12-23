@@ -38,6 +38,7 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { useAuth } from "@/features/auth/useAuth";
+import { isHiddenModulePath } from "@/lib/modules";
 import { cn } from "@/lib/utils";
 
 type Icon = React.ComponentType<{ className?: string }>;
@@ -212,7 +213,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const STORAGE_KEY = "qistara.sidebar.openGroups";
+const STORAGE_KEY = "qistarah.sidebar.openGroups";
 
 function isItemActive(item: NavItem, pathname: string): boolean {
   if (item.to === "/") return pathname === "/";
@@ -278,7 +279,8 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const [openGroups, setOpenGroups] = useState<Set<string>>(loadOpenGroups);
 
   const canSee = (item: NavItem) =>
-    !item.permissions || item.permissions.some((perm) => hasPermission(perm));
+    !isHiddenModulePath(item.to) &&
+    (!item.permissions || item.permissions.some((perm) => hasPermission(perm)));
   const groups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(canSee) })).filter(
     (g) => g.items.length > 0
   );

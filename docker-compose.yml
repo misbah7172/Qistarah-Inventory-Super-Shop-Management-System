@@ -1,13 +1,16 @@
+# Compose project name is fixed so containers/volumes are qistarah-* regardless of folder name.
+name: qistarah
+
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-qistara_inventory}
-      POSTGRES_USER: ${POSTGRES_USER:-qistara}
+      POSTGRES_DB: ${POSTGRES_DB:-qistarah_inventory}
+      POSTGRES_USER: ${POSTGRES_USER:-qistarah}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PORT:-5434}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -25,15 +28,15 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      APP_NAME: ${APP_NAME:-Qistara Inventory}
+      APP_NAME: ${APP_NAME:-Qistarah Inventory}
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-qistara}:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/${POSTGRES_DB:-qistara_inventory}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-qistarah}:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/${POSTGRES_DB:-qistarah_inventory}
       SECRET_KEY: ${SECRET_KEY:-dev-only-insecure-secret-change-in-production}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
@@ -61,8 +64,8 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
     volumes:
       - caddy_data:/data
       - caddy_config:/config

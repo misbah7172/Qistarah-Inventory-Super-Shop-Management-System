@@ -135,14 +135,14 @@ export function LabelPrintDialog({
     },
   });
 
-  const companyName = settingsQuery.data?.company_name ?? "Qistara Inventory";
+  const companyName = settingsQuery.data?.company_name ?? "Qistarah Inventory";
 
   const handlePrint = async () => {
     if (isReprint && hasPermission("labels:reprint")) {
       await reprintMut.mutateAsync().catch(() => undefined);
     }
     printElementInIframe(sheetRef.current, {
-      title: `Qistara Labels (${labelSize})`,
+      title: `Qistarah Labels (${labelSize})`,
       pageSizeCss:
         pageMode === "thermal" ? `${spec.widthMm}mm ${spec.heightMm}mm` : "auto",
       pageMarginMm: pageMode === "thermal" ? 0 : 5,

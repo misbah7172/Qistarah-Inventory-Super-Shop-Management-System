@@ -20,7 +20,7 @@ from app.services.auth_service import create_user
 
 TEST_DATABASE_URL = (
     make_url(get_settings().database_url)
-    .set(database="qistara_inventory_test")
+    .set(database="qistarah_inventory_test")
     .render_as_string(hide_password=False)
 )
 
@@ -138,7 +138,7 @@ def make_user(
     return create_user(
         db,
         username=username,
-        email=f"{username}@qistara.test",
+        email=f"{username}@qistarah.test",
         full_name=username.title(),
         password=password,
         role=role,
@@ -152,6 +152,6 @@ def login_client(
     """Sign in via API and return headers containing the CSRF token."""
     resp = client.post("/api/auth/login", json={"identifier": username, "password": password})
     assert resp.status_code == 200, resp.text
-    csrf_token = client.cookies.get("qistara_csrf")
+    csrf_token = client.cookies.get("qistarah_csrf")
     assert csrf_token
     return {"X-CSRF-Token": csrf_token}

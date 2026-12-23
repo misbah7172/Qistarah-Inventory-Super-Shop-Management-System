@@ -1,1 +1,1 @@
-"""Qistara Inventory backend package."""
+"""Qistarah Inventory backend package."""

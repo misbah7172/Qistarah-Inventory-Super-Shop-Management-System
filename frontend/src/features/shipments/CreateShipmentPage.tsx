@@ -59,7 +59,7 @@ export function CreateShipmentPage() {
   });
 
   const [sourceLocationId, setSourceLocationId] = useState("");
-  const [originAddress, setOriginAddress] = useState("Qistara Warehouse");
+  const [originAddress, setOriginAddress] = useState("Qistarah Warehouse");
   const [courierName, setCourierName] = useState("");
   const [trackingNumber, setTrackingNumber] = useState("");
   const [shipmentDate, setShipmentDate] = useState("");
@@ -229,7 +229,7 @@ export function CreateShipmentPage() {
           address_id: !useCustomAddress && addressId ? addressId : null,
           custom_recipient: useCustomAddress ? customRecipient : null,
           source_location_id: sourceLocationId || null,
-          origin_address: originAddress.trim() || "Qistara Warehouse",
+          origin_address: originAddress.trim() || "Qistarah Warehouse",
           courier_name: courierName.trim() || null,
           tracking_number: trackingNumber.trim() || null,
           shipment_date: shipmentDate || null,
