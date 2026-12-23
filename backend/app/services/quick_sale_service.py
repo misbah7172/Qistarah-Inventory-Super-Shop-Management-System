@@ -3,6 +3,10 @@
 Reuses the regular invoice and customer-payment services (stock, serials, COGS, AR and
 the deposit posting all go through the same rules), but commits only once, so a failed
 payment never leaves an unpaid invoice behind.
+
+Branches (Phase 1 part 2c): the sale (invoice + payment + journals) belongs to the active
+write branch and its stock location must be in that branch; the walk-in customer is shared
+master data used by every branch.
 """
 
 import uuid
@@ -12,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ValidationDomainError
+from app.domain.branch_scope import BranchScope
 from app.domain.enums import PaymentMethod, RecipientType
 from app.models.accounting import Account
 from app.models.shipment import Recipient
@@ -66,10 +71,14 @@ def create_quick_sale(
     payload: QuickSaleRequest,
     *,
     actor_id: uuid.UUID,
+    scope: BranchScope,
     actor_role: str | None = None,
     idempotency_key: str | None = None,
 ) -> QuickSaleOut:
-    req_hash = hash_request_payload(payload.model_dump(mode="json"))
+    branch_id = scope.require_write_branch()
+    req_hash = hash_request_payload(
+        {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
+    )
     cached = acquire_idempotency_guard(
         db, scope="quick_sale_create", key=idempotency_key, request_hash=req_hash
     )
@@ -95,6 +104,7 @@ def create_quick_sale(
         ),
         actor_id=actor_id,
         actor_role=actor_role,
+        scope=scope,
         commit=False,
     )
     total = quantize_money(invoice.total)
@@ -123,6 +133,7 @@ def create_quick_sale(
             ],
         ),
         actor_id=actor_id,
+        scope=scope,
         commit=False,
     )
     db.expire_all()
