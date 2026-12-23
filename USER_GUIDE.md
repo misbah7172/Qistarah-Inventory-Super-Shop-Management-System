@@ -433,3 +433,16 @@ Click a folder to see its files; click a file to open it, or its number to open 
 **Who sees what:** everyone with access to bills (`payables`), expenses or sales invoices sees those documents' files; uploading and removing needs the matching write permission. Removing a file hides it everywhere but keeps it on the server for the audit log.
 
 **Server & backups:** files live in the `attachments` Docker volume (`qistarah_attachments` on the production server: create it once with `docker volume create qistarah_attachments`). The backup scripts now save a `qistarah_attachments_<date>.tar.gz` next to the database dump; restore it with `docker compose exec -T backend tar xzf - -C /app/data < qistarah_attachments_<date>.tar.gz`.
+
+### 11i. Branches (`Administration → Branches`)
+The system runs one company with several **branches** (shops / sites). After the upgrade everything existing belongs to the **Head Office** branch (`HO`).
+
+**Managing branches (admins):** open **Branches** to add or edit a branch: code (letters/digits, saved in capitals), name, Bangla name, address, phone, invoice prefix, VAT BIN, *Price lock*, *Head office* and *Active*. Codes and invoice prefixes must be unique.
+- There is always exactly one head office. To move it, tick *Head office* on another branch; the old one is unset automatically. The head office cannot be deactivated.
+- A branch whose locations still hold stock cannot be deactivated.
+
+**User access** (needs both branch and user management rights): in the *User Access* list click **Edit access** next to a user, tick the branches they may work in and choose their **default** branch. New users start with the head office as their only (default) branch. Admins can see every branch.
+
+**Choosing the active branch:** when you have more than one branch, a branch picker appears in the top bar. Locations follow the selected branch today (sales, purchasing, stock and reports become branch-aware in the next update, so for now keep restricted users on a single branch only when that branch owns all their work); admins also get **All branches** (view only: to create something, pick a single branch). The choice is per browser tab, so two tabs can work in different branches.
+
+**Locations:** every warehouse, rack, shelf or box belongs to a branch. A new top-level location goes to the active branch; a child location always belongs to its parent's branch.
