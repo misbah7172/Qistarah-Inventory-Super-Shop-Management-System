@@ -63,7 +63,13 @@ Last updated: 2026-12-23.
   - Journal visibility: a journal is visible when its header or any line branch is in scope; outside "All branches" only visible lines are returned plus `hidden_lines_count` / `hidden_total` (shown as a note under the lines). Post / delete / reverse still need the header branch.
   - Credit-limit 409 for non-group users shows only the limit (company-wide exposure omitted); group users keep the detailed figures.
   - Tests: `tests/test_phase1_branch_review_fixes.py` (6 tests); `test_phase1_branch_documents.py` expects the clearing lines and adds a per-branch trial-balance test; `test_phase1_branch_reports_banking.py` covers the company-wide reconciliation.
-- Alembic head `e3b8c1d4f270` (phase 26). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 1 part 3a (DB-backed roles) is done** on branch `phase-1/roles` (not committed yet):
+  - Migration `f4c9d2e5a380` (phase 27): `roles` (code, name, name_bn, description, is_system, is_active, data_scope all/assigned/single, discount limits, audit columns) + `role_permissions`; 7 system roles seeded (literal copy of `SYSTEM_ROLES`); `users.role_id NOT NULL` backfilled admin→super_admin, inventory_manager→branch_manager, operator→cashier, viewer→viewer; `users.role` dropped (downgrade restores it).
+  - `app/domain/permissions.py`: `PERMISSION_CATALOG` (93 codes incl. the ROADMAP 1.2 codes, `items:force_delete`), `SYSTEM_ROLES`, `LEGACY_ROLE_MAP`, `has_permission(holder, code)` where holder is a `User` or `Role` (`effective_permissions`; an inactive role grants nothing). `ROLE_PERMISSIONS` is gone; services still take `actor_role=current_user.role` (now the `Role` object).
+  - `services/role_service.py` + `api/roles.py` (`/api/roles` CRUD, `/api/permissions`); guards: unknown code 422, super_admin immutable, system roles undeletable, role in use 409, last active super admin 409 (advisory lock `qistarah_role_assignment`), privilege escalation 403. `ensure_system_roles` runs at startup (and in `conftest`) and keeps super_admin = full catalogue.
+  - `accounting:reopen_period` split from `close_period` (super_admin only). Data scope `single` limits a user to their default branch. Maker-checker counts other active holders of `stock:adjust`; item force-delete needs `items:force_delete`.
+  - Frontend: `features/users/RolesPage.tsx` at `/roles` (sidebar gated by `roles:manage`), role picker on the users tab. Tests: `tests/test_roles.py`; `conftest.make_user` maps legacy `UserRole` values to role codes and `set_role_permissions` replaces the old `ROLE_PERMISSIONS` monkeypatching.
+- Alembic head `f4c9d2e5a380` (phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -76,7 +82,7 @@ Last updated: 2026-12-23.
 
 ## Next step
 
-**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d). Remaining Phase 1 slices: **DB-backed roles**, then **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
+**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d). Remaining Phase 1 slices: **cost redaction** (`costs:read`, part 3b), then **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
 
 ## First run on this PC
 
@@ -90,13 +96,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-23, Phase 1 part 2d)
+## Verification baseline (2026-12-23, Phase 1 part 3a)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 138 source files |
-| `uv run pytest -q` | 97 passed |
+| `uv run mypy app` | Success, 142 source files |
+| `uv run pytest -q` | 119 passed |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code
