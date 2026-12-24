@@ -878,7 +878,7 @@ def list_purchase_orders(
     orders = db.scalars(stmt).all()
     codes = branch_codes(db)
     summaries = [_to_po_summary(po, codes) for po in orders]
-    totals = po_advance_totals(db, {s.id: s.total_cost for s in summaries})
+    totals = po_advance_totals(db, {s.id: s.total_cost or Decimal("0") for s in summaries})
     return [s.model_copy(update=totals[s.id].model_dump()) for s in summaries]
 
 
@@ -929,9 +929,8 @@ def get_purchase_order_detail(
 
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     summary = _to_po_summary(po, branch_codes(db))
-    summary = summary.model_copy(
-        update=po_advance_totals(db, {po.id: summary.total_cost})[po.id].model_dump()
-    )
+    totals = po_advance_totals(db, {po.id: summary.total_cost or Decimal("0")})
+    summary = summary.model_copy(update=totals[po.id].model_dump())
 
     return PurchaseOrderDetailOut(
         **summary.model_dump(),
@@ -1052,7 +1051,7 @@ def get_reorder_suggestions(db: Session, *, scope: BranchScope) -> list[ReorderS
                 min_stock_threshold=item.min_stock_threshold,
                 suggested_order_qty=suggested_qty,
                 unit_cost=item.unit_cost,
-                estimated_cost=quantize_cost(suggested_qty * item.unit_cost),
+                estimated_cost=quantize_cost(suggested_qty * (item.unit_cost or Decimal("0"))),
             )
         )
     return suggestions

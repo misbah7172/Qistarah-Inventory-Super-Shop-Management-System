@@ -36,6 +36,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import {
   QUICK_ADD_SUBTYPES,
   subtypeLabel,
@@ -395,6 +396,7 @@ export function ItemQuickAddSelect({
   ...props
 }: CommonSelectProps<InventoryItem> & { allowedTypes?: ItemType[] }) {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<CreatedOption | null>(null);
@@ -422,7 +424,7 @@ export function ItemQuickAddSelect({
           name: name.trim(),
           item_type: itemType,
           unit_of_measure: unit,
-          unit_cost: cost.trim() || "0",
+          ...(canSeeCosts ? { unit_cost: cost.trim() || "0" } : {}),
           selling_price: price.trim() || null,
           is_serialized: itemType === "service" ? false : serialized,
         }),
@@ -495,9 +497,11 @@ export function ItemQuickAddSelect({
             ))}
           </Select>
         </Field>
-        <Field label="Unit cost">
-          <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
-        </Field>
+        {canSeeCosts && (
+          <Field label="Unit cost">
+            <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
+          </Field>
+        )}
         <Field label="Selling price">
           <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} />
         </Field>

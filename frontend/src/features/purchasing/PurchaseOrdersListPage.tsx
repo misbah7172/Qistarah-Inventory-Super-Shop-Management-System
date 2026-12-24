@@ -101,7 +101,7 @@ export function PurchaseOrdersListPage() {
           item_name: s.name,
           unit_of_measure: s.unit_of_measure,
           quantity_ordered: formatNumber(s.suggested_order_qty),
-          unit_cost: s.unit_cost,
+          unit_cost: s.unit_cost ?? "",
         })),
         supplierName: picked[0]?.supplier ?? "",
       },

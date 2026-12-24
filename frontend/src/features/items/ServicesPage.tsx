@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemsCataloguePage } from "@/features/items/ItemsCataloguePage";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
@@ -92,6 +93,7 @@ export function ServicesPage() {
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const canWrite = hasPermission("items:write");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [search, setSearch] = useState("");
   const [directionFilter, setDirectionFilter] = useState("");
@@ -164,7 +166,7 @@ export function ServicesPage() {
           billing_period_months: Number(periodMonths || "12"),
           periods_per_cycle: Number(periodsPerCycle || "1"),
           start_date: startDate || null,
-          recurring_cost: recurringCost.trim() ? recurringCost.trim() : null,
+          recurring_cost: canSeeCosts && recurringCost.trim() ? recurringCost.trim() : null,
           recurring_price: recurringPrice.trim() ? recurringPrice.trim() : null,
           auto_renew: autoRenew,
           notes: notes.trim() || null,
@@ -456,7 +458,7 @@ export function ServicesPage() {
                           </div>
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
-                          <div>Cost: {formatCurrency(s.recurring_cost, symbol)}</div>
+                          {canSeeCosts && <div>Cost: {formatCurrency(s.recurring_cost, symbol)}</div>}
                           {s.recurring_price && (
                             <div className="font-semibold">
                               Price: {formatCurrency(s.recurring_price, symbol)}
@@ -677,16 +679,18 @@ export function ServicesPage() {
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label>Recurring Cost ({symbol})</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={recurringCost}
-                  onChange={(e) => setRecurringCost(e.target.value)}
-                />
-              </div>
+              {canSeeCosts && (
+                <div className="space-y-1">
+                  <Label>Recurring Cost ({symbol})</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={recurringCost}
+                    onChange={(e) => setRecurringCost(e.target.value)}
+                  />
+                </div>
+              )}
               <div className="space-y-1">
                 <Label>Recurring Price ({symbol})</Label>
                 <Input

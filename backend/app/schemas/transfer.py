@@ -54,8 +54,8 @@ class StockTransferLineOut(BaseModel):
     quantity_received: Decimal
     quantity_shortfall: Decimal
     quantity_remaining: Decimal
-    unit_cost: Decimal
-    line_dispatched_value: Decimal
+    unit_cost: Decimal | None
+    line_dispatched_value: Decimal | None
     requested_serials: list[str]
     dispatched_serials: list[str]
     received_serials: list[str]
@@ -70,7 +70,7 @@ class StockTransferReceiptLineOut(BaseModel):
     item_sku: str
     item_name: str
     quantity_received: Decimal
-    unit_cost: Decimal
+    unit_cost: Decimal | None
     received_serials: list[str]
     stock_movement_id: uuid.UUID | None = None
 
@@ -107,9 +107,9 @@ class StockTransferOut(BaseModel):
     notes: str | None = None
     shortfall_reason: str | None = None
     cancel_reason: str | None = None
-    total_dispatched_value: Decimal
-    total_received_value: Decimal
-    total_shortfall_value: Decimal
+    total_dispatched_value: Decimal | None
+    total_received_value: Decimal | None
+    total_shortfall_value: Decimal | None
     dispatch_journal_entry_id: uuid.UUID | None = None
     shortfall_journal_entry_id: uuid.UUID | None = None
     cancel_journal_entry_id: uuid.UUID | None = None
@@ -154,10 +154,10 @@ class InTransitQtyDiscrepancy(BaseModel):
 
 class TransferReconciliationOut(BaseModel):
     is_reconciled: bool
-    in_transit_gl_balance: Decimal
-    in_transit_subledger_value: Decimal
-    gl_variance: Decimal
+    in_transit_gl_balance: Decimal | None
+    in_transit_subledger_value: Decimal | None
+    gl_variance: Decimal | None
     quantity_discrepancies: list[InTransitQtyDiscrepancy] = Field(default_factory=list)
     # Inter-branch Clearing: consolidated balance (must be 0) and per-branch balances.
-    interbranch_clearing_total: Decimal = Decimal("0")
+    interbranch_clearing_total: Decimal | None = Decimal("0")
     interbranch_clearing_by_branch: dict[str, Decimal] = Field(default_factory=dict)

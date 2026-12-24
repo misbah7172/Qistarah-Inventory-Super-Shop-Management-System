@@ -14,6 +14,7 @@ from app.domain.branch_scope import BranchScope
 from app.models.auth import User, UserSession
 from app.services.auth_service import get_session_and_user
 from app.services.branch_service import resolve_user_branch_access
+from app.services.cost_redaction import can_see_costs
 
 __all__ = [
     "BRANCH_HEADER",
@@ -62,6 +63,8 @@ def get_auth_context(
 
     # Role + permissions were eager-loaded with the user; snapshot them once per request.
     user.cache_permissions()
+    # Read by the cost-redacting routes (app/api/redaction.py) after the endpoint returns.
+    request.state.can_see_costs = can_see_costs(user)
     return session, user
 
 
@@ -72,23 +75,32 @@ def get_current_user(
     return auth_ctx[1]
 
 
-def require_permission(permission: str) -> Callable[[User], User]:
+def require_permission(permission: str) -> Callable[..., User]:
     """Return a FastAPI dependency enforcing a specific backend permission."""
 
-    def dependency(current_user: User = Depends(get_current_user)) -> User:  # noqa: B008
+    def dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),  # noqa: B008
+    ) -> User:
         if permission not in current_user.effective_permissions:
             raise ForbiddenError(f"Permission '{permission}' required")
+        # Also set here so the flag follows the user even when get_current_user is overridden.
+        request.state.can_see_costs = can_see_costs(current_user)
         return current_user
 
     return dependency
 
 
-def require_any_permission(*permissions: str) -> Callable[[User], User]:
+def require_any_permission(*permissions: str) -> Callable[..., User]:
     """Dependency passing when the user holds at least one of ``permissions``."""
 
-    def dependency(current_user: User = Depends(get_current_user)) -> User:  # noqa: B008
+    def dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),  # noqa: B008
+    ) -> User:
         if not current_user.effective_permissions.intersection(permissions):
             raise ForbiddenError(f"One of the permissions {', '.join(permissions)} is required")
+        request.state.can_see_costs = can_see_costs(current_user)
         return current_user
 
     return dependency

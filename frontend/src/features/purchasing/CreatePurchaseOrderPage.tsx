@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import {
   AdvancePaymentFields,
   advanceAmountError,
@@ -73,7 +74,10 @@ export function CreatePurchaseOrderPage() {
   const [createdItem, setCreatedItem] = useState<InventoryItem | null>(null);
   const [lines, setLines] = useState<PoDraftLine[]>(state?.prefillLines ?? []);
   const { hasPermission } = useAuth();
-  const canAdvance = hasPermission("purchase_orders:advance");
+  // Without costs:read the PO is ordered at quantity only: no cost inputs or totals, and
+  // unit_cost is left out of the request (the API rejects it with 403).
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
+  const canAdvance = hasPermission("purchase_orders:advance") && canSeeCosts;
   const [payAdvance, setPayAdvance] = useState(false);
   const [advance, setAdvance] = useState(emptyAdvanceDraft);
   // One key per form: a double-click cannot create two orders (and two advances).
@@ -156,7 +160,7 @@ export function CreatePurchaseOrderPage() {
           items: lines.map((l) => ({
             item_id: l.item_id,
             quantity_ordered: l.quantity_ordered,
-            unit_cost: l.unit_cost || "0",
+            ...(canSeeCosts ? { unit_cost: l.unit_cost || "0" } : {}),
           })),
           advance: submitImmediately && advanceOn ? advancePayload(advance) : null,
         }),
@@ -277,8 +281,8 @@ export function CreatePurchaseOrderPage() {
               <option value="">Select inventory item to order...</option>
               {items.map((it) => (
                 <option key={it.id} value={it.id}>
-                  [{formatItemType(it.item_type)}] {it.sku} — {it.name} (Avg:{" "}
-                  {formatCurrency(it.unit_cost, symbol)})
+                  [{formatItemType(it.item_type)}] {it.sku} — {it.name}
+                  {canSeeCosts && ` (Avg: ${formatCurrency(it.unit_cost, symbol)})`}
                 </option>
               ))}
             </ItemQuickAddSelect>
@@ -293,15 +297,19 @@ export function CreatePurchaseOrderPage() {
               <TableRow>
                 <TableHead>Item</TableHead>
                 <TableHead className="w-36 text-right">Order Qty</TableHead>
-                <TableHead className="w-36 text-right">Unit Cost ({symbol})</TableHead>
-                <TableHead className="text-right">Line Total</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="w-36 text-right">Unit Cost ({symbol})</TableHead>
+                )}
+                {canSeeCosts && (
+                  <TableHead className="text-right">Line Total</TableHead>
+                )}
                 <TableHead className="w-12" />
               </TableRow>
             </TableHeader>
             <TableBody>
               {lines.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 5 : 3} className="py-8 text-center text-muted-foreground">
                     Add at least one item to this purchase order.
                   </TableCell>
                 </TableRow>
@@ -334,27 +342,31 @@ export function CreatePurchaseOrderPage() {
                           }
                         />
                       </TableCell>
-                      <TableCell>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="any"
-                          className="text-right font-mono"
-                          value={l.unit_cost}
-                          onChange={(e) =>
-                            setLines((prev) =>
-                              prev.map((x) =>
-                                x.item_id === l.item_id
-                                  ? { ...x, unit_cost: e.target.value }
-                                  : x
+                      {canSeeCosts && (
+                        <TableCell>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="any"
+                            className="text-right font-mono"
+                            value={l.unit_cost}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((x) =>
+                                  x.item_id === l.item_id
+                                    ? { ...x, unit_cost: e.target.value }
+                                    : x
+                                )
                               )
-                            )
-                          }
-                        />
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-sm font-medium">
-                        {formatCurrency(lineTotal, symbol)}
-                      </TableCell>
+                            }
+                          />
+                        </TableCell>
+                      )}
+                      {canSeeCosts && (
+                        <TableCell className="text-right font-mono text-sm font-medium">
+                          {formatCurrency(lineTotal, symbol)}
+                        </TableCell>
+                      )}
                       <TableCell>
                         <Button
                           variant="ghost"
@@ -373,9 +385,11 @@ export function CreatePurchaseOrderPage() {
             </TableBody>
           </Table>
 
-          <div className="flex justify-end border-t pt-4 text-sm font-semibold">
-            Order Total: <span className="ml-2 font-mono">{formatCurrency(totalCost, symbol)}</span>
-          </div>
+          {canSeeCosts && (
+            <div className="flex justify-end border-t pt-4 text-sm font-semibold">
+              Order Total: <span className="ml-2 font-mono">{formatCurrency(totalCost, symbol)}</span>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -404,10 +418,12 @@ export function CreatePurchaseOrderPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border bg-card px-5 py-4">
         <dl className="flex flex-wrap gap-x-8 gap-y-1 text-sm">
-          <div>
-            <dt className="text-muted-foreground">Order total</dt>
-            <dd className="font-mono font-semibold">{formatCurrency(totalCost, symbol)}</dd>
-          </div>
+          {canSeeCosts && (
+            <div>
+              <dt className="text-muted-foreground">Order total</dt>
+              <dd className="font-mono font-semibold">{formatCurrency(totalCost, symbol)}</dd>
+            </div>
+          )}
           {advanceOn && (
             <>
               <div>

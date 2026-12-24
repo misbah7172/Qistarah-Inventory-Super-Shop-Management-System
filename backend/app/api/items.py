@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
 from app.domain.enums import ItemType
@@ -28,8 +29,9 @@ from app.services.catalogue_service import (
     list_items_with_stock,
     update_item,
 )
+from app.services.cost_redaction import assert_can_write_costs, redact_costs
 
-router = APIRouter(prefix="/items", tags=["items"])
+router = APIRouter(prefix="/items", tags=["items"], route_class=cost_redacting_route())
 
 ITEM_EXPORT_COLUMNS = [
     "sku",
@@ -76,7 +78,7 @@ def export_items_csv_endpoint(
     location_id: uuid.UUID | None = None,
     stock_status: str | None = None,
     include_archived: bool = False,
-    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("items:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> Response:
@@ -150,6 +152,7 @@ def export_items_csv_endpoint(
         if item_type
         else "inventory_items.csv"
     )
+    redact_costs(rows, current_user)  # unit_cost / loose_stock_value -> empty cells
     csv_text = dict_rows_to_csv(rows, fieldnames=ITEM_EXPORT_COLUMNS)
     return Response(
         content=csv_text,
@@ -195,6 +198,7 @@ def create_item_endpoint(
 ) -> ItemOut:
     if payload.bom_lines and not has_permission(current_user, "boms:write"):
         raise ForbiddenError("Permission 'boms:write' required to create BOM lines")
+    assert_can_write_costs(payload, current_user)
     return create_item(db, payload, actor_id=current_user.id)
 
 
@@ -223,6 +227,7 @@ def update_item_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ItemOut:
+    assert_can_write_costs(payload, current_user)
     return update_item(db, item_id, payload, actor_id=current_user.id)
 
 

@@ -256,9 +256,10 @@ export function VendorBillsPage() {
             account_id: "",
             description: `${rl.item_sku} — ${rl.item_name} (${rec.receipt_number})`,
             unbilled_max: unbilled,
-            expected_cost: rl.unit_cost,
+            // PO costs are null without costs:read: the user types the bill price.
+            expected_cost: rl.unit_cost ?? null,
             quantity: rl.quantity_unbilled,
-            unit_price: rl.unit_cost,
+            unit_price: rl.unit_cost ?? "",
           });
         }
       }
@@ -274,9 +275,9 @@ export function VendorBillsPage() {
             account_id: "",
             description: `${pi.item_sku} — ${pi.item_name} (Unreceived PO line)`,
             unbilled_max: 0,
-            expected_cost: pi.unit_cost,
+            expected_cost: pi.unit_cost ?? null,
             quantity: String(rem),
-            unit_price: pi.unit_cost,
+            unit_price: pi.unit_cost ?? "",
           });
         }
       }

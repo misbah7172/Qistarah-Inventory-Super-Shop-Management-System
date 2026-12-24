@@ -33,6 +33,7 @@ import {
 import { shipmentStatusVariant } from "@/features/shipments/ShipmentsListPage";
 import { isHiddenModulePath } from "@/lib/modules";
 import { apiRequest } from "@/lib/api";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type {
@@ -98,6 +99,7 @@ function StatCard({
 
 export function DashboardPage() {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const itemsQuery = useQuery({
     queryKey: ["items", "dashboard-summary"],
@@ -175,8 +177,12 @@ export function DashboardPage() {
         <StatCard
           className="col-span-2"
           label="Loose Stock Value"
-          hint="On-hand quantity × warehouse average cost, summed over all warehouses"
-          value={formatCurrency(totalInventoryValue, symbol)}
+          hint={
+            canSeeCosts
+              ? "On-hand quantity × warehouse average cost, summed over all warehouses"
+              : "Hidden: your role cannot see cost prices (costs:read)"
+          }
+          value={canSeeCosts ? formatCurrency(totalInventoryValue, symbol) : "—"}
           icon={Wallet}
         />
         <StatCard

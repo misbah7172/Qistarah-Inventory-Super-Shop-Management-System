@@ -37,6 +37,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
@@ -166,6 +167,8 @@ export function ItemFormModal({
   const canWriteBarcodes = hasPermission("barcodes:write");
   const canReceiveStock = hasPermission("stock:receive");
   const canWriteBoms = hasPermission("boms:write");
+  // Without costs:read the cost field is hidden and never sent (the API would answer 403).
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const cloneSource = !existingItem ? (cloneFromItem ?? null) : null;
 
   const categoriesQuery = useQuery({
@@ -500,7 +503,9 @@ export function ItemFormModal({
             part_number: values.part_number || null,
             unit_of_measure: values.unit_of_measure,
             min_stock_threshold: values.min_stock_threshold,
-            unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
+            ...(canSeeCosts
+              ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
+              : {}),
             selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
             is_serialized: values.is_serialized,
             is_recurring: existingItem.item_type === "service" ? values.is_recurring : false,
@@ -546,7 +551,9 @@ export function ItemFormModal({
           part_number: values.part_number || null,
           unit_of_measure: values.unit_of_measure,
           min_stock_threshold: values.min_stock_threshold,
-          unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
+          ...(canSeeCosts
+            ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
+            : {}),
           selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
           is_serialized: values.is_serialized,
           is_recurring: values.item_type === "service" ? values.is_recurring : false,
@@ -593,7 +600,8 @@ export function ItemFormModal({
               item_id: created.id,
               location_id: values.initial_location_id || null,
               quantity: String(values.initial_quantity),
-              unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : null,
+              unit_cost:
+                canSeeCosts && values.unit_cost?.trim() ? values.unit_cost.trim() : null,
               scanned_barcode: barcodeLinked || qrVal || null,
               serial_numbers: values.is_serialized ? initialSerials : [],
               reason: initialPrefill ? "Initial stock via QR item scan" : "Initial stock",
@@ -865,10 +873,12 @@ export function ItemFormModal({
                     />
                     In-Stock Only
                   </label>
-                  <Badge variant="outline" className="font-mono text-xs">
-                    Est. BOM Cost: {formatCurrency(estimatedBomCost, symbol)}
-                  </Badge>
-                  {estimatedBomCost > 0 && (
+                  {canSeeCosts && (
+                    <Badge variant="outline" className="font-mono text-xs">
+                      Est. BOM Cost: {formatCurrency(estimatedBomCost, symbol)}
+                    </Badge>
+                  )}
+                  {canSeeCosts && estimatedBomCost > 0 && (
                     <Button
                       type="button"
                       variant="outline"
@@ -920,8 +930,8 @@ export function ItemFormModal({
                         {rowCandidates.map((it) => (
                           <option key={it.id} value={it.id}>
                             [{formatItemType(it.item_type)}] {it.sku} — {it.name} (Avail:{" "}
-                            {formatNumber(it.total_available)} {it.unit_of_measure} |{" "}
-                            {formatCurrency(it.unit_cost, symbol)})
+                            {formatNumber(it.total_available)} {it.unit_of_measure}
+                            {canSeeCosts && ` | ${formatCurrency(it.unit_cost, symbol)}`})
                           </option>
                         ))}
                       </ItemQuickAddSelect>
@@ -1079,22 +1089,24 @@ export function ItemFormModal({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="unit_cost">
-                {isService ? "Service Cost (optional)" : "Unit Cost (Avg / Standard)"}
-              </Label>
-              <Input
-                id="unit_cost"
-                type="number"
-                min="0"
-                step="any"
-                placeholder="0.00"
-                {...register("unit_cost")}
-              />
-              {errors.unit_cost && (
-                <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
-              )}
-            </div>
+            {canSeeCosts && (
+              <div className="space-y-1.5">
+                <Label htmlFor="unit_cost">
+                  {isService ? "Service Cost (optional)" : "Unit Cost (Avg / Standard)"}
+                </Label>
+                <Input
+                  id="unit_cost"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="0.00"
+                  {...register("unit_cost")}
+                />
+                {errors.unit_cost && (
+                  <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
+                )}
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="selling_price">
                 {isService ? "Service Price / Rate (optional)" : "Selling Price (optional)"}

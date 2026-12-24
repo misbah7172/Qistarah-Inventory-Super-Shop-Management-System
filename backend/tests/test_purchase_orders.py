@@ -161,6 +161,25 @@ def test_purchase_order_lifecycle_on_order_receiving_and_reorder(
         },
         headers=op_headers,
     )
+    # Phase 1 part 3b: a cost override on receipt needs costs:read (the operator lacks it).
+    assert final_res.status_code == 403, final_res.text
+    op_view = client.get(f"/api/purchase-orders/{draft_po['id']}").json()
+    assert op_view["items"][0]["unit_cost"] is None
+    po_admin_headers = login_client(client, "po_admin")
+    final_res = client.post(
+        f"/api/purchase-orders/{draft_po['id']}/receive",
+        json={
+            "supplier_invoice_ref": "INV-1002",
+            "lines": [
+                {
+                    "po_item_id": po_item_id,
+                    "quantity_received": "9",
+                    "unit_cost": "4.00",
+                }
+            ],
+        },
+        headers=po_admin_headers,
+    )
     assert final_res.status_code == 200
     assert final_res.json()["status"] == "received"
 

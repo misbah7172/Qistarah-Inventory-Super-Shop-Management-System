@@ -47,6 +47,7 @@ from app.reports.shipment_reports import (
 )
 from app.services.branch_guard import BRANCH_SCOPE_HEADER, scope_header_value
 from app.services.branch_service import default_branch_id
+from app.services.cost_redaction import redact_costs
 from app.services.subscription_service import report_recurring_services
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -60,7 +61,10 @@ def _format_or_csv(
     db: Session,
     scope: BranchScope,
     response: Response,
+    user: User,
 ) -> Any:
+    # Cost columns (unit cost, stock value, COGS, margin, PO cost) are blank without costs:read.
+    rows = redact_costs(rows, user)
     scope_value = scope_header_value(db, scope)
     if as_csv:
         csv_text = dict_rows_to_csv(rows)
@@ -98,6 +102,7 @@ def loose_stock_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -116,6 +121,7 @@ def embedded_components_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -134,6 +140,7 @@ def total_accounted_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -152,6 +159,7 @@ def low_stock_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -170,6 +178,7 @@ def manufacturing_history_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -189,6 +198,7 @@ def where_used_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -207,6 +217,7 @@ def serial_traceability_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -231,6 +242,7 @@ def shipment_history_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -249,6 +261,7 @@ def shipment_in_transit_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -267,6 +280,7 @@ def shipment_delivered_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -285,6 +299,7 @@ def shipment_by_vendor_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -306,6 +321,7 @@ def shipment_by_serial_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -327,6 +343,7 @@ def shipment_by_recipient_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -345,6 +362,7 @@ def shipment_returns_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -363,6 +381,7 @@ def inventory_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -381,6 +400,7 @@ def warehouse_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -399,6 +419,7 @@ def embedded_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -421,6 +442,7 @@ def shipment_cogs_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -439,6 +461,7 @@ def purchase_orders_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -457,6 +480,7 @@ def open_po_items_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -475,5 +499,6 @@ def recurring_services_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 

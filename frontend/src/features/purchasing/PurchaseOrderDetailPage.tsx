@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { PoAdvancesCard } from "@/features/purchasing/PoAdvancesCard";
 import { PurchaseOrderPrintDialog } from "@/features/purchasing/PurchaseOrderPrintDialog";
 import { poStatusVariant } from "@/features/purchasing/PurchaseOrdersListPage";
@@ -201,6 +202,7 @@ export function PurchaseOrderDetailPage() {
   const canReceive = hasPermission("purchase_orders:receive");
   const canOverReceive = hasPermission("purchase_orders:over_receive");
   const canCreateBill = hasPermission("payables:write");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const openReceiveDialog = () => {
     setRecvLocationId(po.destination_location_id);
@@ -221,7 +223,7 @@ export function PurchaseOrderDetailPage() {
         is_serialized: pi.is_serialized,
         remaining: Number(pi.quantity_remaining),
         qty: "0",
-        unit_cost: pi.unit_cost,
+        unit_cost: pi.unit_cost ?? "",
         serial_numbers: [],
       }))
     );
@@ -369,14 +371,16 @@ export function PurchaseOrderDetailPage() {
             </CardTitle>
           </CardHeader>
         </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardDescription>Total Order Value</CardDescription>
-            <CardTitle className="text-lg font-mono">
-              {formatCurrency(po.total_cost, symbol)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
+        {canSeeCosts && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>Total Order Value</CardDescription>
+              <CardTitle className="text-lg font-mono">
+                {formatCurrency(po.total_cost, symbol)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        )}
       </div>
 
       <PoAdvancesCard po={po} onChanged={invalidateAll} />
@@ -399,8 +403,12 @@ export function PurchaseOrderDetailPage() {
                 <TableHead className="text-right">Billed</TableHead>
                 <TableHead className="text-right">Returned</TableHead>
                 <TableHead className="text-right">On Order</TableHead>
-                <TableHead className="text-right">Unit Cost</TableHead>
-                <TableHead className="text-right">Line Total</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="text-right">Unit Cost</TableHead>
+                )}
+                {canSeeCosts && (
+                  <TableHead className="text-right">Line Total</TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -430,12 +438,16 @@ export function PurchaseOrderDetailPage() {
                   <TableCell className="text-right font-mono font-semibold">
                     {formatNumber(pi.quantity_remaining)}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs">
-                    {formatCurrency(pi.unit_cost, symbol)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono font-medium">
-                    {formatCurrency(pi.line_total, symbol)}
-                  </TableCell>
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs">
+                      {formatCurrency(pi.unit_cost, symbol)}
+                    </TableCell>
+                  )}
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono font-medium">
+                      {formatCurrency(pi.line_total, symbol)}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
@@ -480,8 +492,12 @@ export function PurchaseOrderDetailPage() {
                     <TableRow>
                       <TableHead>SKU</TableHead>
                       <TableHead className="text-right">Qty Received</TableHead>
-                      <TableHead className="text-right">Actual Unit Cost</TableHead>
-                      <TableHead className="text-right">Value Added</TableHead>
+                      {canSeeCosts && (
+                        <TableHead className="text-right">Actual Unit Cost</TableHead>
+                      )}
+                      {canSeeCosts && (
+                        <TableHead className="text-right">Value Added</TableHead>
+                      )}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -494,12 +510,16 @@ export function PurchaseOrderDetailPage() {
                         <TableCell className="text-right font-mono">
                           {formatNumber(rl.quantity_received)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatCurrency(rl.unit_cost, symbol)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs font-medium">
-                          {formatCurrency(rl.line_cost, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatCurrency(rl.unit_cost, symbol)}
+                          </TableCell>
+                        )}
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs font-medium">
+                            {formatCurrency(rl.line_cost, symbol)}
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -611,7 +631,9 @@ export function PurchaseOrderDetailPage() {
                   <TableHead>Item</TableHead>
                   <TableHead className="text-right">Remaining</TableHead>
                   <TableHead className="w-32 text-right">Receive Now</TableHead>
-                  <TableHead className="w-32 text-right">Unit Cost ({symbol})</TableHead>
+                  {canSeeCosts && (
+                    <TableHead className="w-32 text-right">Unit Cost ({symbol})</TableHead>
+                  )}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -649,28 +671,30 @@ export function PurchaseOrderDetailPage() {
                           }
                         />
                       </TableCell>
-                      <TableCell>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="any"
-                          className="text-right font-mono"
-                          value={row.unit_cost}
-                          onChange={(e) =>
-                            setRecvRows((prev) =>
-                              prev.map((x) =>
-                                x.po_item_id === row.po_item_id
-                                  ? { ...x, unit_cost: e.target.value }
-                                  : x
+                      {canSeeCosts && (
+                        <TableCell>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="any"
+                            className="text-right font-mono"
+                            value={row.unit_cost}
+                            onChange={(e) =>
+                              setRecvRows((prev) =>
+                                prev.map((x) =>
+                                  x.po_item_id === row.po_item_id
+                                    ? { ...x, unit_cost: e.target.value }
+                                    : x
+                                )
                               )
-                            )
-                          }
-                        />
-                      </TableCell>
+                            }
+                          />
+                        </TableCell>
+                      )}
                     </TableRow>
                     {row.is_serialized && (
                       <TableRow className="bg-muted/20">
-                        <TableCell colSpan={4} className="py-2">
+                        <TableCell colSpan={canSeeCosts ? 4 : 3} className="py-2">
                           <SerialInputList
                             compact
                             serials={row.serial_numbers}

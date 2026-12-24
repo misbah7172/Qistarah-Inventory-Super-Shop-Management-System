@@ -28,8 +28,8 @@ class BalanceOut(BaseModel):
     quantity_available: Decimal
     quantity_quarantined: Decimal
     quantity_in_transit: Decimal = Decimal("0")
-    unit_cost: Decimal = Decimal("0")
-    stock_value: Decimal = Decimal("0")
+    unit_cost: Decimal | None = Decimal("0")
+    stock_value: Decimal | None = Decimal("0")
     updated_at: datetime
 
 
@@ -154,8 +154,8 @@ class StockAdjustmentLineOut(BaseModel):
     counted_qty: Decimal | None
     direction: str
     quantity: Decimal
-    unit_cost_snapshot: Decimal
-    line_cost_impact: Decimal
+    unit_cost_snapshot: Decimal | None
+    line_cost_impact: Decimal | None
     serial_numbers: list[str]
     movement_id: uuid.UUID | None
 
@@ -170,7 +170,7 @@ class StockAdjustmentOut(BaseModel):
     reason_category: str
     reason_notes: str
     status: StockAdjustmentStatus | str
-    total_cost_impact: Decimal
+    total_cost_impact: Decimal | None
     requested_by: uuid.UUID
     requested_by_username: str
     requested_at: datetime

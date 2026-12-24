@@ -69,7 +69,15 @@ Last updated: 2026-12-23.
   - `services/role_service.py` + `api/roles.py` (`/api/roles` CRUD, `/api/permissions`); guards: unknown code 422, super_admin immutable, system roles undeletable, role in use 409, last active super admin 409 (advisory lock `qistarah_role_assignment`), privilege escalation 403. `ensure_system_roles` runs at startup (and in `conftest`) and keeps super_admin = full catalogue.
   - `accounting:reopen_period` split from `close_period` (super_admin only). Data scope `single` limits a user to their default branch. Maker-checker counts other active holders of `stock:adjust`; item force-delete needs `items:force_delete`.
   - Frontend: `features/users/RolesPage.tsx` at `/roles` (sidebar gated by `roles:manage`), role picker on the users tab. Tests: `tests/test_roles.py`; `conftest.make_user` maps legacy `UserRole` values to role codes and `set_role_permissions` replaces the old `ROLE_PERMISSIONS` monkeypatching.
-- Alembic head `f4c9d2e5a380` (phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 1 part 3b (cost redaction, `costs:read`) is done** on branch `phase-1/cost-redaction` (not committed yet):
+  - Migration `a6d3e8f1b290` (phase 28): grants `costs:read` to the `branch_manager` system role when missing, with a `role.system_grant` audit row (actor NULL); downgrade removes it only while this migration's grant is the last word (grant audit rows > `role.system_revoke` rows) and writes a revoke row. `SYSTEM_ROLES` updated; `tests/test_roles.py` checks phase-27 literal + later `_GRANTS` == seed. Holders: super_admin, owner_admin, branch_manager, accountant (not cashier, warehouse_keeper, viewer).
+  - `app/services/cost_redaction.py`: `can_see_costs(user)`, `redact_costs(data, user, fields)` (nulls keys in models / dicts / lists, recursively), `assert_can_write_costs(payload, user)` (403 when `unit_cost` / `recurring_cost` is sent non-null without `costs:read`), `require_costs_permission`. Field sets: `INVENTORY_COST_FIELDS`, `PURCHASE_ORDER_COST_FIELDS` (+ `line_total`, `amount_due`), `COST_INPUT_FIELDS`.
+  - `app/api/redaction.py`: `cost_redacting_route(fields)` route class on the items, inventory, movements, transfers, sales, purchase-orders, payables, boms, manufacturing, assemblies, disassembly, shipments, barcodes, serials and service-subscriptions routers: after the endpoint serializes JSON it nulls the field set unless `request.state.can_see_costs` (set by `get_auth_context` and `require_permission` / `require_any_permission`; missing = redact). Explicit `redact_costs` on CSV/JSON in `api/reports.py` (`_format_or_csv(..., user=)`), items / subscriptions CSV export and sales-by-customer / sales-by-item. Opening product / stock imports need `costs:read`.
+  - Not redacted (decision): GL statements and journals (`accounting:read` exposes COGS / inventory accounts anyway; no system role has `accounting:read` without `costs:read`), expense amounts, fixed-asset cost. Vendor bills / payments / purchase returns / recurring templates / AP aging / purchases-by-vendor / supplier-invoice attachments are not field-redacted either; instead they are **cost-gated at the permission level** (security-review fix, below). Out schemas declare the cost fields Optional.
+  - Security-review fix (phase 29, migration `b7e4f2a9c351`): `COST_BEARING_PERMISSIONS` in `app/domain/permissions.py` (`payables:read|write|post|override_discrepancy`, `purchase_returns:write`, `purchase_orders:advance`, `recurring:read|write`) may only be held with `costs:read`. `role_service` rejects (422) a role created or saved with one of them but without `costs:read` (deactivating such a role stays possible). The migration revokes them from every system role (not super_admin) lacking `costs:read` in the DB (seed: viewer loses `payables:read`), one `role.system_revoke` audit row each (actor NULL), idempotent; custom roles are not changed (a warning lists violators; the rule applies on their next save); downgrade re-adds only what it removed and is not already back, with `role.system_grant` rows. PO settlement fields (`advance_paid|refunded|applied|available`, `bills_settled`) and vendor-advance amounts (`amount`, `amount_applied|refunded|available`, `VENDOR_ADVANCE_COST_FIELDS`; also on `/vendor-advances`) are null without `costs:read`. Roles page flags cost-bearing permissions ("Needs costs") and blocks Save with an explanation + "Add costs:read" button. `tests/test_roles.py` seed check also applies the phase-29 `revocations()`.
+  - Frontend: `lib/costs.ts` (`COSTS_PERMISSION`, `useCanSeeCosts`, `COST_FIELDS`); TS types nullable; cost columns / cards / inputs hidden on items, item detail, dashboard tile, movements, transfers, stock adjustments, sales invoices, PO list / detail / create / receive, scanner, services, quick-add, financial reports (sales by customer / item + CSV) and the generic reports table; cost fields are left out of requests without `costs:read`.
+  - Tests: `tests/test_cost_redaction.py` (13 tests); `test_purchase_orders.py` now expects the operator's cost-override receipt to be 403.
+- Alembic head `b7e4f2a9c351` (phase 29, cost-bearing permissions; previous `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -82,7 +90,7 @@ Last updated: 2026-12-23.
 
 ## Next step
 
-**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d). Remaining Phase 1 slices: **cost redaction** (`costs:read`, part 3b), then **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
+**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d), as are DB-backed roles (3a) and cost redaction (3b). Remaining Phase 1 slices: **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
 
 ## First run on this PC
 
@@ -96,13 +104,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-23, Phase 1 part 3a)
+## Verification baseline (2026-12-24, Phase 1 part 3b)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 142 source files |
-| `uv run pytest -q` | 119 passed |
+| `uv run mypy app` | Success, 144 source files |
+| `uv run pytest -q` | 132 passed |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

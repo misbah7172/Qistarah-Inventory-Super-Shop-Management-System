@@ -13,6 +13,7 @@ from app.api.deps import (
     head_office_write,
     require_permission,
 )
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.barcode import BarcodeResolveRequest
@@ -48,7 +49,7 @@ from app.services.shipment_service import (
     update_shipment_status,
 )
 
-router = APIRouter(prefix="/shipments", tags=["shipments"])
+router = APIRouter(prefix="/shipments", tags=["shipments"], route_class=cost_redacting_route())
 
 
 @router.post("/scan", response_model=ShipmentScanResolveResponse)

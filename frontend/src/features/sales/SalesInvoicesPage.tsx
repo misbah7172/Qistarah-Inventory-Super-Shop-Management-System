@@ -49,6 +49,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { SalesLineEditor, type SalesDraftLine } from "@/features/sales/SalesLineEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
@@ -92,6 +93,7 @@ export function SalesInvoicesPage() {
   const canWrite = hasPermission("sales:write");
   const canPost = hasPermission("sales:post");
   const canOverride = hasPermission("sales:override_credit_limit");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [statusFilter, setStatusFilter] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -468,7 +470,9 @@ export function SalesInvoicesPage() {
                     <TableHead>Dates</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Total</TableHead>
-                    <TableHead className="text-right">COGS</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">COGS</TableHead>
+                    )}
                     <TableHead className="text-right">Balance Due</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -476,7 +480,7 @@ export function SalesInvoicesPage() {
                 <TableBody>
                   {invoices.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                      <TableCell colSpan={canSeeCosts ? 8 : 7} className="py-8 text-center text-muted-foreground">
                         No sales invoices created yet.
                       </TableCell>
                     </TableRow>
@@ -507,9 +511,11 @@ export function SalesInvoicesPage() {
                         <TableCell className="text-right font-mono">
                           {formatCurrency(inv.total, symbol)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                          {formatCurrency(inv.total_cogs, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                            {formatCurrency(inv.total_cogs, symbol)}
+                          </TableCell>
+                        )}
                         <TableCell className="text-right font-mono font-semibold">
                           {formatCurrency(inv.balance_due, symbol)}
                         </TableCell>
@@ -1037,9 +1043,11 @@ export function SalesInvoicesPage() {
                   </strong>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">COGS / Balance:</span>{" "}
+                  <span className="text-muted-foreground">
+                    {canSeeCosts ? "COGS / Balance:" : "Balance:"}
+                  </span>{" "}
                   <strong className="font-mono">
-                    {formatCurrency(detailQuery.data.total_cogs, symbol)} /{" "}
+                    {canSeeCosts && <>{formatCurrency(detailQuery.data.total_cogs, symbol)} / </>}
                     {formatCurrency(detailQuery.data.balance_due, symbol)}
                   </strong>
                 </div>
@@ -1050,7 +1058,9 @@ export function SalesInvoicesPage() {
                     <TableHead>Item &amp; Serials</TableHead>
                     <TableHead className="text-right">Qty</TableHead>
                     <TableHead className="text-right">Net Total</TableHead>
-                    <TableHead className="text-right">COGS</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">COGS</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1070,9 +1080,11 @@ export function SalesInvoicesPage() {
                       <TableCell className="text-right font-mono font-medium">
                         {formatCurrency(ln.line_total, symbol)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                        {formatCurrency(ln.cogs_total, symbol)}
-                      </TableCell>
+                      {canSeeCosts && (
+                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                          {formatCurrency(ln.cogs_total, symbol)}
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>

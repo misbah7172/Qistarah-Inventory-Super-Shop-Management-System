@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, apiRequest } from "@/lib/api";
+import { useCanSeeCosts } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import type { ItemWithStock, Location } from "@/types/api";
 
@@ -58,6 +59,8 @@ export function StockActionModal({
 }: StockActionModalProps) {
   const queryClient = useQueryClient();
   const { symbol } = useCurrency();
+  // Receipts without costs:read use the current warehouse cost; the cost field is hidden.
+  const canSeeCosts = useCanSeeCosts();
 
   const locationsQuery = useQuery({
     queryKey: ["locations"],
@@ -122,7 +125,8 @@ export function StockActionModal({
             item_id: item.id,
             location_id: values.location_id || null,
             quantity: values.quantity,
-            unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : null,
+            unit_cost:
+              canSeeCosts && values.unit_cost?.trim() ? values.unit_cost.trim() : null,
             movement_type: values.movement_type,
             reference_id: values.reference_id || null,
             serial_numbers: item.is_serialized ? serialNumbers : [],
@@ -240,22 +244,24 @@ export function StockActionModal({
             </div>
             {mode === "receive" && (
               <>
-                <div className="space-y-1.5">
-                  <Label htmlFor="unit_cost">
-                    Unit Cost ({symbol})
-                  </Label>
-                  <Input
-                    id="unit_cost"
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder={formatCurrency(item.unit_cost, symbol)}
-                    {...register("unit_cost")}
-                  />
-                  {errors.unit_cost && (
-                    <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
-                  )}
-                </div>
+                {canSeeCosts && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="unit_cost">
+                      Unit Cost ({symbol})
+                    </Label>
+                    <Input
+                      id="unit_cost"
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder={formatCurrency(item.unit_cost, symbol)}
+                      {...register("unit_cost")}
+                    />
+                    {errors.unit_cost && (
+                      <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="reference_id">PO / Invoice Ref</Label>
                   <Input

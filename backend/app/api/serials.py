@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.domain.enums import ItemType
 from app.models.auth import User
@@ -14,7 +15,7 @@ from app.schemas.manufacturing import SerialDetailOut, SerialUnitOut
 from app.services.disassembly_service import mark_serial_defect_or_scrap
 from app.services.manufacturing_service import get_serial_detail, list_serials
 
-router = APIRouter(prefix="/serials", tags=["serials"])
+router = APIRouter(prefix="/serials", tags=["serials"], route_class=cost_redacting_route())
 
 
 @router.get("", response_model=list[SerialUnitOut])

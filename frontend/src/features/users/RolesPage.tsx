@@ -28,6 +28,11 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { AUTH_QUERY_KEY, useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  COST_BEARING_PERMISSIONS,
+  COSTS_PERMISSION,
+  costBearingWithoutCosts,
+} from "@/lib/costs";
 import type { PermissionModule, Role, RoleDataScope, RoleInput } from "@/types/api";
 
 const ROLES_KEY = ["roles"] as const;
@@ -108,6 +113,10 @@ export function RolesPage() {
   });
 
   const readOnly = editing?.code === SUPER_ADMIN;
+  // Cost-bearing permissions need costs:read on the same role (the backend rejects with 422;
+  // deactivating an existing role is still allowed).
+  const costConflict = costBearingWithoutCosts(form.permissions);
+  const costBlocked = costConflict.length > 0 && (!editing || form.is_active);
 
   const set = <K extends keyof RoleForm>(key: K, value: RoleForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -390,6 +399,26 @@ export function RolesPage() {
             {catalogueQuery.isError && (
               <Alert variant="destructive">{catalogueQuery.error.message}</Alert>
             )}
+            {costConflict.length > 0 && (
+              <Alert variant={costBlocked ? "destructive" : "warning"}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {costConflict.join(", ")} show vendor purchase prices, so the role also needs
+                    &quot;View cost prices and margins&quot; ({COSTS_PERMISSION}). Add it or
+                    remove those permissions to save.
+                  </span>
+                  {!readOnly && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => togglePermissions([COSTS_PERMISSION], true)}
+                    >
+                      Add {COSTS_PERMISSION}
+                    </Button>
+                  )}
+                </div>
+              </Alert>
+            )}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {modules.map((m) => {
                 const codes = m.permissions.map((p) => p.code);
@@ -436,6 +465,15 @@ export function RolesPage() {
                               Sensitive
                             </Badge>
                           )}
+                          {COST_BEARING_PERMISSIONS.has(p.code) && (
+                            <Badge
+                              variant="outline"
+                              className="px-1 py-0 text-[10px]"
+                              title={`Shows vendor purchase prices: requires ${COSTS_PERMISSION}`}
+                            >
+                              Needs costs
+                            </Badge>
+                          )}
                         </label>
                       ))}
                     </div>
@@ -451,7 +489,10 @@ export function RolesPage() {
             </Button>
             <Button
               disabled={
-                !form.name.trim() || (!editing && !form.code.trim()) || saveMut.isPending
+                !form.name.trim() ||
+                (!editing && !form.code.trim()) ||
+                costBlocked ||
+                saveMut.isPending
               }
               onClick={() => saveMut.mutate()}
             >

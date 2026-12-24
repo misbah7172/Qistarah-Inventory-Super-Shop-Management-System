@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.vendor_advances import (
@@ -16,6 +17,7 @@ from app.schemas.vendor_advances import (
     VendorAdvanceRefundRequest,
     VendorAdvanceReverseRequest,
 )
+from app.services.cost_redaction import VENDOR_ADVANCE_COST_FIELDS
 from app.services.vendor_advance_service import (
     apply_advance,
     create_advance,
@@ -26,7 +28,10 @@ from app.services.vendor_advance_service import (
     reverse_application,
 )
 
-router = APIRouter(tags=["vendor_advances"])
+# Advance amounts reveal the PO total: null for purchase_orders:read holders without costs:read.
+router = APIRouter(
+    tags=["vendor_advances"], route_class=cost_redacting_route(VENDOR_ADVANCE_COST_FIELDS)
+)
 
 
 @router.post(

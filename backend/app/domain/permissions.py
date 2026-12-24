@@ -3,7 +3,9 @@
 The catalogue of permission codes lives here; the database stores only role -> permission
 assignments (``roles`` / ``role_permissions``). Unknown codes are rejected when a role is saved.
 ``SYSTEM_ROLES`` is the seed of the built-in roles; the phase-27 migration carries a literal
-copy of it (checked by ``tests/test_roles.py``).
+copy of it and later migrations (phase 28: ``costs:read`` for branch_manager; phase 29:
+cost-bearing permissions revoked from roles without ``costs:read``) carry their grant / revoke
+deltas (checked by ``tests/test_roles.py``).
 """
 
 from dataclasses import dataclass
@@ -137,6 +139,33 @@ _DEFS: tuple[PermissionDef, ...] = (
 PERMISSION_CATALOG: dict[str, PermissionDef] = {f"{d.module}:{d.action}": d for d in _DEFS}
 ALL_PERMISSIONS: frozenset[str] = frozenset(PERMISSION_CATALOG)
 
+COSTS_READ = "costs:read"
+
+# Permissions whose screens / payloads carry vendor purchase prices or amounts derived from
+# them (bill lines and totals, discrepancy notes, supplier-invoice attachments, purchase-return
+# cost = WAC, AP aging, purchases by vendor, recurring bill templates, PO advance caps). Their
+# outputs are NOT field-redacted: a role may only hold them together with ``costs:read``
+# (enforced by ``role_service`` on create / update; see ``cost_redaction`` docstring).
+COST_BEARING_PERMISSIONS: frozenset[str] = frozenset(
+    {
+        "payables:read",
+        "payables:write",
+        "payables:post",
+        "payables:override_discrepancy",
+        "purchase_returns:write",
+        "purchase_orders:advance",
+        "recurring:read",
+        "recurring:write",
+    }
+)
+
+
+def cost_bearing_without_costs(codes: set[str] | frozenset[str]) -> list[str]:
+    """Cost-bearing codes in ``codes`` when ``costs:read`` is missing (else empty)."""
+    if COSTS_READ in codes:
+        return []
+    return sorted(codes & COST_BEARING_PERMISSIONS)
+
 # ----------------------------------------------------------------------------- system roles
 
 SUPER_ADMIN = "super_admin"
@@ -167,7 +196,7 @@ _VIEWER = frozenset(
         "reports:read",
         "shipments:read",
         "purchase_orders:read",
-        "payables:read",
+        # payables:read removed in phase 29: vendor bills carry purchase cost (no costs:read)
         "expenses:read",
         "sales:read",
         "documents:read",
@@ -206,6 +235,7 @@ _BRANCH_MANAGER = frozenset(
         "categories:write",
         "locations:write",
         "inventory:read",
+        "costs:read",  # phase 28 (owner decision): branch managers see cost prices
         "stock:receive",
         "stock:transfer",
         "stock:transfer_shortfall",

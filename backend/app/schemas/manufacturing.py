@@ -43,8 +43,8 @@ class AssemblyPreviewResponse(BaseModel):
     location_code: str
     quantity: int
     can_execute: bool
-    estimated_unit_cost: Decimal = Decimal("0")
-    estimated_total_cost: Decimal = Decimal("0")
+    estimated_unit_cost: Decimal | None = Decimal("0")
+    estimated_total_cost: Decimal | None = Decimal("0")
     errors: list[str]
     requirements: list[AssemblyRequirementLine]
 

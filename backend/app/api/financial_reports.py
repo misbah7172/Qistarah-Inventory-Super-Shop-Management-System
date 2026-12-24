@@ -29,6 +29,7 @@ from app.schemas.financial_reports import (
     TrialBalanceOut,
 )
 from app.services.branch_guard import BRANCH_SCOPE_HEADER, scope_header_value
+from app.services.cost_redaction import redact_costs
 
 router = APIRouter(prefix="/reports", tags=["financial-reports"])
 
@@ -198,6 +199,7 @@ def sales_by_customer_endpoint(
     rows = fr.sales_by_customer(
         db, start_date or _year_start(), end_date or date.today(), scope=scope
     )
+    rows = redact_costs(rows, _user)  # COGS, gross profit, margin need costs:read
     return _csv(_model_rows(list(rows)), "sales_by_customer.csv", sv) if export == "csv" else rows
 
 
@@ -216,6 +218,7 @@ def sales_by_item_endpoint(
     rows = fr.sales_by_item(
         db, start_date or _year_start(), end_date or date.today(), scope=scope
     )
+    rows = redact_costs(rows, _user)  # COGS, gross profit, margin need costs:read
     return _csv(_model_rows(list(rows)), "sales_by_item.csv", sv) if export == "csv" else rows
 
 

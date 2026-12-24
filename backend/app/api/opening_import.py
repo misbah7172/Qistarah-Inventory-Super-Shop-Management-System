@@ -11,6 +11,7 @@ from app.schemas.accounting import (
     OpeningAccountBalanceImportRequest,
     OpeningImportBatchOut,
 )
+from app.services.cost_redaction import require_costs_permission
 from app.services.opening_import_service import (
     get_csv_template,
     import_opening_account_balances,
@@ -55,6 +56,7 @@ def import_products_csv_endpoint(
     current_user: User = Depends(require_permission("opening:import")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> OpeningImportBatchOut:
+    require_costs_permission(current_user, "import item costs and opening stock")
     return import_products_csv(
         db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
     )
@@ -72,6 +74,7 @@ def import_opening_stock_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> OpeningImportBatchOut:
+    require_costs_permission(current_user, "import item costs and opening stock")
     return import_opening_stock_csv(
         db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )

@@ -30,6 +30,16 @@ from tests.conftest import login_client, make_user
 MIGRATION = (
     Path(__file__).resolve().parents[1] / "alembic" / "versions" / "f4c9d2e5a380_phase27_roles.py"
 )
+LATER_SEED_MIGRATIONS = [
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "a6d3e8f1b290_phase28_cost_redaction.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "b7e4f2a9c351_phase29_cost_bearing_permissions.py",
+]
 
 
 def _client(username: str) -> TestClient:
@@ -71,8 +81,22 @@ def test_migration_seed_matches_catalogue_and_legacy_mapping() -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    literal = {row[0]: (row[4], frozenset(row[5])) for row in module._SYSTEM_ROLES}
-    assert literal == {r.code: (r.data_scope.value, r.permissions) for r in SYSTEM_ROLES}
+    literal = {row[0]: (row[4], set(row[5])) for row in module._SYSTEM_ROLES}
+    # Later migrations add grants to system roles; the seed is phase 27 + their deltas.
+    for path in LATER_SEED_MIGRATIONS:
+        later_spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert later_spec is not None and later_spec.loader is not None
+        later = importlib.util.module_from_spec(later_spec)
+        later_spec.loader.exec_module(later)
+        for role_code, permission in getattr(later, "_GRANTS", []):
+            literal[role_code][1].add(permission)
+        if hasattr(later, "revocations"):
+            perms_by_role = {code: perms for code, (_scope, perms) in literal.items()}
+            for role_code, permission in later.revocations(perms_by_role):
+                literal[role_code][1].discard(permission)
+    assert {code: (scope, frozenset(perms)) for code, (scope, perms) in literal.items()} == {
+        r.code: (r.data_scope.value, r.permissions) for r in SYSTEM_ROLES
+    }
     assert module._LEGACY_ROLE_MAP == LEGACY_ROLE_MAP == {
         "admin": "super_admin",
         "inventory_manager": "branch_manager",

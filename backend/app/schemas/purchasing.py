@@ -74,8 +74,8 @@ class PurchaseOrderItemOut(BaseModel):
     quantity_billed: Decimal = Decimal("0")
     quantity_returned: Decimal = Decimal("0")
     quantity_unbilled: Decimal = Decimal("0")
-    unit_cost: Decimal
-    line_total: Decimal
+    unit_cost: Decimal | None
+    line_total: Decimal | None
     notes: str | None
 
 
@@ -91,8 +91,8 @@ class PurchaseOrderReceiptLineOut(BaseModel):
     quantity_returned: Decimal = Decimal("0")
     quantity_unbilled: Decimal = Decimal("0")
     quantity_returnable: Decimal = Decimal("0")
-    unit_cost: Decimal
-    line_cost: Decimal
+    unit_cost: Decimal | None
+    line_cost: Decimal | None
 
 
 class PurchaseOrderReceiptOut(BaseModel):
@@ -133,14 +133,15 @@ class PurchaseOrderSummaryOut(BaseModel):
     supplier_ref: str | None
     total_ordered_qty: Decimal
     total_received_qty: Decimal
-    total_cost: Decimal
+    total_cost: Decimal | None
     created_at: datetime
-    advance_paid: Decimal = Decimal("0")
-    advance_refunded: Decimal = Decimal("0")
-    advance_applied: Decimal = Decimal("0")
-    advance_available: Decimal = Decimal("0")
-    bills_settled: Decimal = Decimal("0")
-    amount_due: Decimal = Decimal("0")
+    # Settlement position: null without costs:read (the PO total can be derived from it).
+    advance_paid: Decimal | None = Decimal("0")
+    advance_refunded: Decimal | None = Decimal("0")
+    advance_applied: Decimal | None = Decimal("0")
+    advance_available: Decimal | None = Decimal("0")
+    bills_settled: Decimal | None = Decimal("0")
+    amount_due: Decimal | None = Decimal("0")
 
 
 class PurchaseOrderDetailOut(PurchaseOrderSummaryOut):
@@ -165,5 +166,5 @@ class ReorderSuggestionOut(BaseModel):
     on_order: Decimal
     min_stock_threshold: Decimal
     suggested_order_qty: Decimal
-    unit_cost: Decimal
-    estimated_cost: Decimal
+    unit_cost: Decimal | None
+    estimated_cost: Decimal | None

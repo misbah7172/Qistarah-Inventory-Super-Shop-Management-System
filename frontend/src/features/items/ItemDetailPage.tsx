@@ -45,6 +45,7 @@ import {
 } from "@/features/items/ServicesPage";
 import { SpecValue } from "@/components/SpecValue";
 import { apiRequest } from "@/lib/api";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { buildItemQrPayload } from "@/lib/qrItemParser";
 import {
@@ -67,6 +68,7 @@ export function ItemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const [printBarcode, setPrintBarcode] = useState<string | null>(null);
@@ -282,14 +284,16 @@ export function ItemDetailPage() {
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Service Cost</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.unit_cost, symbol)}
-              </CardTitle>
-            </CardHeader>
-          </Card>
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Service Cost</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.unit_cost, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Service Price / Rate</CardDescription>
@@ -325,22 +329,26 @@ export function ItemDetailPage() {
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Avg Unit Cost</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.unit_cost, symbol)}
-              </CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>On-Hand Stock Value</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.total_stock_value, symbol)}
-              </CardTitle>
-            </CardHeader>
-          </Card>
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Avg Unit Cost</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.unit_cost, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>On-Hand Stock Value</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.total_stock_value, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Minimum Threshold</CardDescription>
@@ -481,14 +489,18 @@ export function ItemDetailPage() {
                     <TableHead className="text-right">On Hand</TableHead>
                     <TableHead className="text-right">Reserved</TableHead>
                     <TableHead className="text-right">Available</TableHead>
-                    <TableHead className="text-right">Warehouse Cost (WAC)</TableHead>
-                    <TableHead className="text-right">Stock Value</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Warehouse Cost (WAC)</TableHead>
+                    )}
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Stock Value</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {(balancesQuery.data ?? []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                      <TableCell colSpan={canSeeCosts ? 6 : 4} className="py-6 text-center text-muted-foreground">
                         No balance records yet at any location.
                       </TableCell>
                     </TableRow>
@@ -508,12 +520,16 @@ export function ItemDetailPage() {
                         <TableCell className="text-right font-mono font-medium">
                           {formatNumber(b.quantity_available)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatCurrency(b.unit_cost, symbol)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs font-medium">
-                          {formatCurrency(b.stock_value, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatCurrency(b.unit_cost, symbol)}
+                          </TableCell>
+                        )}
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs font-medium">
+                            {formatCurrency(b.stock_value, symbol)}
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))
                   )}
@@ -638,7 +654,9 @@ export function ItemDetailPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead className="text-right">Delta</TableHead>
-                <TableHead className="text-right">Total Cost</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="text-right">Total Cost</TableHead>
+                )}
                 <TableHead>Reference / Reason</TableHead>
                 <TableHead>User</TableHead>
               </TableRow>
@@ -646,7 +664,7 @@ export function ItemDetailPage() {
             <TableBody>
               {(movementsQuery.data?.items ?? []).length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 7 : 6} className="py-6 text-center text-muted-foreground">
                     No movements recorded yet for this item.
                   </TableCell>
                 </TableRow>
@@ -666,9 +684,11 @@ export function ItemDetailPage() {
                         : formatNumber(m.quantity_delta)}{" "}
                       {m.unit_of_measure}
                     </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {formatCurrency(m.total_cost, symbol)}
-                    </TableCell>
+                    {canSeeCosts && (
+                      <TableCell className="text-right font-mono text-xs">
+                        {formatCurrency(m.total_cost, symbol)}
+                      </TableCell>
+                    )}
                     <TableCell className="text-sm text-muted-foreground">
                       {[m.reference_id, m.reason].filter(Boolean).join(" — ") || "—"}
                     </TableCell>

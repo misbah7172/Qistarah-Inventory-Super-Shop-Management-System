@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.payables import (
@@ -46,7 +47,7 @@ from app.services.payables_service import (
     update_draft_vendor_bill,
 )
 
-router = APIRouter(prefix="/payables", tags=["payables"])
+router = APIRouter(prefix="/payables", tags=["payables"], route_class=cost_redacting_route())
 
 
 @router.get("/vendors", response_model=list[VendorSummaryOut])

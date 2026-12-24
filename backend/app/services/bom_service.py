@@ -357,7 +357,7 @@ def get_bom_tree(db: Session, bom_id: uuid.UUID) -> BomTreeNodeOut:
         root.id, Decimal("1"), {root.id}, explicit_bom=root_bom
     )
     root_est_cost = sum(
-        (c.line_cost for c in tree_children), Decimal("0")
+        (c.line_cost or Decimal("0") for c in tree_children), Decimal("0")
     ).quantize(Decimal("0.0001"))
     return BomTreeNodeOut(
         item_id=root.id,

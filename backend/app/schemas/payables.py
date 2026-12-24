@@ -92,9 +92,9 @@ class VendorBillLineOut(BaseModel):
     qty_discrepancy: bool
     price_discrepancy: bool
     expected_unit_cost: Decimal | None
-    price_variance_amount: Decimal
-    inventory_reval_amount: Decimal
-    ppv_amount: Decimal
+    price_variance_amount: Decimal | None
+    inventory_reval_amount: Decimal | None
+    ppv_amount: Decimal | None
 
 
 class VendorBillSummaryOut(BaseModel):
@@ -316,7 +316,7 @@ class PurchaseReturnLineOut(BaseModel):
     stock_movement_id: uuid.UUID
     quantity: Decimal
     return_unit_cost: Decimal
-    inventory_unit_cost: Decimal
+    inventory_unit_cost: Decimal | None
     line_total: Decimal
     credit_target: str
     serial_numbers: list[str] = Field(default_factory=list)

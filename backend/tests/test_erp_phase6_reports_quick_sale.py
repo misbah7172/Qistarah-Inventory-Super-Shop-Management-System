@@ -143,7 +143,8 @@ def test_quick_sale_and_financial_reports(client: TestClient, db_session: Sessio
     ap = admin_c.get("/api/reports/ap-aging").json()
     assert ap["ties_to_gl"] is True, ap
     assert _d(ap["totals"]["current"]) == Decimal("70")
-    assert view_c.get("/api/reports/ap-aging").status_code == 200  # viewer has payables:read
+    # AP data is cost-bearing (phase 29): viewer no longer holds payables:read.
+    assert view_c.get("/api/reports/ap-aging").status_code == 403
 
     # --------------------------------------------------------- sales & purchases
     by_cust = {r["customer_name"]: r for r in admin_c.get("/api/reports/sales-by-customer").json()}

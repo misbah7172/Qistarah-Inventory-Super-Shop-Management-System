@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.barcode import (
@@ -24,7 +25,7 @@ from app.services.barcode_service import (
     resolve_barcode,
 )
 
-router = APIRouter(prefix="/barcodes", tags=["barcodes"])
+router = APIRouter(prefix="/barcodes", tags=["barcodes"], route_class=cost_redacting_route())
 
 
 @router.get("", response_model=list[BarcodeOut])

@@ -49,6 +49,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import type {
@@ -109,6 +110,7 @@ export function StockAdjustmentsPage() {
   const canRequest =
     hasPermission("stock:adjust_request") || hasPermission("stock:adjust");
   const canApprove = hasPermission("stock:adjust");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [activeTab, setActiveTab] = useState("worksheet");
   const [selectedLocId, setSelectedLocId] = useState("");
@@ -412,7 +414,9 @@ export function StockAdjustmentsPage() {
       setActionError(null);
       setFormBanner({
         kind: "success",
-        text: `Approved and posted ${approved.reference_code} (${formatCurrency(approved.total_cost_impact, symbol)} value impact).`,
+        text: canSeeCosts
+          ? `Approved and posted ${approved.reference_code} (${formatCurrency(approved.total_cost_impact, symbol)} value impact).`
+          : `Approved and posted ${approved.reference_code}.`,
       });
     },
     onError: (err) => setActionError(err.message),
@@ -574,23 +578,27 @@ export function StockAdjustmentsPage() {
             </CardTitle>
           </CardHeader>
         </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardDescription>Approved Write-Offs / Reductions</CardDescription>
-            <CardTitle className="text-2xl font-mono text-destructive">
-              -{formatCurrency(shrinkageWriteOffValue, symbol)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardDescription>Net Approved Value Impact</CardDescription>
-            <CardTitle className="text-2xl font-mono">
-              {netApprovedImpact >= 0 ? "+" : ""}
-              {formatCurrency(netApprovedImpact, symbol)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
+        {canSeeCosts && (
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Approved Write-Offs / Reductions</CardDescription>
+              <CardTitle className="text-2xl font-mono text-destructive">
+                -{formatCurrency(shrinkageWriteOffValue, symbol)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        )}
+        {canSeeCosts && (
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Net Approved Value Impact</CardDescription>
+              <CardTitle className="text-2xl font-mono">
+                {netApprovedImpact >= 0 ? "+" : ""}
+                {formatCurrency(netApprovedImpact, symbol)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        )}
       </div>
 
       {formBanner && (
@@ -760,7 +768,9 @@ export function StockAdjustmentsPage() {
                       <TableHead className="w-32 text-right">Change (+/-)</TableHead>
                       <TableHead className="w-40">Adjustment Type</TableHead>
                       <TableHead>Serial Numbers</TableHead>
-                      <TableHead className="text-right">Value Impact</TableHead>
+                      {canSeeCosts && (
+                        <TableHead className="text-right">Value Impact</TableHead>
+                      )}
                       <TableHead className="w-12" />
                     </TableRow>
                   </TableHeader>
@@ -768,7 +778,7 @@ export function StockAdjustmentsPage() {
                     {lines.length === 0 ? (
                       <TableRow>
                         <TableCell
-                          colSpan={8}
+                          colSpan={canSeeCosts ? 8 : 7}
                           className="py-8 text-center text-sm text-muted-foreground"
                         >
                           Scan an item or choose one above to start your quantity adjustment worksheet.
@@ -1027,18 +1037,20 @@ export function StockAdjustmentsPage() {
                                 </div>
                               )}
                             </TableCell>
-                            <TableCell
-                              className={`text-right font-mono text-xs ${
-                                costImpact < 0
-                                  ? "text-destructive"
-                                  : costImpact > 0
-                                    ? "text-emerald-700"
-                                    : "text-muted-foreground"
-                              }`}
-                            >
-                              {costImpact >= 0 ? "+" : ""}
-                              {formatCurrency(costImpact, symbol)}
-                            </TableCell>
+                            {canSeeCosts && (
+                              <TableCell
+                                className={`text-right font-mono text-xs ${
+                                  costImpact < 0
+                                    ? "text-destructive"
+                                    : costImpact > 0
+                                      ? "text-emerald-700"
+                                      : "text-muted-foreground"
+                                }`}
+                              >
+                                {costImpact >= 0 ? "+" : ""}
+                                {formatCurrency(costImpact, symbol)}
+                              </TableCell>
+                            )}
                             <TableCell>
                               <Button
                                 type="button"
@@ -1076,17 +1088,19 @@ export function StockAdjustmentsPage() {
                       {formatNumber(String(worksheetSummary.netQtyDelta))}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-muted-foreground">Est. Financial Impact: </span>
-                    <span
-                      className={`font-mono font-semibold ${
-                        worksheetSummary.netCostImpact < 0 ? "text-destructive" : ""
-                      }`}
-                    >
-                      {worksheetSummary.netCostImpact >= 0 ? "+" : ""}
-                      {formatCurrency(worksheetSummary.netCostImpact, symbol)}
-                    </span>
-                  </div>
+                  {canSeeCosts && (
+                    <div>
+                      <span className="text-muted-foreground">Est. Financial Impact: </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          worksheetSummary.netCostImpact < 0 ? "text-destructive" : ""
+                        }`}
+                      >
+                        {worksheetSummary.netCostImpact >= 0 ? "+" : ""}
+                        {formatCurrency(worksheetSummary.netCostImpact, symbol)}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <Button
                   type="button"
@@ -1146,17 +1160,19 @@ export function StockAdjustmentsPage() {
                           <span className="text-foreground">{adj.reason_notes}</span>
                         </CardDescription>
                       </div>
-                      <div className="text-right">
-                        <div className="text-xs text-muted-foreground">Est. Cost Impact</div>
-                        <div
-                          className={`font-mono text-lg font-bold ${
-                            costVal < 0 ? "text-destructive" : "text-emerald-700"
-                          }`}
-                        >
-                          {costVal >= 0 ? "+" : ""}
-                          {formatCurrency(adj.total_cost_impact, symbol)}
+                      {canSeeCosts && (
+                        <div className="text-right">
+                          <div className="text-xs text-muted-foreground">Est. Cost Impact</div>
+                          <div
+                            className={`font-mono text-lg font-bold ${
+                              costVal < 0 ? "text-destructive" : "text-emerald-700"
+                            }`}
+                          >
+                            {costVal >= 0 ? "+" : ""}
+                            {formatCurrency(adj.total_cost_impact, symbol)}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -1169,7 +1185,9 @@ export function StockAdjustmentsPage() {
                           <TableHead className="text-right">Variance</TableHead>
                           <TableHead>Action</TableHead>
                           <TableHead>Serial Numbers</TableHead>
-                          <TableHead className="text-right">Cost Impact</TableHead>
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Cost Impact</TableHead>
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1213,16 +1231,18 @@ export function StockAdjustmentsPage() {
                                     ? "(Auto / FIFO)"
                                     : "Bulk"}
                               </TableCell>
-                              <TableCell
-                                className={`text-right font-mono text-xs ${
-                                  Number(line.line_cost_impact) < 0
-                                    ? "text-destructive"
-                                    : "text-emerald-700"
-                                }`}
-                              >
-                                {Number(line.line_cost_impact) >= 0 ? "+" : ""}
-                                {formatCurrency(line.line_cost_impact, symbol)}
-                              </TableCell>
+                              {canSeeCosts && (
+                                <TableCell
+                                  className={`text-right font-mono text-xs ${
+                                    Number(line.line_cost_impact) < 0
+                                      ? "text-destructive"
+                                      : "text-emerald-700"
+                                  }`}
+                                >
+                                  {Number(line.line_cost_impact) >= 0 ? "+" : ""}
+                                  {formatCurrency(line.line_cost_impact, symbol)}
+                                </TableCell>
+                              )}
                             </TableRow>
                           );
                         })}
@@ -1329,7 +1349,9 @@ export function StockAdjustmentsPage() {
                     <TableHead>Location</TableHead>
                     <TableHead>Reason &amp; Memo</TableHead>
                     <TableHead>Items Adjusted</TableHead>
-                    <TableHead className="text-right">Cost Impact</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Cost Impact</TableHead>
+                    )}
                     <TableHead>Status</TableHead>
                     <TableHead>Requested / Reviewed By</TableHead>
                   </TableRow>
@@ -1338,7 +1360,7 @@ export function StockAdjustmentsPage() {
                   {historyList.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={8}
+                        colSpan={canSeeCosts ? 8 : 7}
                         className="py-8 text-center text-sm text-muted-foreground"
                       >
                         No completed stock adjustments found.
@@ -1392,16 +1414,18 @@ export function StockAdjustmentsPage() {
                             </div>
                           ))}
                         </TableCell>
-                        <TableCell
-                          className={`text-right font-mono text-xs ${
-                            Number(adj.total_cost_impact) < 0
-                              ? "text-destructive"
-                              : "text-emerald-700"
-                          }`}
-                        >
-                          {Number(adj.total_cost_impact) >= 0 ? "+" : ""}
-                          {formatCurrency(adj.total_cost_impact, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell
+                            className={`text-right font-mono text-xs ${
+                              Number(adj.total_cost_impact) < 0
+                                ? "text-destructive"
+                                : "text-emerald-700"
+                            }`}
+                          >
+                            {Number(adj.total_cost_impact) >= 0 ? "+" : ""}
+                            {formatCurrency(adj.total_cost_impact, symbol)}
+                          </TableCell>
+                        )}
                         <TableCell>
                           <Badge variant={statusVariant(adj.status)} className="capitalize">
                             {adj.status}
@@ -1480,19 +1504,21 @@ export function StockAdjustmentsPage() {
                   <span className="text-muted-foreground">Lines:</span>
                   <span className="font-mono">{approveTarget.lines.length}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Total Financial Impact:</span>
-                  <span
-                    className={`font-mono font-bold ${
-                      Number(approveTarget.total_cost_impact) < 0
-                        ? "text-destructive"
-                        : "text-emerald-700"
-                    }`}
-                  >
-                    {Number(approveTarget.total_cost_impact) >= 0 ? "+" : ""}
-                    {formatCurrency(approveTarget.total_cost_impact, symbol)}
-                  </span>
-                </div>
+                {canSeeCosts && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Total Financial Impact:</span>
+                    <span
+                      className={`font-mono font-bold ${
+                        Number(approveTarget.total_cost_impact) < 0
+                          ? "text-destructive"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {Number(approveTarget.total_cost_impact) >= 0 ? "+" : ""}
+                      {formatCurrency(approveTarget.total_cost_impact, symbol)}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label>Offset Account</Label>

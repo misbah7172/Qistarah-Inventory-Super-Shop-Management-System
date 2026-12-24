@@ -150,7 +150,7 @@ class ItemOut(BaseModel):
     part_number: str | None
     unit_of_measure: str
     min_stock_threshold: Decimal
-    unit_cost: Decimal
+    unit_cost: Decimal | None
     selling_price: Decimal | None = None
     is_serialized: bool
     is_recurring: bool = False
@@ -168,7 +168,7 @@ class ItemWithStockOut(ItemOut):
     total_available: Decimal = Decimal("0")
     total_on_order: Decimal = Decimal("0")
     total_quarantined: Decimal = Decimal("0")
-    total_stock_value: Decimal = Decimal("0")
+    total_stock_value: Decimal | None = Decimal("0")
     stock_status: str = "in_stock"
 
 

@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/table";
 import { apiRequestWithScope, downloadApiFile } from "@/lib/api";
 import { branchScopeLabel } from "@/lib/branch";
+import { COST_FIELDS, useCanSeeCosts } from "@/lib/costs";
 
 export interface ReportOption {
   key: string;
@@ -120,6 +121,7 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
   const [selectedKey, setSelectedKey] = useState(allReports[0].key);
   const [exportError, setExportError] = useState<string | null>(null);
   const current = allReports.find((r) => r.key === selectedKey) ?? allReports[0];
+  const canSeeCosts = useCanSeeCosts();
 
   const reportQuery = useQuery({
     queryKey: ["report", current.key],
@@ -128,7 +130,10 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
 
   const rows = reportQuery.data?.data ?? [];
   const scopeLabel = branchScopeLabel(reportQuery.data?.branchScope);
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+  // Without costs:read the API blanks cost columns; drop them instead of showing empty cells.
+  const columns = (rows.length > 0 ? Object.keys(rows[0]) : []).filter(
+    (col) => canSeeCosts || !COST_FIELDS.has(col)
+  );
 
   // Fetch (not a plain link) so the export carries the active branch header.
   const downloadCsv = () => {

@@ -33,6 +33,7 @@ from app.domain.permissions import (
     PERMISSION_CATALOG,
     SUPER_ADMIN,
     SYSTEM_ROLES,
+    cost_bearing_without_costs,
     unknown_permissions,
 )
 from app.models.auth import User
@@ -192,6 +193,17 @@ def _validate_scope(data_scope: str, permissions: frozenset[str]) -> None:
         )
 
 
+def _validate_cost_bearing(permissions: frozenset[str]) -> None:
+    """Vendor bills, purchase returns, recurring templates and PO advances carry purchase
+    prices that are not field-redacted, so their permissions require ``costs:read``."""
+    missing = cost_bearing_without_costs(permissions)
+    if missing:
+        raise ValidationDomainError(
+            f"Permission(s) {', '.join(missing)} show vendor purchase prices and require "
+            "'costs:read' on the same role: add 'costs:read' or remove them"
+        )
+
+
 def _limit_wider(new: Decimal | None, old: Decimal | None) -> bool:
     """True when limit ``new`` allows more than ``old`` (``None`` = unlimited)."""
     if new is None:
@@ -329,6 +341,7 @@ def create_role(db: Session, payload: RoleCreateRequest, *, actor: User) -> Role
         raise ConflictError(f"A role with code '{payload.code}' already exists")
     permissions = _clean_permissions(payload.permissions)
     _validate_scope(payload.data_scope.value, permissions)
+    _validate_cost_bearing(permissions)
     _assert_can_grant(actor, permissions)
     _assert_within_actor_bounds(
         actor,
@@ -403,6 +416,10 @@ def update_role(
         else role.data_scope
     )
     _validate_scope(new_scope, new_permissions)
+    # Applies on every edit, so a pre-rule role is fixed the next time it is saved;
+    # deactivating such a role (it then grants nothing) stays possible.
+    if payload.is_active is not False:
+        _validate_cost_bearing(new_permissions)
     _assert_can_grant(actor, new_permissions - role.permission_codes)
     old_limits = {f: getattr(role, f) for f in LIMIT_FIELDS}
     new_limits = {f: (getattr(payload, f) if f in fields else old_limits[f]) for f in LIMIT_FIELDS}

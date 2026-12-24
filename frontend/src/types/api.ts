@@ -160,7 +160,7 @@ export interface InventoryItem {
   part_number: string | null;
   unit_of_measure: string;
   min_stock_threshold: string;
-  unit_cost: string;
+  unit_cost: string | null;
   selling_price: string | null;
   is_serialized: boolean;
   is_recurring: boolean;
@@ -178,7 +178,7 @@ export interface ItemWithStock extends InventoryItem {
   total_available: string;
   total_on_order: string;
   total_quarantined: string;
-  total_stock_value: string;
+  total_stock_value: string | null;
   stock_status: "in_stock" | "low_stock" | "out_of_stock" | "archived" | "service";
 }
 
@@ -197,8 +197,8 @@ export interface Balance {
   quantity_available: string;
   quantity_quarantined: string;
   quantity_in_transit: string;
-  unit_cost: string;
-  stock_value: string;
+  unit_cost: string | null;
+  stock_value: string | null;
   updated_at: string;
 }
 
@@ -456,8 +456,8 @@ export interface BomLine {
   child_item_type: ItemType;
   child_unit_of_measure: string;
   quantity_per_unit: string;
-  child_unit_cost: string;
-  line_cost: string;
+  child_unit_cost: string | null;
+  line_cost: string | null;
   notes: string | null;
 }
 
@@ -469,7 +469,7 @@ export interface BomHeader {
   output_item_type: ItemType;
   version: number;
   is_active: boolean;
-  estimated_unit_cost: string;
+  estimated_unit_cost: string | null;
   notes: string | null;
   created_by: string;
   created_at: string;
@@ -484,8 +484,8 @@ export interface BomTreeNode {
   unit_of_measure: string;
   quantity_per_parent: string;
   cumulative_quantity: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
   is_informational: boolean;
   children: BomTreeNode[];
 }
@@ -536,8 +536,8 @@ export interface AssemblyRequirementLine {
   available_loose_quantity: string;
   remaining_after: string;
   shortage_quantity: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
   available_serials: string[];
 }
 
@@ -552,8 +552,8 @@ export interface AssemblyPreview {
   location_code: string;
   quantity: number;
   can_execute: boolean;
-  estimated_unit_cost: string;
-  estimated_total_cost: string;
+  estimated_unit_cost: string | null;
+  estimated_total_cost: string | null;
   errors: string[];
   requirements: AssemblyRequirementLine[];
 }
@@ -868,8 +868,8 @@ export interface PurchaseOrderItemOut {
   quantity_billed: string;
   quantity_returned: string;
   quantity_unbilled: string;
-  unit_cost: string;
-  line_total: string;
+  unit_cost: string | null;
+  line_total: string | null;
   notes: string | null;
 }
 
@@ -885,8 +885,8 @@ export interface PurchaseOrderReceiptLineOut {
   quantity_returned: string;
   quantity_unbilled: string;
   quantity_returnable: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
 }
 
 export interface PurchaseOrderReceiptOut {
@@ -923,16 +923,17 @@ export interface PurchaseOrderSummary {
   supplier_ref: string | null;
   total_ordered_qty: string;
   total_received_qty: string;
-  total_cost: string;
+  total_cost: string | null;
   created_at: string;
-  advance_paid: string;
-  advance_refunded: string;
-  advance_applied: string;
-  advance_available: string;
+  /** Settlement position: null without `costs:read` (the PO total can be derived from it). */
+  advance_paid: string | null;
+  advance_refunded: string | null;
+  advance_applied: string | null;
+  advance_available: string | null;
   /** Paid or credited on the PO's posted bills (includes advances applied to them). */
-  bills_settled: string;
+  bills_settled: string | null;
   /** PO total minus unused advances and everything paid/credited on its bills. */
-  amount_due: string;
+  amount_due: string | null;
 }
 
 export interface PurchaseOrderDetail extends PurchaseOrderSummary {
@@ -964,7 +965,8 @@ export interface VendorAdvanceApplication {
   bill_id: string;
   bill_number: string;
   application_date: string;
-  amount: string;
+  /** Null without `costs:read`. */
+  amount: string | null;
   is_reversed: boolean;
   journal_entry_id: string;
   reversal_journal_entry_id: string | null;
@@ -987,10 +989,11 @@ export interface VendorAdvance {
   payment_method: PaymentMethod;
   reference_number: string | null;
   notes: string | null;
-  amount: string;
-  amount_applied: string;
-  amount_refunded: string;
-  amount_available: string;
+  /** Advance amounts are null without `costs:read` (they reveal the PO total). */
+  amount: string | null;
+  amount_applied: string | null;
+  amount_refunded: string | null;
+  amount_available: string | null;
   status: VendorAdvanceStatus;
   journal_entry_id: string;
   refund_date: string | null;
@@ -1016,8 +1019,8 @@ export interface ReorderSuggestion {
   on_order: string;
   min_stock_threshold: string;
   suggested_order_qty: string;
-  unit_cost: string;
-  estimated_cost: string;
+  unit_cost: string | null;
+  estimated_cost: string | null;
 }
 
 export interface ServiceSubscription {
@@ -1038,7 +1041,7 @@ export interface ServiceSubscription {
   next_renewal_date: string;
   days_until_renewal: number;
   renewal_status: "active" | "due_soon" | "overdue" | "paused" | "cancelled";
-  recurring_cost: string;
+  recurring_cost: string | null;
   recurring_price: string | null;
   auto_renew: boolean;
   status: "active" | "paused" | "cancelled";
@@ -1082,8 +1085,8 @@ export interface StockAdjustmentLine {
   counted_qty: string | null;
   direction: "increase" | "decrease" | "defect_scrap";
   quantity: string;
-  unit_cost_snapshot: string;
-  line_cost_impact: string;
+  unit_cost_snapshot: string | null;
+  line_cost_impact: string | null;
   serial_numbers: string[];
   movement_id: string | null;
 }
@@ -1098,7 +1101,7 @@ export interface StockAdjustment {
   reason_category: StockAdjustmentReason;
   reason_notes: string;
   status: StockAdjustmentStatus;
-  total_cost_impact: string;
+  total_cost_impact: string | null;
   requested_by: string;
   requested_by_username: string;
   requested_at: string;
@@ -1141,8 +1144,8 @@ export interface StockTransferLineOut {
   quantity_received: string;
   quantity_shortfall: string;
   quantity_remaining: string;
-  unit_cost: string;
-  line_dispatched_value: string;
+  unit_cost: string | null;
+  line_dispatched_value: string | null;
   requested_serials: string[];
   dispatched_serials: string[];
   received_serials: string[];
@@ -1157,7 +1160,7 @@ export interface StockTransferReceiptLineOut {
   item_sku: string;
   item_name: string;
   quantity_received: string;
-  unit_cost: string;
+  unit_cost: string | null;
   received_serials: string[];
   stock_movement_id: string | null;
 }
@@ -1194,9 +1197,9 @@ export interface StockTransferOut {
   notes: string | null;
   shortfall_reason: string | null;
   cancel_reason: string | null;
-  total_dispatched_value: string;
-  total_received_value: string;
-  total_shortfall_value: string;
+  total_dispatched_value: string | null;
+  total_received_value: string | null;
+  total_shortfall_value: string | null;
   dispatch_journal_entry_id: string | null;
   shortfall_journal_entry_id: string | null;
   cancel_journal_entry_id: string | null;
@@ -1230,11 +1233,11 @@ export interface TransferDestinationOut {
 
 export interface TransferReconciliationOut {
   is_reconciled: boolean;
-  in_transit_gl_balance: string;
-  in_transit_subledger_value: string;
-  gl_variance: string;
-  interbranch_clearing_total: string;
-  interbranch_clearing_by_branch: Record<string, string>;
+  in_transit_gl_balance: string | null;
+  in_transit_subledger_value: string | null;
+  gl_variance: string | null;
+  interbranch_clearing_total: string | null;
+  interbranch_clearing_by_branch: Record<string, string> | null;
   quantity_discrepancies: Array<{
     item_id: string;
     item_sku: string;
@@ -1285,9 +1288,9 @@ export interface VendorBillLineOut {
   qty_discrepancy: boolean;
   price_discrepancy: boolean;
   expected_unit_cost: string | null;
-  price_variance_amount: string;
-  inventory_reval_amount: string;
-  ppv_amount: string;
+  price_variance_amount: string | null;
+  inventory_reval_amount: string | null;
+  ppv_amount: string | null;
 }
 
 export interface VendorBillSummary {
@@ -1418,7 +1421,7 @@ export interface PurchaseReturnLineOut {
   stock_movement_id: string;
   quantity: string;
   return_unit_cost: string;
-  inventory_unit_cost: string;
+  inventory_unit_cost: string | null;
   line_total: string;
   credit_target: string;
   serial_numbers: string[];
@@ -1555,8 +1558,8 @@ export interface SalesInvoiceLineOut {
   discount_amount: string;
   line_subtotal: string;
   line_total: string;
-  cogs_unit_cost: string;
-  cogs_total: string;
+  cogs_unit_cost: string | null;
+  cogs_total: string | null;
   serial_numbers: string[];
 }
 
@@ -1582,7 +1585,7 @@ export interface SalesInvoiceSummary {
   amount_paid: string;
   amount_credited: string;
   balance_due: string;
-  total_cogs: string;
+  total_cogs: string | null;
   credit_limit_overridden: boolean;
   journal_entry_id: string | null;
   created_at: string;
@@ -1650,8 +1653,8 @@ export interface SalesReturnLineOut {
   quantity: string;
   return_unit_price: string;
   line_total: string;
-  cogs_unit_cost: string;
-  cogs_total: string;
+  cogs_unit_cost: string | null;
+  cogs_total: string | null;
   serial_numbers: string[];
 }
 
@@ -1669,8 +1672,8 @@ export interface SalesReturnOut {
   return_date: string;
   reason: string;
   total_amount: string;
-  total_cogs_restored: string;
-  total_shrinkage_loss: string;
+  total_cogs_restored: string | null;
+  total_shrinkage_loss: string | null;
   credit_applied_to_invoice: string;
   status: "posted" | "reversed";
   journal_entry_id: string | null;
@@ -1691,9 +1694,9 @@ export interface ReceivablesReconciliationOut {
   subledger_ar_balance: string;
   ar_variance: string;
   is_ar_reconciled: boolean;
-  sni_gl_balance: string;
-  uninvoiced_shipments_cogs: string;
-  sni_variance: string;
+  sni_gl_balance: string | null;
+  uninvoiced_shipments_cogs: string | null;
+  sni_variance: string | null;
   is_sni_reconciled: boolean;
 }
 
@@ -2076,8 +2079,8 @@ export interface SalesByCustomerRow {
   gross_sales: string;
   returns: string;
   net_sales: string;
-  cogs: string;
-  gross_profit: string;
+  cogs: string | null;
+  gross_profit: string | null;
   margin_percent: string | null;
 }
 
@@ -2091,8 +2094,8 @@ export interface SalesByItemRow {
   gross_sales: string;
   returns: string;
   net_sales: string;
-  cogs: string;
-  gross_profit: string;
+  cogs: string | null;
+  gross_profit: string | null;
   margin_percent: string | null;
 }
 

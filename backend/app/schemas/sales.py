@@ -184,8 +184,8 @@ class SalesInvoiceLineOut(BaseModel):
     discount_amount: Decimal
     line_subtotal: Decimal
     line_total: Decimal
-    cogs_unit_cost: Decimal
-    cogs_total: Decimal
+    cogs_unit_cost: Decimal | None
+    cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
 
 
@@ -213,7 +213,7 @@ class SalesInvoiceSummaryOut(BaseModel):
     amount_paid: Decimal
     amount_credited: Decimal
     balance_due: Decimal
-    total_cogs: Decimal
+    total_cogs: Decimal | None
     credit_limit_overridden: bool = False
     journal_entry_id: uuid.UUID | None = None
     created_at: datetime
@@ -334,8 +334,8 @@ class SalesReturnLineOut(BaseModel):
     quantity: Decimal
     return_unit_price: Decimal
     line_total: Decimal
-    cogs_unit_cost: Decimal
-    cogs_total: Decimal
+    cogs_unit_cost: Decimal | None
+    cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
 
 
@@ -355,8 +355,8 @@ class SalesReturnOut(BaseModel):
     return_date: date
     reason: str
     total_amount: Decimal
-    total_cogs_restored: Decimal
-    total_shrinkage_loss: Decimal
+    total_cogs_restored: Decimal | None
+    total_shrinkage_loss: Decimal | None
     credit_applied_to_invoice: Decimal
     status: SalesReturnStatus | str
     journal_entry_id: uuid.UUID | None = None
@@ -377,9 +377,9 @@ class ReceivablesReconciliationOut(BaseModel):
     subledger_ar_balance: Decimal
     ar_variance: Decimal
     is_ar_reconciled: bool
-    sni_gl_balance: Decimal
-    uninvoiced_shipments_cogs: Decimal
-    sni_variance: Decimal
+    sni_gl_balance: Decimal | None
+    uninvoiced_shipments_cogs: Decimal | None
+    sni_variance: Decimal | None
     is_sni_reconciled: bool
 
 

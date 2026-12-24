@@ -28,8 +28,8 @@ class BomLineOut(BaseModel):
     child_item_type: str
     child_unit_of_measure: str
     quantity_per_unit: Decimal
-    child_unit_cost: Decimal = Decimal("0")
-    line_cost: Decimal = Decimal("0")
+    child_unit_cost: Decimal | None = Decimal("0")
+    line_cost: Decimal | None = Decimal("0")
     notes: str | None
 
 
@@ -43,7 +43,7 @@ class BomHeaderOut(BaseModel):
     output_item_type: str
     version: int
     is_active: bool
-    estimated_unit_cost: Decimal = Decimal("0")
+    estimated_unit_cost: Decimal | None = Decimal("0")
     notes: str | None
     created_by: uuid.UUID
     created_at: datetime
@@ -58,8 +58,8 @@ class BomTreeNodeOut(BaseModel):
     unit_of_measure: str
     quantity_per_parent: Decimal
     cumulative_quantity: Decimal
-    unit_cost: Decimal = Decimal("0")
-    line_cost: Decimal = Decimal("0")
+    unit_cost: Decimal | None = Decimal("0")
+    line_cost: Decimal | None = Decimal("0")
     is_informational: bool = False
     children: list["BomTreeNodeOut"] = Field(default_factory=list)
 

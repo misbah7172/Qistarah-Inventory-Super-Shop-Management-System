@@ -49,6 +49,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
@@ -94,6 +95,7 @@ export function StockTransfersPage() {
   const queryClient = useQueryClient();
 
   const canTransfer = hasPermission("stock:transfer");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const canCloseShortfall = hasPermission("stock:transfer_shortfall");
 
   const [tab, setTab] = useState("all");
@@ -583,7 +585,7 @@ export function StockTransfersPage() {
             <CardTitle className="font-mono text-2xl">{openTransitCount}</CardTitle>
           </CardHeader>
         </Card>
-        {canViewAllBranches && (
+        {canViewAllBranches && canSeeCosts && (
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>1210 In-Transit GL Balance</CardDescription>
@@ -610,21 +612,21 @@ export function StockTransfersPage() {
                 </Badge>
               ) : (
                 <Badge variant="destructive" className="text-xs">
-                  Variance: {formatCurrency(recon?.gl_variance ?? "0", symbol)}
+                  Variance: {formatCurrency(recon?.gl_variance, symbol)}
                 </Badge>
               )}
             </CardTitle>
-            {recon && (
+            {recon && canSeeCosts && (
               <p className="pt-1 text-xs text-muted-foreground">
                 Inter-branch clearing (1495) total:{" "}
                 <span className="font-mono">
                   {formatCurrency(recon.interbranch_clearing_total, symbol)}
                 </span>
-                {Object.entries(recon.interbranch_clearing_by_branch).length > 0 && (
+                {Object.entries(recon.interbranch_clearing_by_branch ?? {}).length > 0 && (
                   <>
                     {" "}
                     (
-                    {Object.entries(recon.interbranch_clearing_by_branch)
+                    {Object.entries(recon.interbranch_clearing_by_branch ?? {})
                       .map(
                         ([branchId, amount]) =>
                           `${branches.find((b) => b.id === branchId)?.code ?? "?"} ${formatCurrency(amount, symbol)}`
@@ -790,8 +792,12 @@ export function StockTransfersPage() {
                           <TableHead className="text-right">Received</TableHead>
                           <TableHead className="text-right">Shortfall</TableHead>
                           <TableHead className="text-right">Remaining In-Transit</TableHead>
-                          <TableHead className="text-right">Source WAC</TableHead>
-                          <TableHead className="text-right">Dispatched Value</TableHead>
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Source WAC</TableHead>
+                          )}
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Dispatched Value</TableHead>
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -824,12 +830,16 @@ export function StockTransfersPage() {
                             <TableCell className="text-right font-mono text-xs font-semibold">
                               {formatNumber(ln.quantity_remaining)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
-                              {formatCurrency(ln.unit_cost, symbol)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
-                              {formatCurrency(ln.line_dispatched_value, symbol)}
-                            </TableCell>
+                            {canSeeCosts && (
+                              <TableCell className="text-right font-mono text-xs">
+                                {formatCurrency(ln.unit_cost, symbol)}
+                              </TableCell>
+                            )}
+                            {canSeeCosts && (
+                              <TableCell className="text-right font-mono text-xs">
+                                {formatCurrency(ln.line_dispatched_value, symbol)}
+                              </TableCell>
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>
@@ -991,7 +1001,9 @@ export function StockTransfersPage() {
                     <TableHead>Item</TableHead>
                     <TableHead className="text-right">Avail at Source</TableHead>
                     <TableHead className="w-40 text-center">Transfer Qty (+/-)</TableHead>
-                    <TableHead className="text-right">Source WAC</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Source WAC</TableHead>
+                    )}
                     <TableHead>Serial Numbers</TableHead>
                     <TableHead className="w-10" />
                   </TableRow>
@@ -1000,7 +1012,7 @@ export function StockTransfersPage() {
                   {draftLines.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={6}
+                        colSpan={canSeeCosts ? 6 : 5}
                         className="py-6 text-center text-sm text-muted-foreground"
                       >
                         Scan or add items above to build the transfer manifest.
@@ -1094,9 +1106,11 @@ export function StockTransfersPage() {
                               </Button>
                             </div>
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs">
-                            {formatCurrency(String(unitCost), symbol)}
-                          </TableCell>
+                          {canSeeCosts && (
+                            <TableCell className="text-right font-mono text-xs">
+                              {formatCurrency(String(unitCost), symbol)}
+                            </TableCell>
+                          )}
                           <TableCell className="min-w-[200px]">
                             {!item.is_serialized ? (
                               <span className="text-xs text-muted-foreground">Bulk</span>

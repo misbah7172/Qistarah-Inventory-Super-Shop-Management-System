@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.reports.inventory_reports import dict_rows_to_csv
@@ -15,6 +16,7 @@ from app.schemas.service_subscription import (
     ServiceSubscriptionRenewRequest,
     ServiceSubscriptionUpdateRequest,
 )
+from app.services.cost_redaction import assert_can_write_costs, redact_costs
 from app.services.subscription_service import (
     create_subscription,
     delete_subscription,
@@ -23,7 +25,11 @@ from app.services.subscription_service import (
     update_subscription,
 )
 
-router = APIRouter(prefix="/service-subscriptions", tags=["service_subscriptions"])
+router = APIRouter(
+    prefix="/service-subscriptions",
+    tags=["service_subscriptions"],
+    route_class=cost_redacting_route(),
+)
 
 SUBSCRIPTION_EXPORT_COLUMNS = [
     "subscription_code",
@@ -55,7 +61,7 @@ def export_service_subscriptions_endpoint(
     status_filter: str | None = None,
     due_within_days: int | None = None,
     search: str | None = None,
-    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("items:read")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> Response:
     subs = list_subscriptions(
@@ -90,6 +96,7 @@ def export_service_subscriptions_endpoint(
         }
         for s in subs
     ]
+    redact_costs(rows, current_user)  # recurring_cost -> empty cells
     csv_text = dict_rows_to_csv(rows, fieldnames=SUBSCRIPTION_EXPORT_COLUMNS)
     return Response(
         content=csv_text,
@@ -124,6 +131,7 @@ def create_service_subscription_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ServiceSubscriptionOut:
+    assert_can_write_costs(payload, current_user)
     return create_subscription(db, payload, actor_id=current_user.id)
 
 
@@ -134,6 +142,7 @@ def renew_service_subscription_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ServiceSubscriptionOut:
+    assert_can_write_costs(payload, current_user)
     return renew_subscription(db, sub_id, payload, actor_id=current_user.id)
 
 
@@ -144,6 +153,7 @@ def update_service_subscription_endpoint(
     current_user: User = Depends(require_permission("items:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ServiceSubscriptionOut:
+    assert_can_write_costs(payload, current_user)
     return update_subscription(db, sub_id, payload, actor_id=current_user.id)
 
 

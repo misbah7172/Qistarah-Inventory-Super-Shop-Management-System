@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.bom import (
@@ -28,7 +29,7 @@ from app.services.bom_service import (
     set_factory_composition,
 )
 
-router = APIRouter(prefix="/boms", tags=["boms"])
+router = APIRouter(prefix="/boms", tags=["boms"], route_class=cost_redacting_route())
 
 
 @router.get("", response_model=list[BomHeaderOut])

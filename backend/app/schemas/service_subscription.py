@@ -61,7 +61,7 @@ class ServiceSubscriptionOut(BaseModel):
     next_renewal_date: date
     days_until_renewal: int
     renewal_status: str
-    recurring_cost: Decimal
+    recurring_cost: Decimal | None
     recurring_price: Decimal | None
     auto_renew: bool
     status: str

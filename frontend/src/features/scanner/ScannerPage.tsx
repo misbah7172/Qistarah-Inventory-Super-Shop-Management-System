@@ -37,6 +37,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
 import { ItemFormModal } from "@/features/items/ItemFormModal";
 import {
@@ -152,6 +153,7 @@ export function ScannerPage() {
   });
 
   const canReadBoms = hasPermission("boms:read");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const isServiceItem = activeItem?.item_type === "service";
   const supportsBom = Boolean(
     activeItem && activeItem.item_type !== "component" && activeItem.item_type !== "service"
@@ -466,12 +468,14 @@ export function ScannerPage() {
                     {activeItem.unit_of_measure}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Service Cost</div>
-                  <div className="font-mono text-base font-medium">
-                    {formatCurrency(activeItem.unit_cost, symbol)}
+                {canSeeCosts && (
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Service Cost</div>
+                    <div className="font-mono text-base font-medium">
+                      {formatCurrency(activeItem.unit_cost, symbol)}
+                    </div>
                   </div>
-                </div>
+                )}
                 <div>
                   <div className="text-[11px] text-muted-foreground">Selling Price</div>
                   <div className="font-mono text-base font-medium">

@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import type {
@@ -41,6 +42,7 @@ import type {
 
 export function MovementsPage() {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
@@ -187,8 +189,12 @@ export function MovementsPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead className="text-right">Delta</TableHead>
-                <TableHead className="text-right">Unit Cost</TableHead>
-                <TableHead className="text-right">Value</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="text-right">Unit Cost</TableHead>
+                )}
+                {canSeeCosts && (
+                  <TableHead className="text-right">Value</TableHead>
+                )}
                 <TableHead>Reference / Notes</TableHead>
                 <TableHead>User</TableHead>
                 {canReverse && <TableHead className="text-right">Action</TableHead>}
@@ -197,14 +203,14 @@ export function MovementsPage() {
             <TableBody>
               {movementsQuery.isLoading && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     Loading movements...
                   </TableCell>
                 </TableRow>
               )}
               {!movementsQuery.isLoading && data && data.items.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     No stock movements recorded yet.
                   </TableCell>
                 </TableRow>
@@ -230,12 +236,16 @@ export function MovementsPage() {
                       : formatNumber(m.quantity_delta)}{" "}
                     {m.unit_of_measure}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                    {formatCurrency(m.unit_cost, symbol)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs">
-                    {formatCurrency(m.total_cost, symbol)}
-                  </TableCell>
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                      {formatCurrency(m.unit_cost, symbol)}
+                    </TableCell>
+                  )}
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs">
+                      {formatCurrency(m.total_cost, symbol)}
+                    </TableCell>
+                  )}
                   <TableCell className="max-w-[260px] truncate text-sm text-muted-foreground">
                     {[m.reference_id, m.reason].filter(Boolean).join(" — ") || "—"}
                   </TableCell>

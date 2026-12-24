@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.sales import (
@@ -61,7 +62,7 @@ from app.services.sales_service import (
     update_quotation,
 )
 
-router = APIRouter(prefix="/sales", tags=["sales"])
+router = APIRouter(prefix="/sales", tags=["sales"], route_class=cost_redacting_route())
 
 
 @router.get("/customers", response_model=list[CustomerSummaryOut])

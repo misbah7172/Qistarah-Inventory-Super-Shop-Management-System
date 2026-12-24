@@ -13,13 +13,14 @@ from app.api.deps import (
     head_office_write,
     require_permission,
 )
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.models.disassembly import DisassemblyRecord
 from app.schemas.disassembly import DisassemblyExecuteRequest, DisassemblyRecordOut
 from app.services.disassembly_service import execute_disassembly, get_disassembly_detail
 
-router = APIRouter(prefix="/disassembly", tags=["disassembly"])
+router = APIRouter(prefix="/disassembly", tags=["disassembly"], route_class=cost_redacting_route())
 
 
 @router.post("", response_model=DisassemblyRecordOut, status_code=status.HTTP_201_CREATED)

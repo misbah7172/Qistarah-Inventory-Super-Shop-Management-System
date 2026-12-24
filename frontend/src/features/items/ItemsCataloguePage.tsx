@@ -34,6 +34,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
 import { ItemFormModal } from "@/features/items/ItemFormModal";
@@ -122,6 +123,7 @@ export function ItemsCataloguePage({
   const canWriteItems = hasPermission("items:write");
   const canReceive = hasPermission("stock:receive");
   const canTransfer = hasPermission("stock:transfer");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const data = itemsQuery.data;
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
@@ -280,8 +282,8 @@ export function ItemsCataloguePage({
                 <TableHead>Category</TableHead>
                 <TableHead className="text-right">Available Loose</TableHead>
                 <TableHead className="text-right">On Order</TableHead>
-                <TableHead className="text-right">Avg Cost</TableHead>
-                <TableHead className="text-right">Stock Value</TableHead>
+                {canSeeCosts && <TableHead className="text-right">Avg Cost</TableHead>}
+                {canSeeCosts && <TableHead className="text-right">Stock Value</TableHead>}
                 <TableHead>Status</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
@@ -289,14 +291,14 @@ export function ItemsCataloguePage({
             <TableBody>
               {itemsQuery.isLoading && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     Loading inventory...
                   </TableCell>
                 </TableRow>
               )}
               {!itemsQuery.isLoading && data && data.items.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     No inventory items match the current filters.
                   </TableCell>
                 </TableRow>
@@ -372,12 +374,16 @@ export function ItemsCataloguePage({
                       <span className="text-muted-foreground">0</span>
                     )}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                    {formatCurrency(item.unit_cost, symbol)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs font-medium">
-                    {isService ? "—" : formatCurrency(item.total_stock_value, symbol)}
-                  </TableCell>
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                      {formatCurrency(item.unit_cost, symbol)}
+                    </TableCell>
+                  )}
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs font-medium">
+                      {isService ? "—" : formatCurrency(item.total_stock_value, symbol)}
+                    </TableCell>
+                  )}
                   <TableCell>
                     <StockStatusBadge status={item.stock_status} />
                   </TableCell>

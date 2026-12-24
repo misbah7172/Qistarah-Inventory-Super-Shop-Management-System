@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.core.exceptions import AppError
 from app.domain.enums import StockAdjustmentStatus
@@ -23,6 +24,7 @@ from app.schemas.inventory import (
     StockMovementOut,
     TransferStockRequest,
 )
+from app.services.cost_redaction import assert_can_write_costs
 from app.services.inventory_service import (
     list_item_balances,
     receive_stock,
@@ -38,7 +40,7 @@ from app.services.stock_adjustment_service import (
     reverse_adjustment_request,
 )
 
-router = APIRouter(prefix="/inventory", tags=["inventory"])
+router = APIRouter(prefix="/inventory", tags=["inventory"], route_class=cost_redacting_route())
 
 
 @router.get("/balances", response_model=list[BalanceOut])
@@ -59,6 +61,7 @@ def receive_stock_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> StockMovementOut:
+    assert_can_write_costs(payload, current_user)
     return receive_stock(db, payload, actor_id=current_user.id, scope=scope)
 
 
