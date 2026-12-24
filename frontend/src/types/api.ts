@@ -25,6 +25,7 @@ export interface Role extends RoleSummary, RoleLimits {
   is_system: boolean;
   is_active: boolean;
   data_scope: RoleDataScope;
+  single_active_session: boolean;
   permissions: string[];
   user_count: number;
   created_at: string;
@@ -41,6 +42,7 @@ export interface RoleInput {
   max_line_discount_pct?: string | null;
   max_invoice_discount_pct?: string | null;
   max_discount_amount?: string | null;
+  single_active_session?: boolean;
   permissions?: string[];
 }
 
@@ -112,6 +114,9 @@ export interface AuthMeResponse {
   branches: BranchSummary[];
   default_branch_id: string | null;
   can_view_all_branches: boolean;
+  /** Until the password is changed the API only allows me / change-password / logout. */
+  must_change_password: boolean;
+  idle_timeout_minutes: number;
 }
 
 export interface PaginatedResponse<T> {
@@ -240,6 +245,8 @@ export interface SystemSetting {
   currency_symbol: string;
   allowed_units: string[];
   fiscal_year_start_month: number;
+  idle_timeout_minutes: number;
+  single_active_session: boolean;
   accounting_go_live_date: string | null;
   default_inventory_account_id: string | null;
   default_inventory_in_transit_account_id?: string | null;

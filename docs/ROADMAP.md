@@ -207,7 +207,7 @@ Downgrade drops the columns. Test on a copy of the demo seed (`app/seed_demo.py`
 ### 1.8 Internationalization (Bangla)
 
 - Frontend: `react-i18next` with `frontend/src/locales/{en,bn}/<namespace>.json`.
-  - `users.locale varchar(8) default 'en'`, with a toggle in the header.
+  - `users.locale varchar(8) default 'en'`, with a toggle in the header. (Moved here from Phase 1 item 3: nothing used it yet, so the column is added with the Bangla / i18n work.)
   - Bundle the Noto Sans Bengali font (UI and print).
   - Money uses lakh grouping in `lib/currency.ts`: `Intl.NumberFormat('en-IN' | 'bn-BD', {currency:'BDT'})`.
 - Backend:
@@ -279,10 +279,10 @@ General rules for every work item:
    - `has_permission` reads from the DB.
    - Cost redaction (`costs:read`) in item, stock, invoice and report outputs.
    - Frontend: `RolesPage.tsx`, and a branch multi-select plus role picker in `features/users`.
-3. **Security controls.**
-   - `users.must_change_password bool`, `password_changed_at`, `locale`.
+3. **Security controls.** Done (phases 30 and 31, migrations `c9f1a4d7e362` and `d4b8e2c6f173`).
+   - `users.must_change_password bool`, `password_changed_at`. (`locale` was left out: it moves to the Bangla / i18n work.)
    - `user_sessions.last_seen_at`, with idle timeout from `system_settings.idle_timeout_minutes` (default 30). The sliding update is throttled to once per minute.
-   - `system_settings.single_active_session bool`: login revokes other sessions.
+   - `system_settings.single_active_session bool`: login revokes other sessions. Also per role (`roles.single_active_session`, on for `cashier` as question 16 recommends).
    - Audit login success/failure (`login_attempts` exists, plus an `audit_logs` entry).
    - Forced password change: every route except `/api/auth/me`, `/api/auth/change-password` and `/api/auth/logout` returns 403 `code=password_change_required`.
    - Counter/device binding is deferred to Phase 3 (needs `counters`).

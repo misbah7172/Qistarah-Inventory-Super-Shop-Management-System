@@ -67,6 +67,7 @@ _AUDITED_FIELDS = (
     "max_line_discount_pct",
     "max_invoice_discount_pct",
     "max_discount_amount",
+    "single_active_session",
 )
 
 
@@ -120,6 +121,7 @@ def role_out(role: Role, user_count: int) -> RoleOut:
         max_line_discount_pct=role.max_line_discount_pct,
         max_invoice_discount_pct=role.max_invoice_discount_pct,
         max_discount_amount=role.max_discount_amount,
+        single_active_session=role.single_active_session,
         permissions=sorted(role.permission_codes),
         user_count=user_count,
         created_at=role.created_at,
@@ -362,6 +364,7 @@ def create_role(db: Session, payload: RoleCreateRequest, *, actor: User) -> Role
         max_line_discount_pct=payload.max_line_discount_pct,
         max_invoice_discount_pct=payload.max_invoice_discount_pct,
         max_discount_amount=payload.max_discount_amount,
+        single_active_session=payload.single_active_session,
         created_by=actor.id,
         updated_by=actor.id,
     )
@@ -377,6 +380,7 @@ def create_role(db: Session, payload: RoleCreateRequest, *, actor: User) -> Role
         details={
             "code": role.code,
             "data_scope": role.data_scope,
+            "single_active_session": role.single_active_session,
             "permissions": sorted(permissions),
         },
     )
@@ -451,6 +455,8 @@ def update_role(
             setattr(role, nullable, getattr(payload, nullable))
     if payload.is_active is not None:
         role.is_active = payload.is_active
+    if payload.single_active_session is not None:
+        role.single_active_session = payload.single_active_session
     role.data_scope = new_scope
     added, removed = _set_permissions(role, new_permissions)
     role.updated_by = actor.id
@@ -523,6 +529,7 @@ def ensure_system_roles(db: Session) -> None:
                 is_system=True,
                 is_active=True,
                 data_scope=seed.data_scope.value,
+                single_active_session=seed.single_active_session,
             )
             role.permissions = [RolePermission(permission=c) for c in sorted(seed.permissions)]
             db.add(role)

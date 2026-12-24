@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router-dom";
 
+import { installSessionHandlers } from "@/features/auth/session";
 import { router } from "@/routes/router";
 
 const queryClient = new QueryClient({
@@ -11,6 +12,8 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+installSessionHandlers(queryClient);
 
 export function App() {
   return (

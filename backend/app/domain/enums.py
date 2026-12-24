@@ -357,3 +357,20 @@ class FixedAssetAcquisitionMode(StrEnum):
 class DepreciationRunStatus(StrEnum):
     POSTED = "posted"
     REVERSED = "reversed"
+
+
+class SessionRevokeReason(StrEnum):
+    """Why a sign-in session ended (``user_sessions.revoke_reason``)."""
+
+    LOGOUT = "logout"
+    IDLE = "idle"
+    REPLACED = "replaced"  # single active session: signed in on another device
+    PASSWORD_CHANGE = "password_change"  # the user changed their own password elsewhere
+    ADMIN = "admin"  # password reset, role change or deactivation by an administrator
+
+
+class LoginAttemptKind(StrEnum):
+    """What a ``login_attempts`` row counts towards; each kind has its own limits."""
+
+    LOGIN = "login"
+    PASSWORD_CHANGE = "password_change"

@@ -5,12 +5,15 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, ValidationDomainError
+from app.core.exceptions import ConflictError, ForbiddenError, ValidationDomainError
+from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.models.catalogue import InventoryItem
 from app.models.settings import AuditLog, SystemSetting
 from app.schemas.settings import AuditLogOut, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
+
+SECURITY_SETTING_FIELDS = ("idle_timeout_minutes", "single_active_session")
 
 
 def get_system_settings(db: Session) -> SystemSetting:
@@ -25,11 +28,28 @@ def get_system_settings(db: Session) -> SystemSetting:
 
 
 def update_system_settings(
-    db: Session, payload: SystemSettingUpdateRequest, *, actor_id: uuid.UUID
+    db: Session, payload: SystemSettingUpdateRequest, *, actor: User
 ) -> SystemSetting:
-    """Update system settings and log the change."""
+    """Update system settings and log the change.
+
+    The security settings (idle timeout, single active session) also need ``users:manage``.
+    """
+    security = {
+        field: getattr(payload, field)
+        for field in SECURITY_SETTING_FIELDS
+        if getattr(payload, field) is not None
+    }
+    if security and not has_permission(actor, "users:manage"):
+        raise ForbiddenError("Permission 'users:manage' required to change security settings")
+
     settings = get_system_settings(db)
     changes: dict[str, object] = {}
+
+    for field, new_value in security.items():
+        old_value = getattr(settings, field)
+        if new_value != old_value:
+            setattr(settings, field, new_value)
+            changes[field] = {"from": old_value, "to": new_value}
 
     if payload.company_name is not None:
         settings.company_name = payload.company_name.strip()
@@ -122,7 +142,7 @@ def update_system_settings(
 
     record_audit(
         db,
-        actor_id=actor_id,
+        actor_id=actor.id,
         action="settings.update",
         entity_type="system_settings",
         entity_id="1",

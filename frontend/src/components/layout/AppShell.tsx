@@ -1,4 +1,4 @@
-import { LogOut, Menu, QrCode, X } from "lucide-react";
+import { KeyRound, LogOut, Menu, QrCode, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 
@@ -10,7 +10,7 @@ import { useAuth } from "@/features/auth/useAuth";
 
 export function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { user, logout, isLoggingOut } = useAuth();
+  const { user, logout } = useAuth();
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -87,11 +87,15 @@ export function AppShell() {
                 <Badge variant="outline">
                   {user.role.name}
                 </Badge>
+                <Button variant="ghost" size="sm" asChild title="Change password">
+                  <NavLink to="/change-password" aria-label="Change password">
+                    <KeyRound className="h-4 w-4" />
+                  </NavLink>
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={logout}
-                  disabled={isLoggingOut}
                   title="Sign out"
                 >
                   <LogOut className="h-4 w-4" />

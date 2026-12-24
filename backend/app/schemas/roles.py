@@ -62,6 +62,7 @@ class RoleOut(BaseModel):
     max_line_discount_pct: Decimal | None
     max_invoice_discount_pct: Decimal | None
     max_discount_amount: Decimal | None
+    single_active_session: bool
     permissions: list[str]
     user_count: int
     created_at: datetime
@@ -97,6 +98,7 @@ class RoleCreateRequest(_RoleFields):
     max_line_discount_pct: Pct | None = None
     max_invoice_discount_pct: Pct | None = None
     max_discount_amount: Amount | None = None
+    single_active_session: bool = False
     permissions: list[str] = Field(default_factory=list)
 
     @field_validator("code")
@@ -121,6 +123,7 @@ class RoleUpdateRequest(_RoleFields):
     max_line_discount_pct: Pct | None = None
     max_invoice_discount_pct: Pct | None = None
     max_discount_amount: Amount | None = None
+    single_active_session: bool | None = None
     permissions: list[str] | None = None
 
 

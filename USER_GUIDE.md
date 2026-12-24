@@ -10,6 +10,18 @@ This guide explains how to use every part of the platform in simple, everyday la
 2. Enter your **Username or Email** and **Password**.
 3. Click **Sign In**.
 
+**First sign-in:** when an administrator creates your login or resets your password, you must choose your own password before you can do anything else. Type the password you were given, then a new one twice (at least 8 characters, not the same as before, and not your username or email).
+
+**Change your password any time:** click the **key** button next to *Sign out* in the top bar. You need your current password. Your other devices are signed out. After 10 wrong tries you have to wait 15 minutes.
+
+**Too many wrong passwords:** after 10 wrong tries on one login from the same place, that login must wait 15 minutes. Colleagues in the same shop can still sign in.
+
+**Signing out:** the screen is cleared at once, in all tabs of the browser. If the login page says *Sign-out did not finish on the server*, click **Try signing out again** before you leave the computer. If somebody else signs in on the same browser, tabs that still showed your screen are cleared and reloaded.
+
+**Signed out after inactivity:** if you do not touch the mouse, screen or keyboard for a while (30 minutes unless your administrator changed it), a message asks *Are you still there?* one minute before the end. Click **Stay signed in** to go on; otherwise you are signed out and the screen is cleared. Typing in a long form counts as activity, so you are not signed out while you work. Anything you have not saved is lost when you are signed out.
+
+**One device at a time:** some users (cashiers, unless changed) can be signed in on one device only. Signing in on a second device signs out the first, which then says *your account signed in on another device*. If that was not you, change your password and tell your administrator.
+
 > Your account role controls what buttons you see. Roles are managed on the **Roles** page (see 11j); the built-in roles are:
 > - **Super Admin** (was *Admin*): every permission, including reopening accounting periods and managing roles.
 > - **Owner / Admin:** everything except the super-admin-only controls.
@@ -206,8 +218,13 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
 - **Locations:** Add extra shelves, racks, rooms, or warehouses alongside `MAIN`.
 - **Categories:** Organize your items into clean groups.
 - **Users:** Add staff logins and pick each user's **role** (the list comes from the Roles page). Branch access is set on the Branches page.
+  - A new user gets a temporary password from you and must choose their own at the first sign-in.
+  - **Reset password** gives another user a new temporary password: they are signed out everywhere and must choose their own again. For your own login the button is **Change password**.
+- **Sign-in Security** (on the *System Prefixes* tab; needs both *settings* and *user management* rights):
+  - **Sign out after inactivity (minutes):** from 5 to 1440. It applies right away to everybody.
+  - **Allow only one signed-in device per user:** signing in on a new device signs the user out everywhere else. It works from each user's next sign-in; people already signed in on two devices are not signed out when you tick it. To use it for some roles only, tick it on the role instead (see 11j).
 - **System Prefixes & Currency:** Change your Company Name, serial prefixes, and **Currency Code / Symbol** (for example `USD / $`, `BDT / ৳`, `EUR / €`) used across the entire site.
-- **Audit Log:** View a timestamped log of key actions performed by users.
+- **Audit Log:** View a timestamped log of key actions performed by users. It also lists sign-ins (`auth.login`), sign-outs, failed sign-ins and blocked sign-ins, with the network address and browser. For a failed sign-in with an unknown name, the typed text is not kept, because people sometimes type their password there.
 
 ---
 
@@ -461,6 +478,7 @@ Only the **Super Admin** (or a role holding *Manage roles*) sees this page.
 - **New Role / Edit:** give a code (lower-case letters, digits and `_`, fixed once saved), a name, an optional Bangla name and description, the **data scope** and the permissions. The permission matrix is grouped by module; the module checkbox ticks or clears the whole module. Permissions marked **Sensitive** (posting, approvals, overrides, cost prices, user and role management...) deserve extra care. Permissions marked **Needs costs** (vendor bills and payments, purchase returns, recurring templates, PO advances) show supplier prices and require *View cost prices and margins* on the same role: if one is ticked without it, a red message explains why Save is disabled and an **Add costs:read** button fixes it.
 - **Data scope:** *Assigned branches* (default) lets users switch between the branches assigned to them; *Default branch only* locks users to their default branch; *All branches* is only allowed for roles that hold *Work across all branches*.
 - **Discount limits** (max line %, max invoice %, max amount) are stored on the role now and will be enforced at the POS in a later release.
-- Changes apply on the user's next action; no new login is needed.
+- **Allow only one signed-in device per user:** signing in on a new device signs the user out of the others. It is on for **Cashier** and off for the other roles; a change works from the user's next sign-in. If the same rule is switched on in *Users & Settings*, it applies to everybody whatever the role says.
+- Changes to permissions and data scope apply on the user's next action; no new login is needed.
 - Safety rules: a role that users still hold cannot be deleted or deactivated (reassign them first); at least one active Super Admin must always remain, so the last one cannot be demoted or deactivated; you can only grant permissions you hold yourself, only a Super Admin can make someone a Super Admin, and a user who holds permissions you do not have cannot be edited by you. Every role change and every change of a user's role is written to the audit log.
 - **Reopening an accounting period** now needs its own permission (*Reopen accounting periods*), held by the Super Admin only; closing a period still needs *Close accounting periods*.

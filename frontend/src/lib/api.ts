@@ -3,13 +3,44 @@ import { BRANCH_HEADER, getActiveBranch } from "@/lib/branch";
 export class ApiError extends Error {
   status: number;
   detail: unknown;
+  /** Machine-readable reason sent by some errors, e.g. `session_idle`. */
+  code: string | null;
 
   constructor(message: string, status: number, detail?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.code =
+      typeof detail === "object" &&
+      detail !== null &&
+      "code" in detail &&
+      typeof detail.code === "string"
+        ? detail.code
+        : null;
   }
+}
+
+export const CODE_PASSWORD_CHANGE_REQUIRED = "password_change_required";
+
+/** Their own forms handle these errors: a wrong password at login is not an ended session. */
+const AUTH_FORM_PATHS = ["/auth/login", "/auth/logout"];
+
+let authFailureHandler: ((error: ApiError) => void) | null = null;
+let sessionEpoch = 0;
+
+/** Called for a 401 or `password_change_required` from any call (see features/auth/session). */
+export function setAuthFailureHandler(handler: ((error: ApiError) => void) | null): void {
+  authFailureHandler = handler;
+}
+
+/** Every sign-in and sign-out starts a new epoch; late answers of an older one are ignored. */
+export function bumpSessionEpoch(): void {
+  sessionEpoch += 1;
+}
+
+export function getSessionEpoch(): number {
+  return sessionEpoch;
 }
 
 function readCookie(name: string): string | null {
@@ -77,6 +108,7 @@ async function apiFetch(path: string, init: RequestInit): Promise<Response> {
     }
   }
 
+  const epoch = sessionEpoch;
   const response = await fetch(`/api${path}`, {
     ...init,
     credentials: "include",
@@ -118,7 +150,15 @@ async function apiFetch(path: string, init: RequestInit): Promise<Response> {
         }
       }
     }
-    throw new ApiError(message, response.status, payload);
+    const error = new ApiError(message, response.status, payload);
+    if (
+      (error.status === 401 || error.code === CODE_PASSWORD_CHANGE_REQUIRED) &&
+      epoch === sessionEpoch &&
+      !AUTH_FORM_PATHS.includes(path)
+    ) {
+      authFailureHandler?.(error);
+    }
+    throw error;
   }
 
   return response;

@@ -77,7 +77,22 @@ Last updated: 2026-12-23.
   - Security-review fix (phase 29, migration `b7e4f2a9c351`): `COST_BEARING_PERMISSIONS` in `app/domain/permissions.py` (`payables:read|write|post|override_discrepancy`, `purchase_returns:write`, `purchase_orders:advance`, `recurring:read|write`) may only be held with `costs:read`. `role_service` rejects (422) a role created or saved with one of them but without `costs:read` (deactivating such a role stays possible). The migration revokes them from every system role (not super_admin) lacking `costs:read` in the DB (seed: viewer loses `payables:read`), one `role.system_revoke` audit row each (actor NULL), idempotent; custom roles are not changed (a warning lists violators; the rule applies on their next save); downgrade re-adds only what it removed and is not already back, with `role.system_grant` rows. PO settlement fields (`advance_paid|refunded|applied|available`, `bills_settled`) and vendor-advance amounts (`amount`, `amount_applied|refunded|available`, `VENDOR_ADVANCE_COST_FIELDS`; also on `/vendor-advances`) are null without `costs:read`. Roles page flags cost-bearing permissions ("Needs costs") and blocks Save with an explanation + "Add costs:read" button. `tests/test_roles.py` seed check also applies the phase-29 `revocations()`.
   - Frontend: `lib/costs.ts` (`COSTS_PERMISSION`, `useCanSeeCosts`, `COST_FIELDS`); TS types nullable; cost columns / cards / inputs hidden on items, item detail, dashboard tile, movements, transfers, stock adjustments, sales invoices, PO list / detail / create / receive, scanner, services, quick-add, financial reports (sales by customer / item + CSV) and the generic reports table; cost fields are left out of requests without `costs:read`.
   - Tests: `tests/test_cost_redaction.py` (13 tests); `test_purchase_orders.py` now expects the operator's cost-override receipt to be 403.
-- Alembic head `b7e4f2a9c351` (phase 29, cost-bearing permissions; previous `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 1 part 4 (security controls) is done** on branch `phase-1/security-controls` (not committed yet):
+  - Migration `c9f1a4d7e362` (phase 30): `users.must_change_password` / `password_changed_at`, `user_sessions.last_seen_at` / `revoke_reason`, `system_settings.idle_timeout_minutes` (30, CHECK 5..1440) / `single_active_session`, `roles.single_active_session` (on for the system `cashier` role, with a `role.system_update` audit row). Existing users are not forced to change their password.
+  - Forced password change: default-deny in `get_auth_context` (403 `code=password_change_required`); only me / change-password / logout use `get_auth_context_allow_password_change`. Set for users created or reset by an admin, the env-bootstrapped admin and CLI `create-admin` (opt out: `--no-force-password-change`).
+  - `POST /api/auth/change-password`: wrong current password 422, 10 wrong tries per user in 15 minutes then 429 (counted separately from sign-ins), new session token + CSRF token, other sessions revoked. `PATCH /api/users/{id}` rejects one's own password (422).
+  - Idle timeout and single active session: see `CLAUDE.md` → Sign-in security. The server stores activity once a minute, so the browser signs out one minute before the configured limit, after a one-minute warning.
+  - Sign-in audit (`auth.*` actions). Typed names of unknown users are not in `audit_logs`; `login_attempts` keeps only a keyed hash (`identifier_hash`), and rows older than 24 hours are deleted during sign-ins.
+  - **Sign-in limits** (constants in `auth_service`, failed attempts per 15 minutes): 10 per account and address, 50 per account, 100 per address. The username and email of an account share one counter. Each attempt is counted before the password is checked (under advisory locks, then committed), so parallel guesses cannot exceed the limit and no transaction is open during Argon2. `auth.login_blocked` is written once per limit, account and / or address per window.
+  - `deps.client_ip` replaces the forgeable first `X-Forwarded-For` value. Caddy (no `trusted_proxies`) overwrites the header with its own peer, so the right-most value is the real client. Limits: (1) if Caddy only sees a NAT address (Docker Desktop, or another proxy / CDN in front without `trusted_proxies`), all clients share one address, so 100 failed sign-ins from there block everybody for 15 minutes, and 10 on one account block that account; (2) a client that reaches the backend port directly from a private network can still forge the header (the compose files do not publish that port; a host-run `uvicorn --host 0.0.0.0` does).
+  - Frontend: `/change-password` (key button in the top bar), `features/auth/session.ts`, `IdleSessionGuard.tsx`, *Sign-in Security* card and *Reset password* dialog in Users & Settings, one-device checkbox on Roles.
+  - Migration `d4b8e2c6f173` (phase 31, security-review fixes): `login_attempts.kind`, `identifier` → `identifier_hash`, index on `attempted_at`; failed rows of the last 15 minutes are converted, the rest deleted (`audit_logs` untouched).
+  - **Downgrade notes:** downgrading phase 31 empties `login_attempts` (running lockouts end). Downgrading phase 30 drops `users.must_change_password`, so users who still had to choose their own password are **no longer asked to**, also after upgrading again: list them first (`SELECT username FROM users WHERE must_change_password`) and reset their passwords afterwards. The idle timeout, the one-device settings and custom role flags are lost too.
+  - **Browser tabs:** sign-in and sign-out are announced to the other tabs. A tab that shows another user clears its data and reloads; the same user's tabs keep their open forms. Without browser storage a tab notices at its next `/auth/me` only.
+  - **Failed sign-out:** the screen is cleared at once, and the login page says that the server did not confirm and offers a retry. Until it succeeds or somebody signs in, the old session is not restored, also after a reload. If nobody retries, the server ends it at the idle timeout.
+  - Accepted: 10 failures on a username also block that account's email (one counter), so somebody who already knows both can tell they belong together.
+  - Tests: `tests/test_security_controls.py` (40 tests, incl. a sweep over every API route for a forced user).
+- Alembic head `d4b8e2c6f173` (phase 31, login attempts; previous `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -90,7 +105,7 @@ Last updated: 2026-12-23.
 
 ## Next step
 
-**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d), as are DB-backed roles (3a) and cost redaction (3b). Remaining Phase 1 slices: **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
+**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d), as are DB-backed roles (3a), cost redaction (3b) and the security controls (4). Remaining in Phase 1: item 4 (deployment decision Q3 and scheduled backups). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
 
 ## First run on this PC
 
@@ -104,13 +119,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-24, Phase 1 part 3b)
+## Verification baseline (2026-12-24, Phase 1 part 4)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
 | `uv run mypy app` | Success, 144 source files |
-| `uv run pytest -q` | 132 passed |
+| `uv run pytest -q` | 172 passed |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

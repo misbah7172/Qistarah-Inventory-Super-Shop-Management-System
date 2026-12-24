@@ -4,7 +4,18 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +31,12 @@ class SystemSetting(Base):
     """Singleton system configuration row."""
 
     __tablename__ = "system_settings"
+    __table_args__ = (
+        # Named ck_system_settings_idle_timeout_minutes by the metadata convention.
+        CheckConstraint(
+            "idle_timeout_minutes BETWEEN 5 AND 1440", name="idle_timeout_minutes"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     company_name: Mapped[str] = mapped_column(
@@ -94,6 +111,12 @@ class SystemSetting(Base):
     )
     fiscal_year_start_month: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
+    )
+    idle_timeout_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
+    )
+    single_active_session: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(

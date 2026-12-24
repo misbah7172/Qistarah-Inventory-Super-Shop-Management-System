@@ -54,6 +54,7 @@ interface RoleForm {
   max_line_discount_pct: string;
   max_invoice_discount_pct: string;
   max_discount_amount: string;
+  single_active_session: boolean;
   permissions: Set<string>;
 }
 
@@ -67,6 +68,7 @@ const EMPTY_FORM: RoleForm = {
   max_line_discount_pct: "",
   max_invoice_discount_pct: "",
   max_discount_amount: "",
+  single_active_session: false,
   permissions: new Set(),
 };
 
@@ -81,6 +83,7 @@ function toForm(r: Role): RoleForm {
     max_line_discount_pct: r.max_line_discount_pct ?? "",
     max_invoice_discount_pct: r.max_invoice_discount_pct ?? "",
     max_discount_amount: r.max_discount_amount ?? "",
+    single_active_session: r.single_active_session,
     permissions: new Set(r.permissions),
   };
 }
@@ -164,6 +167,7 @@ export function RolesPage() {
         max_line_discount_pct: form.max_line_discount_pct.trim() || null,
         max_invoice_discount_pct: form.max_invoice_discount_pct.trim() || null,
         max_discount_amount: form.max_discount_amount.trim() || null,
+        single_active_session: form.single_active_session,
       };
       if (!readOnly) {
         body.is_active = form.is_active;
@@ -256,6 +260,7 @@ export function RolesPage() {
                       <div className="flex flex-wrap gap-1">
                         {r.is_system && <Badge>System</Badge>}
                         {!r.is_active && <Badge variant="outline">Inactive</Badge>}
+                        {r.single_active_session && <Badge variant="outline">One device</Badge>}
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
@@ -301,8 +306,8 @@ export function RolesPage() {
           {saveMut.isError && <Alert variant="destructive">{saveMut.error.message}</Alert>}
           {readOnly && (
             <Alert>
-              The Super Admin role always holds every permission; only its name, description and
-              discount limits can be changed.
+              The Super Admin role always holds every permission; only its name, description,
+              discount limits and the one-device rule can be changed.
             </Alert>
           )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -371,7 +376,7 @@ export function RolesPage() {
                 Discount limits are stored now and enforced at the POS in a later release.
               </p>
             </div>
-            <div className="flex items-end text-sm">
+            <div className="flex flex-col justify-end gap-2 text-sm">
               <label className="flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
@@ -380,6 +385,14 @@ export function RolesPage() {
                   onChange={(e) => set("is_active", e.target.checked)}
                 />
                 Active
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={form.single_active_session}
+                  onChange={(e) => set("single_active_session", e.target.checked)}
+                />
+                Allow only one signed-in device per user
               </label>
             </div>
           </div>

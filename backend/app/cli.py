@@ -16,6 +16,11 @@ def main() -> None:
     admin_cmd.add_argument("--email", required=True)
     admin_cmd.add_argument("--full-name", required=True)
     admin_cmd.add_argument("--password", required=True)
+    admin_cmd.add_argument(
+        "--no-force-password-change",
+        action="store_true",
+        help="Do not ask for a new password at the first sign-in",
+    )
 
     rec_cmd = subparsers.add_parser(
         "run-recurring",
@@ -55,6 +60,7 @@ def main() -> None:
                 password=args.password,
                 role_code=SUPER_ADMIN,
                 actor_id=None,
+                must_change_password=not args.no_force_password_change,
             )
             print(f"Created admin user {user.username} ({user.id})")
 

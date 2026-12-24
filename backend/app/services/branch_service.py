@@ -436,7 +436,9 @@ def set_user_branches(
     """
     from app.services.role_service import assert_can_manage_user
 
-    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    user = db.scalar(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     if user is None:
         raise NotFoundError("User not found")
     if actor is not None:

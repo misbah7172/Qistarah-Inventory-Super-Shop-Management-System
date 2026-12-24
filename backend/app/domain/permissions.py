@@ -343,6 +343,8 @@ class SystemRoleSeed:
     description: str
     data_scope: RoleDataScope
     permissions: frozenset[str]
+    # Used only when the role is first created; admins may change it afterwards.
+    single_active_session: bool = False
 
 
 SYSTEM_ROLES: tuple[SystemRoleSeed, ...] = (
@@ -377,6 +379,7 @@ SYSTEM_ROLES: tuple[SystemRoleSeed, ...] = (
         "Front-desk sales and basic stock work.",
         RoleDataScope.ASSIGNED,
         _CASHIER,
+        single_active_session=True,
     ),
     SystemRoleSeed(
         WAREHOUSE_KEEPER,

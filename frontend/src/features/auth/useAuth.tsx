@@ -1,33 +1,28 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Navigate, useLocation } from "react-router-dom";
 
-import { ApiError, apiRequest } from "@/lib/api";
-import { reconcileActiveBranch, setActiveBranch } from "@/lib/branch";
+import { IdleSessionGuard } from "@/features/auth/IdleSessionGuard";
+import {
+  AUTH_QUERY_KEY,
+  fetchSession,
+  reasonFromCode,
+  setSignOutReason,
+  signOut,
+} from "@/features/auth/session";
+import type { ApiError } from "@/lib/api";
 import type { AuthMeResponse } from "@/types/api";
 
-export const AUTH_QUERY_KEY = ["auth", "me"] as const;
+export { AUTH_QUERY_KEY };
 
 export function useAuth() {
   const queryClient = useQueryClient();
 
-  const meQuery = useQuery<AuthMeResponse, ApiError>({
+  // null after signing out.
+  const meQuery = useQuery<AuthMeResponse | null, ApiError>({
     queryKey: AUTH_QUERY_KEY,
-    queryFn: async () => {
-      const me = await apiRequest<AuthMeResponse>("/auth/me");
-      reconcileActiveBranch(me);
-      return me;
-    },
+    queryFn: () => fetchSession(queryClient),
     retry: false,
-  });
-
-  const logoutMutation = useMutation({
-    mutationFn: () => apiRequest<void>("/auth/logout", { method: "POST" }),
-    onSettled: () => {
-      setActiveBranch(null);
-      queryClient.setQueryData(AUTH_QUERY_KEY, null);
-      queryClient.clear();
-    },
   });
 
   const user = meQuery.data?.user ?? null;
@@ -42,15 +37,21 @@ export function useAuth() {
     branches,
     defaultBranchId,
     canViewAllBranches,
-    isLoading: meQuery.isLoading,
+    mustChangePassword: meQuery.data?.must_change_password ?? false,
+    idleTimeoutMinutes: meQuery.data?.idle_timeout_minutes ?? null,
+    // After a sign-out the cached answer is null; wait for a fresh one before redirecting.
+    isLoading: meQuery.isLoading || (!meQuery.data && meQuery.isFetching),
+    error: meQuery.error,
     hasPermission: (perm: string) => permissions.has(perm),
-    logout: () => logoutMutation.mutate(),
-    isLoggingOut: logoutMutation.isPending,
+    logout: () => signOut(queryClient, null),
   };
 }
 
+export const CHANGE_PASSWORD_PATH = "/change-password";
+
+/** Signed-in users only; a user who must change their password can only open that page. */
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, mustChangePassword, idleTimeoutMinutes, error } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -63,8 +64,21 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) {
+    // Opening the site with an old session: say why it ended (a first visit has no code).
+    if (error?.code) setSignOutReason(reasonFromCode(error.code));
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 
-  return <>{children}</>;
+  if (mustChangePassword && location.pathname !== CHANGE_PASSWORD_PATH) {
+    return <Navigate to={CHANGE_PASSWORD_PATH} replace />;
+  }
+
+  return (
+    <>
+      {children}
+      {idleTimeoutMinutes !== null && (
+        <IdleSessionGuard idleTimeoutMinutes={idleTimeoutMinutes} />
+      )}
+    </>
+  );
 }

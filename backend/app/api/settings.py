@@ -38,7 +38,7 @@ def update_settings_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SystemSettingOut:
     return SystemSettingOut.model_validate(
-        update_system_settings(db, payload, actor_id=current_user.id)
+        update_system_settings(db, payload, actor=current_user)
     )
 
 

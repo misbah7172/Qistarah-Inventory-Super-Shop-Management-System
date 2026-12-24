@@ -39,6 +39,7 @@ def create_user_endpoint(
         role_id=payload.role_id,
         actor_id=current_user.id,
         actor=current_user,
+        must_change_password=True,
     )
     return UserOut.model_validate(user)
 

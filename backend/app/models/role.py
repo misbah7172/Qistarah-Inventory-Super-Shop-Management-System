@@ -12,6 +12,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    false,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -53,6 +54,10 @@ class Role(Base):
         Numeric(7, 4), nullable=True
     )
     max_discount_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    # A login of a user with this role signs out their other devices.
+    single_active_session: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )

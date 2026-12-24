@@ -2,12 +2,19 @@
 
 
 class AppError(Exception):
-    """Base application error carrying an HTTP-friendly status code."""
+    """Base application error carrying an HTTP-friendly status code.
 
-    def __init__(self, message: str, status_code: int = 400) -> None:
+    ``code`` is an optional machine-readable reason; the handler adds it to the body only when
+    set, so ordinary errors stay ``{"detail": message}``.
+    """
+
+    def __init__(
+        self, message: str, status_code: int = 400, *, code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.code = code
 
 
 class NotFoundError(AppError):
@@ -34,12 +41,16 @@ class ValidationDomainError(AppError):
 class ForbiddenError(AppError):
     """Raised when the current user lacks permission for an action."""
 
-    def __init__(self, message: str = "Insufficient permissions") -> None:
-        super().__init__(message, status_code=403)
+    def __init__(
+        self, message: str = "Insufficient permissions", *, code: str | None = None
+    ) -> None:
+        super().__init__(message, status_code=403, code=code)
 
 
 class UnauthorizedError(AppError):
     """Raised when authentication is missing or invalid."""
 
-    def __init__(self, message: str = "Authentication required") -> None:
-        super().__init__(message, status_code=401)
+    def __init__(
+        self, message: str = "Authentication required", *, code: str | None = None
+    ) -> None:
+        super().__init__(message, status_code=401, code=code)

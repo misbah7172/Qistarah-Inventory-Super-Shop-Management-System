@@ -7,6 +7,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { AccountingPage } from "@/features/accounting/AccountingPage";
 import { OpeningSetupPage } from "@/features/accounting/OpeningSetupPage";
+import { ChangePasswordPage } from "@/features/auth/ChangePasswordPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { BankingPage } from "@/features/banking/BankingPage";
 import { ReconcilePage } from "@/features/banking/ReconcilePage";
@@ -66,6 +67,14 @@ export const router = createBrowserRouter([
   {
     path: "/login",
     element: <LoginPage />,
+  },
+  {
+    path: "/change-password",
+    element: (
+      <ProtectedRoute>
+        <ChangePasswordPage />
+      </ProtectedRoute>
+    ),
   },
   {
     path: "/",

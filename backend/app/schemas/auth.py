@@ -35,6 +35,15 @@ class AuthMeResponse(BaseModel):
     branches: list[BranchSummaryOut] = Field(default_factory=list)
     default_branch_id: uuid.UUID | None = None
     can_view_all_branches: bool = False
+    must_change_password: bool
+    idle_timeout_minutes: int
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=255)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserCreateRequest(BaseModel):

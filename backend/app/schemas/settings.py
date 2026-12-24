@@ -30,6 +30,8 @@ class SystemSettingOut(BaseModel):
     currency_symbol: str
     allowed_units: list[str]
     fiscal_year_start_month: int = 1
+    idle_timeout_minutes: int = 30
+    single_active_session: bool = False
     accounting_go_live_date: date | None = None
     default_inventory_account_id: uuid.UUID | None = None
     default_inventory_in_transit_account_id: uuid.UUID | None = None
@@ -101,6 +103,9 @@ class SystemSettingUpdateRequest(BaseModel):
     currency_symbol: str | None = Field(default=None, min_length=1, max_length=8)
     allowed_units: list[str] | None = None
     fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
+    # Security settings: also need users:manage (settings_service).
+    idle_timeout_minutes: int | None = Field(default=None, ge=5, le=1440)
+    single_active_session: bool | None = None
     accounting_go_live_date: date | None = None
     default_inventory_account_id: uuid.UUID | None = None
     default_inventory_in_transit_account_id: uuid.UUID | None = None

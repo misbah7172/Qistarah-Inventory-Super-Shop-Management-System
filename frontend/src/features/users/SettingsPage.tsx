@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 
@@ -9,6 +10,14 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -21,7 +30,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAuth } from "@/features/auth/useAuth";
+import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
   Account,
@@ -35,7 +44,7 @@ import type {
 } from "@/types/api";
 
 export function SettingsPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user: currentUser } = useAuth();
   const queryClient = useQueryClient();
 
   const canManageUsers = hasPermission("users:manage");
@@ -56,6 +65,12 @@ export function SettingsPage() {
   const [newFullName, setNewFullName] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRoleId, setNewRoleId] = useState("");
+
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+
+  const [idleMinutes, setIdleMinutes] = useState("30");
+  const [singleSession, setSingleSession] = useState(false);
 
   const [companyName, setCompanyName] = useState("");
   const [cmPrefix, setCmPrefix] = useState("");
@@ -112,6 +127,8 @@ export function SettingsPage() {
       setCurrencySymbol(s.currency_symbol || "$");
       setFiscalStartMonth(String(s.fiscal_year_start_month || 1));
       setGoLiveDate(s.accounting_go_live_date || "");
+      setIdleMinutes(String(s.idle_timeout_minutes));
+      setSingleSession(s.single_active_session);
       return s;
     },
   });
@@ -249,6 +266,39 @@ export function SettingsPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
       queryClient.invalidateQueries({ queryKey: ["roles"] });
+    },
+  });
+
+  const resetPasswordMut = useMutation<User, ApiError, { id: string; password: string }>({
+    mutationFn: ({ id, password }) =>
+      apiRequest<User>(`/users/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ password }),
+      }),
+    onSuccess: () => {
+      setResetTarget(null);
+      setResetPassword("");
+    },
+  });
+
+  const canManageSecurity = canManageSettings && canManageUsers;
+  const idleMinutesValue = Number(idleMinutes);
+  const idleMinutesValid =
+    Number.isInteger(idleMinutesValue) && idleMinutesValue >= 5 && idleMinutesValue <= 1440;
+
+  const updateSecurityMut = useMutation<SystemSetting, ApiError>({
+    mutationFn: () =>
+      apiRequest<SystemSetting>("/settings", {
+        method: "PATCH",
+        body: JSON.stringify({
+          idle_timeout_minutes: idleMinutesValue,
+          single_active_session: singleSession,
+        }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      // The new inactivity limit applies to this tab right away.
+      queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
     },
   });
 
@@ -585,6 +635,9 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  The user must choose their own password when they first sign in.
+                </p>
               </CardContent>
             </Card>
 
@@ -635,15 +688,34 @@ export function SettingsPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              updateUserMut.mutate({ id: u.id, is_active: !u.is_active })
-                            }
-                          >
-                            {u.is_active ? "Disable" : "Enable"}
-                          </Button>
+                          <div className="inline-flex items-center gap-1">
+                            {u.id === currentUser?.id ? (
+                              <Button variant="outline" size="sm" asChild>
+                                <Link to={CHANGE_PASSWORD_PATH}>Change password</Link>
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  resetPasswordMut.reset();
+                                  setResetPassword("");
+                                  setResetTarget(u);
+                                }}
+                              >
+                                Reset password
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                updateUserMut.mutate({ id: u.id, is_active: !u.is_active })
+                              }
+                            >
+                              {u.is_active ? "Disable" : "Enable"}
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -654,7 +726,7 @@ export function SettingsPage() {
           </TabsContent>
         )}
 
-        <TabsContent value="system">
+        <TabsContent value="system" className="space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Company &amp; Serial Prefixes</CardTitle>
@@ -794,6 +866,70 @@ export function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Sign-in Security</CardTitle>
+              {!canManageSecurity && (
+                <CardDescription>
+                  Changing these needs both the settings and the user management permission.
+                </CardDescription>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {updateSecurityMut.isError && (
+                <Alert variant="destructive">{updateSecurityMut.error.message}</Alert>
+              )}
+              {updateSecurityMut.isSuccess && (
+                <Alert variant="success">Sign-in security saved.</Alert>
+              )}
+              <div className="max-w-xs space-y-1.5">
+                <Label htmlFor="idle_timeout_minutes">
+                  Sign out after inactivity (minutes)
+                </Label>
+                <Input
+                  id="idle_timeout_minutes"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  step={1}
+                  disabled={!canManageSecurity}
+                  value={idleMinutes}
+                  onChange={(e) => setIdleMinutes(e.target.value)}
+                />
+                <p
+                  className={
+                    idleMinutesValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"
+                  }
+                >
+                  From 5 to 1440 minutes (24 hours).
+                </p>
+              </div>
+              <div className="space-y-1 text-sm">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!canManageSecurity}
+                    checked={singleSession}
+                    onChange={(e) => setSingleSession(e.target.checked)}
+                  />
+                  Allow only one signed-in device per user
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  Signing in on a new device signs the user out everywhere else, from their next
+                  sign-in. To do this for some roles only, use the Roles page.
+                </p>
+              </div>
+              {canManageSecurity && (
+                <Button
+                  disabled={!idleMinutesValid || updateSecurityMut.isPending}
+                  onClick={() => updateSecurityMut.mutate()}
+                >
+                  Save Security Settings
+                </Button>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {canReadAudit && (
@@ -833,6 +969,45 @@ export function SettingsPage() {
           </TabsContent>
         )}
       </Tabs>
+
+      <Dialog open={resetTarget !== null} onOpenChange={(open) => !open && setResetTarget(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Reset password: {resetTarget?.username}</DialogTitle>
+            <DialogDescription>
+              The user is signed out everywhere and must choose their own password at the next
+              sign-in.
+            </DialogDescription>
+          </DialogHeader>
+          {resetPasswordMut.isError && (
+            <Alert variant="destructive">{resetPasswordMut.error.message}</Alert>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="reset_password">Temporary password (min 8)</Label>
+            <Input
+              id="reset_password"
+              type="password"
+              autoComplete="new-password"
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setResetTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={resetPassword.length < 8 || resetPasswordMut.isPending}
+              onClick={() =>
+                resetTarget &&
+                resetPasswordMut.mutate({ id: resetTarget.id, password: resetPassword })
+              }
+            >
+              {resetPasswordMut.isPending ? "Saving..." : "Reset password"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDeleteDialog
         open={Boolean(deleteLocTarget)}

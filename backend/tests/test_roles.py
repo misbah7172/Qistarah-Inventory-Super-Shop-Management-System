@@ -43,8 +43,16 @@ LATER_SEED_MIGRATIONS = [
 
 
 def _client(username: str) -> TestClient:
+    """Signed-in client; a user created through the API first chooses their own password."""
     tc = TestClient(app)
     tc.headers.update(login_client(tc, username))
+    if tc.get("/api/auth/me").json()["must_change_password"]:
+        changed = tc.post(
+            "/api/auth/change-password",
+            json={"current_password": "StrongPass123!", "new_password": "OwnChoice456!"},
+        )
+        assert changed.status_code == 200, changed.text
+        tc.headers["X-CSRF-Token"] = tc.cookies["qistarah_csrf"]
     return tc
 
 
