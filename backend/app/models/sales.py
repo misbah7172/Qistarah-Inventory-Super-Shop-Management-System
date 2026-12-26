@@ -34,6 +34,7 @@ from app.models.accounting import Account
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.shipment import Recipient, Shipment, ShipmentItem
+from app.models.unit_entry import EnteredPrice, entry_checks
 
 
 def utcnow() -> datetime:
@@ -116,7 +117,7 @@ class Quotation(Base):
     )
 
 
-class QuotationLine(Base):
+class QuotationLine(EnteredPrice, Base):
     """Product or service line inside a Quotation."""
 
     __tablename__ = "quotation_lines"
@@ -130,6 +131,7 @@ class QuotationLine(Base):
         ),
         CheckConstraint("discount_amount >= 0", name="non_negative_quote_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_quote_line_total"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -301,7 +303,7 @@ class SalesInvoice(Base):
     )
 
 
-class SalesInvoiceLine(Base):
+class SalesInvoiceLine(EnteredPrice, Base):
     """Product or service line inside a SalesInvoice capturing historical COGS cost."""
 
     __tablename__ = "sales_invoice_lines"
@@ -316,6 +318,7 @@ class SalesInvoiceLine(Base):
         CheckConstraint("discount_amount >= 0", name="non_negative_inv_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_inv_line_total"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_inv_line_qty_returned"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -549,7 +552,7 @@ class SalesReturn(Base):
     )
 
 
-class SalesReturnLine(Base):
+class SalesReturnLine(EnteredPrice, Base):
     """Returned SKU line linked to historical SalesInvoiceLine."""
 
     __tablename__ = "sales_return_lines"
@@ -557,6 +560,7 @@ class SalesReturnLine(Base):
         UniqueConstraint("sales_return_id", "line_no", name="uq_sales_return_lines_no"),
         CheckConstraint("quantity > 0", name="positive_sales_return_qty"),
         CheckConstraint("return_unit_price >= 0", name="non_negative_sales_return_price"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -592,6 +596,10 @@ class SalesReturnLine(Base):
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     return_unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    # The credit is a typed price, not the returned share of the invoice line.
+    price_typed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     cogs_unit_cost: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     cogs_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     serial_numbers: Mapped[list[str]] = mapped_column(

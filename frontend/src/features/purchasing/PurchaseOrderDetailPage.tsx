@@ -16,6 +16,7 @@ import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
 import { SerialInputList } from "@/components/common/SerialInputList";
 import { formatCurrency, formatItemType, formatNumber } from "@/components/common/StockStatusBadge";
+import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,16 @@ import { PurchaseOrderPrintDialog } from "@/features/purchasing/PurchaseOrderPri
 import { poStatusVariant } from "@/features/purchasing/PurchaseOrdersListPage";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import {
+  baseQuantity,
+  entryUnit,
+  formatQuantity,
+  lineFields,
+  priceInUnit,
+  quantityInUnit,
+  typedPrice,
+  type LineUnit,
+} from "@/lib/units";
 import type {
   BarcodeResolveResponse,
   Location,
@@ -58,11 +69,31 @@ interface ReceiveRowState {
   sku: string;
   name: string;
   unit_of_measure: string;
+  whole_units_only: boolean;
   is_serialized: boolean;
+  /** Base units. */
   remaining: number;
+  /** Quantity and cost in `unit`. */
   qty: string;
   unit_cost: string;
+  unit: LineUnit;
   serial_numbers: string[];
+}
+
+/** Same row in the base unit; scans and serial numbers count single pieces. */
+function inBaseUnit(row: ReceiveRowState): ReceiveRowState {
+  if (!row.unit) return row;
+  return {
+    ...row,
+    unit: null,
+    qty: String(baseQuantity(row.qty, row.unit)),
+    unit_cost: priceInUnit(row.unit_cost, row.unit, null),
+  };
+}
+
+function fillRemaining(row: ReceiveRowState): ReceiveRowState {
+  const qty = quantityInUnit(row.remaining, row.unit);
+  return qty === null ? { ...inBaseUnit(row), qty: String(row.remaining) } : { ...row, qty };
 }
 
 export function PurchaseOrderDetailPage() {
@@ -107,6 +138,11 @@ export function PurchaseOrderDetailPage() {
     queryFn: () => apiRequest<Location[]>("/locations"),
     enabled: receiveOpen,
   });
+
+  const itemUnits = useItemUnits(
+    (poQuery.data?.items ?? []).map((pi) => pi.item_id),
+    receiveOpen
+  );
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["purchase-order", poId] });
@@ -166,8 +202,10 @@ export function PurchaseOrderDetailPage() {
             .filter((r) => Number(r.qty) > 0)
             .map((r) => ({
               po_item_id: r.po_item_id,
-              quantity_received: r.qty,
-              unit_cost: r.unit_cost || null,
+              ...lineFields(
+                { unit: r.unit, quantity: r.qty, price: r.unit_cost || null },
+                { quantity: "quantity_received", price: "unit_cost" }
+              ),
               serial_numbers: r.is_serialized ? r.serial_numbers : [],
             })),
         }),
@@ -220,10 +258,12 @@ export function PurchaseOrderDetailPage() {
         sku: pi.item_sku,
         name: pi.item_name,
         unit_of_measure: pi.unit_of_measure,
+        whole_units_only: pi.whole_units_only,
         is_serialized: pi.is_serialized,
         remaining: Number(pi.quantity_remaining),
         qty: "0",
-        unit_cost: pi.unit_cost ?? "",
+        unit_cost: typedPrice(pi.unit_cost, pi.entry) ?? "",
+        unit: entryUnit(pi.entry),
         serial_numbers: [],
       }))
     );
@@ -251,9 +291,9 @@ export function PurchaseOrderDetailPage() {
         });
         return;
       }
-      const nextQty = Math.min(match.remaining, Number(match.qty || 0) + 1);
+      const nextQty = Math.min(match.remaining, baseQuantity(match.qty, match.unit) + 1);
       setRecvRows((prev) =>
-        prev.map((r) => (r.po_item_id === match.po_item_id ? { ...r, qty: String(nextQty) } : r))
+        prev.map((r) => (r.po_item_id === match.po_item_id ? { ...inBaseUnit(r), qty: String(nextQty) } : r))
       );
       setScanMsg({
         kind: "success",
@@ -424,7 +464,7 @@ export function PurchaseOrderDetailPage() {
                     <Badge variant="outline">{formatItemType(pi.item_type)}</Badge>
                   </TableCell>
                   <TableCell className="text-right font-mono">
-                    {formatNumber(pi.quantity_ordered)} {pi.unit_of_measure}
+                    {formatQuantity(pi.quantity_ordered, pi.unit_of_measure, pi.entry, true)}
                   </TableCell>
                   <TableCell className="text-right font-mono">
                     {formatNumber(pi.quantity_received)}
@@ -440,7 +480,7 @@ export function PurchaseOrderDetailPage() {
                   </TableCell>
                   {canSeeCosts && (
                     <TableCell className="text-right font-mono text-xs">
-                      {formatCurrency(pi.unit_cost, symbol)}
+                      {formatCurrency(typedPrice(pi.unit_cost, pi.entry), symbol)}
                     </TableCell>
                   )}
                   {canSeeCosts && (
@@ -508,11 +548,15 @@ export function PurchaseOrderDetailPage() {
                           {rl.item_name}
                         </TableCell>
                         <TableCell className="text-right font-mono">
-                          {formatNumber(rl.quantity_received)}
+                          {formatQuantity(
+                            rl.quantity_received,
+                            po.items.find((pi) => pi.id === rl.po_item_id)?.unit_of_measure,
+                            rl.entry
+                          )}
                         </TableCell>
                         {canSeeCosts && (
                           <TableCell className="text-right font-mono text-xs">
-                            {formatCurrency(rl.unit_cost, symbol)}
+                            {formatCurrency(typedPrice(rl.unit_cost, rl.entry), symbol)}
                           </TableCell>
                         )}
                         {canSeeCosts && (
@@ -612,7 +656,7 @@ export function PurchaseOrderDetailPage() {
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  setRecvRows((prev) => prev.map((r) => ({ ...r, qty: String(r.remaining) })))
+                  setRecvRows((prev) => prev.map(fillRemaining))
                 }
               >
                 Fill All Remaining
@@ -658,14 +702,39 @@ export function PurchaseOrderDetailPage() {
                         <Input
                           type="number"
                           min="0"
-                          max={allowOverReceive ? undefined : row.remaining}
-                          step={row.unit_of_measure === "pcs" || row.is_serialized ? "1" : "any"}
+                          max={
+                            allowOverReceive
+                              ? undefined
+                              : row.remaining / Number(row.unit?.unit_factor ?? 1)
+                          }
+                          step={
+                            !row.unit && (row.whole_units_only || row.is_serialized) ? "1" : "any"
+                          }
                           className="text-right font-mono"
                           value={row.qty}
                           onChange={(e) =>
                             setRecvRows((prev) =>
                               prev.map((x) =>
                                 x.po_item_id === row.po_item_id ? { ...x, qty: e.target.value } : x
+                              )
+                            )
+                          }
+                        />
+                        <UnitPicker
+                          units={itemUnits.get(row.item_id)}
+                          baseUnit={row.unit_of_measure}
+                          value={row.unit}
+                          quantity={row.qty}
+                          onChange={(unit) =>
+                            setRecvRows((prev) =>
+                              prev.map((x) =>
+                                x.po_item_id === row.po_item_id
+                                  ? {
+                                      ...x,
+                                      unit,
+                                      unit_cost: priceInUnit(x.unit_cost, x.unit, unit),
+                                    }
+                                  : x
                               )
                             )
                           }
@@ -698,23 +767,22 @@ export function PurchaseOrderDetailPage() {
                           <SerialInputList
                             compact
                             serials={row.serial_numbers}
-                            expectedQuantity={Number(row.qty || "0")}
+                            expectedQuantity={baseQuantity(row.qty, row.unit)}
                             onChange={(nextSerials) =>
                               setRecvRows((prev) =>
                                 prev.map((x) =>
                                   x.po_item_id === row.po_item_id
-                                    ? {
-                                        ...x,
-                                        serial_numbers: nextSerials,
-                                        qty:
-                                          nextSerials.length > 0
-                                            ? String(
-                                                allowOverReceive
-                                                  ? nextSerials.length
-                                                  : Math.min(x.remaining, nextSerials.length)
-                                              )
-                                            : x.qty,
-                                      }
+                                    ? nextSerials.length > 0
+                                      ? {
+                                          ...inBaseUnit(x),
+                                          serial_numbers: nextSerials,
+                                          qty: String(
+                                            allowOverReceive
+                                              ? nextSerials.length
+                                              : Math.min(x.remaining, nextSerials.length)
+                                          ),
+                                        }
+                                      : { ...x, serial_numbers: nextSerials }
                                     : x
                                 )
                               )

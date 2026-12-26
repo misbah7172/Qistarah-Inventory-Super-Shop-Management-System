@@ -67,10 +67,10 @@ from app.services.inventory_service import (
     pick_in_stock_serials_for_location,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import hold_items, quantity_out, resolve_quantity, snapshot_of
 
 
 def utcnow() -> datetime:
@@ -235,6 +235,7 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                 quantity_received=ln.quantity_received,
                 quantity_shortfall=ln.quantity_shortfall,
                 quantity_remaining=remaining,
+                entry=quantity_out(ln),
                 unit_cost=ln.unit_cost,
                 line_dispatched_value=quantize_money(
                     ln.quantity_dispatched * ln.unit_cost
@@ -259,7 +260,9 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                     item_id=rl.item_id,
                     item_sku=item.sku if item else "",
                     item_name=item.name if item else "",
+                    unit_of_measure=item.unit_of_measure if item else "",
                     quantity_received=rl.quantity_received,
+                    entry=quantity_out(rl),
                     unit_cost=rl.unit_cost,
                     received_serials=list(rl.received_serials or []),
                     stock_movement_id=rl.stock_movement_id,
@@ -411,6 +414,7 @@ def create_transfer(
 
     seen_items: set[uuid.UUID] = set()
     lines_to_create: list[StockTransferLine] = []
+    hold_items(db, (ln_in.item_id for ln_in in payload.lines))
     for ln_in in payload.lines:
         if ln_in.item_id in seen_items:
             raise ValidationDomainError(
@@ -426,7 +430,8 @@ def create_transfer(
                 f"Archived item '{item.sku}' cannot be transferred"
             )
         ensure_stock_tracked_item(item, "stock transfer")
-        validate_quantity_for_item(item, ln_in.quantity)
+        entered = resolve_quantity(db, item, quantity=ln_in.quantity, entry=ln_in.entry)
+        quantity = entered.quantity
 
         cleaned_serials: list[str] = []
         if item.is_serialized:
@@ -435,7 +440,7 @@ def create_transfer(
                     db,
                     item=item,
                     location=source_loc,
-                    quantity=ln_in.quantity,
+                    quantity=quantity,
                     requested_serials=ln_in.serial_numbers,
                 )
                 cleaned_serials = [su.serial_number for su in picked]
@@ -451,16 +456,17 @@ def create_transfer(
             )
         )
         available = (bal.quantity_on_hand - bal.quantity_reserved) if bal else Decimal("0")
-        if available < ln_in.quantity:
+        if available < quantity:
             raise ConflictError(
                 f"Insufficient available stock for '{item.sku}' at '{source_loc.code}': "
-                f"available {available}, requested {ln_in.quantity}"
+                f"available {available}, requested {quantity}"
             )
 
         lines_to_create.append(
             StockTransferLine(
                 item_id=item.id,
-                quantity_requested=ln_in.quantity,
+                quantity_requested=quantity,
+                **entered.columns(),
                 unit_cost=get_warehouse_unit_cost(db, item=item, location_id=source_loc.id),
                 requested_serials=cleaned_serials,
             )
@@ -820,6 +826,7 @@ def receive_transfer(
                 f"'{transfer.transfer_number}'"
             )
 
+    hold_items(db, (lines_by_id[rl_in.transfer_line_id].item_id for rl_in in sorted_req_lines))
     dest_balances: dict[uuid.UUID, InventoryBalance] = {}
     for rl_in in sorted_req_lines:
         ln = lines_by_id[rl_in.transfer_line_id]
@@ -849,13 +856,20 @@ def receive_transfer(
         if item is None:
             raise NotFoundError("Referenced item no longer exists")
 
-        validate_quantity_for_item(item, rl_in.quantity_received)
+        entered = resolve_quantity(
+            db,
+            item,
+            quantity=rl_in.quantity_received,
+            entry=rl_in.entry,
+            sources=(snapshot_of(ln),),
+        )
+        quantity = entered.quantity
         remaining_qty = (
             ln.quantity_dispatched - ln.quantity_received - ln.quantity_shortfall
         )
-        if rl_in.quantity_received > remaining_qty:
+        if quantity > remaining_qty:
             raise ConflictError(
-                f"Cannot receive {rl_in.quantity_received} of '{item.sku}'; "
+                f"Cannot receive {quantity} of '{item.sku}'; "
                 f"only {remaining_qty} remaining in transit"
             )
 
@@ -864,7 +878,7 @@ def receive_transfer(
             already_handled = set(ln.received_serials or []) | set(ln.shortfall_serials or [])
             eligible = [sn for sn in (ln.dispatched_serials or []) if sn not in already_handled]
             req_sns = normalize_serial_list(rl_in.serial_numbers)
-            expected = int(rl_in.quantity_received)
+            expected = int(quantity)
             if req_sns:
                 if len(req_sns) != expected:
                     raise ValidationDomainError(
@@ -914,18 +928,18 @@ def receive_transfer(
             )
 
         dest_bal = dest_balances[ln.item_id]
-        if dest_bal.quantity_in_transit < rl_in.quantity_received:
+        if dest_bal.quantity_in_transit < quantity:
             raise ConflictError(
                 f"In-transit balance ({dest_bal.quantity_in_transit}) is lower than "
-                f"received quantity ({rl_in.quantity_received}) for '{item.sku}'"
+                f"received quantity ({quantity}) for '{item.sku}'"
             )
-        dest_bal.quantity_in_transit -= rl_in.quantity_received
+        dest_bal.quantity_in_transit -= quantity
 
         # Recalculate destination warehouse moving WAC BEFORE adding received qty.
         update_weighted_average_cost(
             db,
             item=item,
-            added_qty=rl_in.quantity_received,
+            added_qty=quantity,
             incoming_unit_cost=ln.unit_cost,
             location_id=dest_loc.id,
         )
@@ -933,7 +947,7 @@ def receive_transfer(
             db,
             item=item,
             location_id=dest_loc.id,
-            quantity_delta=rl_in.quantity_received,
+            quantity_delta=quantity,
             movement_type=MovementType.TRANSFER_IN,
             performed_by=actor_id,
             source_location_id=source_loc.id,
@@ -941,7 +955,7 @@ def receive_transfer(
             reference_type=MovementReferenceType.TRANSFER,
             reference_id=transfer.transfer_number,
             unit_cost=ln.unit_cost,
-            total_cost=quantize_cost(rl_in.quantity_received * ln.unit_cost),
+            total_cost=quantize_cost(quantity * ln.unit_cost),
             reason=(
                 f"Transfer receipt {receipt_number} "
                 f"({transfer.transfer_number}) <- {source_loc.code}"
@@ -950,14 +964,15 @@ def receive_transfer(
         )
         db.flush()
         created_movements.append(in_mov)
-        ln.quantity_received += rl_in.quantity_received
+        ln.quantity_received += quantity
 
         db.add(
             StockTransferReceiptLine(
                 receipt_id=receipt.id,
                 transfer_line_id=ln.id,
                 item_id=ln.item_id,
-                quantity_received=rl_in.quantity_received,
+                quantity_received=quantity,
+                **entered.columns(),
                 unit_cost=ln.unit_cost,
                 received_serials=recv_sns,
                 stock_movement_id=in_mov.id,
@@ -966,7 +981,7 @@ def receive_transfer(
 
         # Ensure full exact depletion of 1210 when finishing a line with no shortfall.
         line_full_val = quantize_money(ln.quantity_dispatched * ln.unit_cost)
-        prior_recv_qty = ln.quantity_received - rl_in.quantity_received
+        prior_recv_qty = ln.quantity_received - quantity
         if (
             ln.quantity_received + ln.quantity_shortfall == ln.quantity_dispatched
             and ln.quantity_shortfall == Decimal("0")
@@ -976,7 +991,7 @@ def receive_transfer(
                 line_full_val - quantize_money(prior_recv_qty * ln.unit_cost),
             )
         else:
-            line_val = quantize_money(rl_in.quantity_received * ln.unit_cost)
+            line_val = quantize_money(quantity * ln.unit_cost)
 
         if line_val > Decimal("0"):
             dest_inv_acc_id = (
@@ -996,7 +1011,7 @@ def receive_transfer(
                     description=(
                         f"{receipt_number} ({transfer.transfer_number}) "
                         f"received at {dest_loc.code}: "
-                        f"{rl_in.quantity_received} {item.sku}"
+                        f"{quantity} {item.sku}"
                     ),
                 )
             )

@@ -17,6 +17,7 @@ import { useMemo, useState } from "react";
 
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,15 @@ import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
+import {
+  baseQuantity,
+  entryUnit,
+  formatQuantity,
+  lineFields,
+  maxInUnit,
+  quantityInUnit,
+  type LineUnit,
+} from "@/lib/units";
 import type {
   Balance,
   BarcodeResolveResponse,
@@ -60,6 +70,7 @@ import type {
   Location,
   PaginatedResponse,
   SerialUnit,
+  StockTransferLineOut,
   StockTransferOut,
   TransferDestinationOut,
   TransferReconciliationOut,
@@ -68,13 +79,24 @@ import type {
 interface DraftTransferLine {
   item_id: string;
   quantity: string;
+  unit: LineUnit;
   serial_numbers: string[];
 }
 
 interface ReceiveLineState {
   transfer_line_id: string;
   quantity_received: string;
+  unit: LineUnit;
   serial_numbers: string[];
+}
+
+/** Everything still in transit, in the unit of the transfer when that is exact. */
+function allRemaining(line: StockTransferLineOut): { quantity_received: string; unit: LineUnit } {
+  const unit = entryUnit(line.entry);
+  const quantity = quantityInUnit(line.quantity_remaining, unit);
+  return quantity !== null && unit
+    ? { quantity_received: quantity, unit }
+    : { quantity_received: line.quantity_remaining, unit: null };
 }
 
 function transferStatusBadge(
@@ -225,6 +247,11 @@ export function StockTransfersPage() {
     return map;
   }, [serialsQuery.data, effectiveSourceLocId]);
 
+  const receiveUnits = useItemUnits(
+    (receiveTarget?.lines ?? []).map((l) => l.item_id),
+    Boolean(receiveTarget)
+  );
+
   const invalidateTransferQueries = () => {
     queryClient.invalidateQueries({ queryKey: ["transfers"] });
     queryClient.invalidateQueries({ queryKey: ["balances"] });
@@ -250,16 +277,19 @@ export function StockTransfersPage() {
         if (scannedSerial) {
           if (existing.serial_numbers.includes(scannedSerial)) return prev;
           const nextSerials = [...existing.serial_numbers, scannedSerial];
-          const nextQty = Math.min(avail, Math.max(Number(existing.quantity) || 0, nextSerials.length));
+          const nextQty = Math.min(
+            avail,
+            Math.max(baseQuantity(existing.quantity, existing.unit), nextSerials.length)
+          );
           return prev.map((l) =>
             l.item_id === itemId
-              ? { ...l, quantity: String(nextQty), serial_numbers: nextSerials }
+              ? { ...l, quantity: String(nextQty), unit: null, serial_numbers: nextSerials }
               : l
           );
         }
-        const nextQty = Math.min(avail, (Number(existing.quantity) || 0) + 1);
+        const nextQty = Math.min(avail, baseQuantity(existing.quantity, existing.unit) + 1);
         return prev.map((l) =>
-          l.item_id === itemId ? { ...l, quantity: String(nextQty) } : l
+          l.item_id === itemId ? { ...l, quantity: String(nextQty), unit: null } : l
         );
       }
       return [
@@ -267,6 +297,7 @@ export function StockTransfersPage() {
         {
           item_id: itemId,
           quantity: "1",
+          unit: null,
           serial_numbers: scannedSerial ? [scannedSerial] : [],
         },
       ];
@@ -318,7 +349,7 @@ export function StockTransfersPage() {
           dispatch_immediately: dispatchNow,
           lines: draftLines.map((l) => ({
             item_id: l.item_id,
-            quantity: l.quantity,
+            ...lineFields(l, { quantity: "quantity", price: "unit_price" }),
             serial_numbers: l.serial_numbers,
           })),
         }),
@@ -362,7 +393,7 @@ export function StockTransfersPage() {
         .filter((l) => Number(l.quantity_remaining) > 0)
         .map((l) => ({
           transfer_line_id: l.id,
-          quantity_received: l.is_serialized ? "0" : l.quantity_remaining,
+          ...(l.is_serialized ? { quantity_received: "0", unit: null } : allRemaining(l)),
           serial_numbers: [],
         }))
     );
@@ -407,6 +438,7 @@ export function StockTransfersPage() {
             return {
               ...rl,
               serial_numbers: nextSerials,
+              unit: null,
               quantity_received: String(Math.min(maxRem, nextSerials.length)),
             };
           })
@@ -416,9 +448,9 @@ export function StockTransfersPage() {
         setReceiveLines((prev) =>
           prev.map((rl) => {
             if (rl.transfer_line_id !== trLine.id) return rl;
-            const curr = Number(rl.quantity_received) || 0;
+            const curr = baseQuantity(rl.quantity_received, rl.unit);
             if (curr >= maxRem) return rl;
-            return { ...rl, quantity_received: String(Math.min(maxRem, curr + 1)) };
+            return { ...rl, unit: null, quantity_received: String(Math.min(maxRem, curr + 1)) };
           })
         );
         setReceiveScanMsg(`Incremented receipt quantity for ${res.item.sku} (+1).`);
@@ -443,7 +475,14 @@ export function StockTransfersPage() {
         body: JSON.stringify({
           received_date: receiveDate || null,
           notes: receiveNotes.trim() || null,
-          lines: activeLines,
+          lines: activeLines.map((l) => ({
+            transfer_line_id: l.transfer_line_id,
+            ...lineFields(
+              { unit: l.unit, quantity: l.quantity_received },
+              { quantity: "quantity_received", price: "unit_price" }
+            ),
+            serial_numbers: l.serial_numbers,
+          })),
         }),
       });
     },
@@ -817,9 +856,18 @@ export function StockTransfersPage() {
                               )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs">
-                              {tr.status === "draft"
-                                ? `${formatNumber(ln.quantity_requested)} ${ln.unit_of_measure}`
-                                : `${formatNumber(ln.quantity_dispatched)} ${ln.unit_of_measure}`}
+                              {formatQuantity(
+                                tr.status === "draft"
+                                  ? ln.quantity_requested
+                                  : ln.quantity_dispatched,
+                                ln.unit_of_measure,
+                                // The entry is the requested quantity.
+                                tr.status === "draft" ||
+                                  Number(ln.quantity_dispatched) === Number(ln.quantity_requested)
+                                  ? ln.entry
+                                  : null,
+                                true
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs text-emerald-700">
                               {formatNumber(ln.quantity_received)}
@@ -863,7 +911,7 @@ export function StockTransfersPage() {
                               {rec.lines
                                 .map(
                                   (rl) =>
-                                    `${rl.item_sku} × ${formatNumber(rl.quantity_received)}`
+                                    `${rl.item_sku} × ${formatQuantity(rl.quantity_received, rl.unit_of_measure, rl.entry)}`
                                 )
                                 .join(", ")}
                             </span>
@@ -1067,9 +1115,9 @@ export function StockTransfersPage() {
                               <Input
                                 type="number"
                                 min="1"
-                                max={avail}
+                                max={maxInUnit(avail, line.unit)}
                                 step={
-                                  item.is_serialized || item.unit_of_measure === "pcs"
+                                  !line.unit && (item.is_serialized || item.whole_units_only)
                                     ? "1"
                                     : "any"
                                 }
@@ -1092,7 +1140,7 @@ export function StockTransfersPage() {
                                 size="icon"
                                 className="h-8 w-8"
                                 onClick={() => {
-                                  const next = Math.min(avail, qtyNum + 1);
+                                  const next = Math.min(maxInUnit(avail, line.unit), qtyNum + 1);
                                   setDraftLines((prev) =>
                                     prev.map((l) =>
                                       l.item_id === line.item_id
@@ -1105,6 +1153,19 @@ export function StockTransfersPage() {
                                 <Plus className="h-3.5 w-3.5" />
                               </Button>
                             </div>
+                            <UnitPicker
+                              units={item.units}
+                              baseUnit={item.unit_of_measure}
+                              value={line.unit}
+                              quantity={line.quantity}
+                              onChange={(unit) =>
+                                setDraftLines((prev) =>
+                                  prev.map((l) =>
+                                    l.item_id === line.item_id ? { ...l, unit } : l
+                                  )
+                                )
+                              }
+                            />
                           </TableCell>
                           {canSeeCosts && (
                             <TableCell className="text-right font-mono text-xs">
@@ -1139,10 +1200,9 @@ export function StockTransfersPage() {
                                             return {
                                               ...l,
                                               serial_numbers: nextSns,
-                                              quantity:
-                                                nextSns.length > 0
-                                                  ? String(nextSns.length)
-                                                  : l.quantity,
+                                              ...(nextSns.length > 0
+                                                ? { quantity: String(nextSns.length), unit: null }
+                                                : {}),
                                             };
                                           })
                                         )
@@ -1300,7 +1360,10 @@ export function StockTransfersPage() {
                           (rl) => rl.transfer_line_id === trLine.id
                         );
                         const qtyVal = Number(state?.quantity_received ?? "0") || 0;
-                        const maxRem = Number(trLine.quantity_remaining);
+                        const maxRem = maxInUnit(
+                          trLine.quantity_remaining,
+                          state?.unit ?? null
+                        );
                         const doneSet = new Set([
                           ...trLine.received_serials,
                           ...trLine.shortfall_serials,
@@ -1384,6 +1447,19 @@ export function StockTransfersPage() {
                                   <Plus className="h-3.5 w-3.5" />
                                 </Button>
                               </div>
+                              <UnitPicker
+                                units={receiveUnits.get(trLine.item_id)}
+                                baseUnit={trLine.unit_of_measure}
+                                value={state?.unit ?? null}
+                                quantity={state?.quantity_received ?? "0"}
+                                onChange={(unit) =>
+                                  setReceiveLines((prev) =>
+                                    prev.map((rl) =>
+                                      rl.transfer_line_id === trLine.id ? { ...rl, unit } : rl
+                                    )
+                                  )
+                                }
+                              />
                             </TableCell>
                             <TableCell className="min-w-[200px]">
                               {!trLine.is_serialized ? (
@@ -1410,8 +1486,12 @@ export function StockTransfersPage() {
                                               return {
                                                 ...rl,
                                                 serial_numbers: nextSns,
+                                                unit: null,
                                                 quantity_received: String(
-                                                  Math.min(maxRem, nextSns.length)
+                                                  Math.min(
+                                                    Number(trLine.quantity_remaining),
+                                                    nextSns.length
+                                                  )
                                                 ),
                                               };
                                             })
@@ -1442,7 +1522,7 @@ export function StockTransfersPage() {
                                       rl.transfer_line_id === trLine.id
                                         ? {
                                             ...rl,
-                                            quantity_received: trLine.quantity_remaining,
+                                            ...allRemaining(trLine),
                                             serial_numbers: trLine.is_serialized
                                               ? eligibleSerials
                                               : [],

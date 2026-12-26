@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.domain.enums import StockTransferStatus
+from app.models.unit_entry import EnteredQuantity, entry_checks
 
 
 def utcnow() -> datetime:
@@ -139,7 +140,7 @@ class StockTransfer(Base):
     )
 
 
-class StockTransferLine(Base):
+class StockTransferLine(EnteredQuantity, Base):
     """Line item within an inter-warehouse stock transfer."""
 
     __tablename__ = "stock_transfer_lines"
@@ -149,6 +150,7 @@ class StockTransferLine(Base):
         CheckConstraint("quantity_received >= 0", name="ck_stock_transfer_lines_recv_nn"),
         CheckConstraint("quantity_shortfall >= 0", name="ck_stock_transfer_lines_short_nn"),
         Index("ix_stock_transfer_lines_transfer", "transfer_id"),
+        *entry_checks("quantity_requested"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -239,13 +241,14 @@ class StockTransferReceipt(Base):
     )
 
 
-class StockTransferReceiptLine(Base):
+class StockTransferReceiptLine(EnteredQuantity, Base):
     """Line item recorded on an inter-warehouse transfer receipt."""
 
     __tablename__ = "stock_transfer_receipt_lines"
     __table_args__ = (
         CheckConstraint("quantity_received > 0", name="ck_transfer_receipt_lines_qty_pos"),
         Index("ix_transfer_receipt_lines_receipt", "receipt_id"),
+        *entry_checks("quantity_received"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

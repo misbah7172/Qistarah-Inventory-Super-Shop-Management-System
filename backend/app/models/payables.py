@@ -33,6 +33,7 @@ from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.purchasing import PurchaseOrder, PurchaseOrderItem, PurchaseOrderReceiptLine
 from app.models.shipment import Recipient
+from app.models.unit_entry import EnteredPrice, entry_checks
 
 
 def utcnow() -> datetime:
@@ -148,7 +149,7 @@ class VendorBill(Base):
     )
 
 
-class VendorBillLine(Base):
+class VendorBillLine(EnteredPrice, Base):
     """Line item inside a VendorBill, matched to receipt/PO or direct expense GL."""
 
     __tablename__ = "vendor_bill_lines"
@@ -157,6 +158,10 @@ class VendorBillLine(Base):
         CheckConstraint("quantity > 0", name="positive_bill_line_qty"),
         CheckConstraint("unit_price >= 0", name="non_negative_bill_line_price"),
         CheckConstraint("line_total >= 0", name="non_negative_bill_line_total"),
+        CheckConstraint(
+            "entered_unit_code IS NULL OR item_id IS NOT NULL", name="entry_needs_item"
+        ),
+        *entry_checks("quantity", "entered_unit_price"),
         Index("ix_vendor_bill_lines_receipt_line", "po_receipt_line_id"),
     )
 
@@ -196,6 +201,14 @@ class VendorBillLine(Base):
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     unreceived_excess_qty: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # Money of ``unreceived_excess_qty``: exactly what posting puts in Unbilled Clearing.
+    unreceived_excess_value: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # On a reversed bill: what the reversal took out of Unbilled Clearing again.
+    clearing_released_value: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     qty_discrepancy: Mapped[bool] = mapped_column(
@@ -510,7 +523,7 @@ class PurchaseReturn(Base):
     )
 
 
-class PurchaseReturnLine(Base):
+class PurchaseReturnLine(EnteredPrice, Base):
     """Returned SKU line linked to outbound StockMovement and optional receipt line."""
 
     __tablename__ = "purchase_return_lines"
@@ -518,6 +531,8 @@ class PurchaseReturnLine(Base):
         UniqueConstraint("purchase_return_id", "line_no", name="uq_purchase_return_lines_no"),
         CheckConstraint("quantity > 0", name="positive_purchase_return_qty"),
         CheckConstraint("return_unit_cost >= 0", name="non_negative_purchase_return_cost"),
+        Index("ix_purchase_return_lines_bill_line", "vendor_bill_line_id"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -539,6 +554,13 @@ class PurchaseReturnLine(Base):
         ForeignKey("purchase_order_receipt_lines.id", ondelete="RESTRICT"),
         nullable=True,
     )
+    # Bill line this credit belongs to. NULL without a bill, and on returns made before
+    # phase 33 when the bill had several possible lines.
+    vendor_bill_line_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("vendor_bill_lines.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     stock_movement_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("stock_movements.id", ondelete="RESTRICT"),
@@ -548,6 +570,10 @@ class PurchaseReturnLine(Base):
     return_unit_cost: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     inventory_unit_cost: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    # The credit is a typed price, not the returned share of the bill line.
+    price_typed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     # Billed quantity released from the receipt line / PO item by an AP-credit return;
     # restored exactly on reversal.
     billed_qty_released: Mapped[Decimal] = mapped_column(

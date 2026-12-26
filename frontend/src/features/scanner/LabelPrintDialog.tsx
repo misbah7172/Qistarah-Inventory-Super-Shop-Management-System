@@ -142,7 +142,7 @@ export function LabelPrintDialog({
       await reprintMut.mutateAsync().catch(() => undefined);
     }
     printElementInIframe(sheetRef.current, {
-      title: `Qistarah Labels (${labelSize})`,
+      title: `${companyName} Labels (${labelSize})`,
       pageSizeCss:
         pageMode === "thermal" ? `${spec.widthMm}mm ${spec.heightMm}mm` : "auto",
       pageMarginMm: pageMode === "thermal" ? 0 : 5,

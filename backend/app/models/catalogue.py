@@ -16,10 +16,12 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -185,6 +187,73 @@ class ItemImage(Base):
     )
 
 
+class ItemUnit(Base):
+    """Pack unit of an item: 1 ``unit_code`` = ``factor_to_base`` base units.
+
+    The base unit itself (``InventoryItem.unit_of_measure``, factor 1) has no row here.
+    """
+
+    __tablename__ = "item_units"
+    __table_args__ = (
+        UniqueConstraint("item_id", "unit_code", name="uq_item_units_item_code"),
+        CheckConstraint("factor_to_base > 0 AND factor_to_base <> 1", name="factor"),
+        CheckConstraint("unit_code = lower(unit_code) AND unit_code <> ''", name="unit_code"),
+        CheckConstraint(
+            "is_active OR NOT (is_purchase_default OR is_sale_default)", name="default_is_active"
+        ),
+        Index(
+            "uq_item_units_purchase_default",
+            "item_id",
+            unique=True,
+            postgresql_where=text("is_purchase_default"),
+        ),
+        Index(
+            "uq_item_units_sale_default",
+            "item_id",
+            unique=True,
+            postgresql_where=text("is_sale_default"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="CASCADE"), nullable=False
+    )
+    unit_code: Mapped[str] = mapped_column(String(24), nullable=False)
+    factor_to_base: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False)
+    # Neither flag set on any unit = the base unit is the default.
+    is_purchase_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    is_sale_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
+    )
+
+
+def _whole_units_default(context: DefaultExecutionContext) -> bool:
+    """New items counted in pieces only take whole quantities unless told otherwise."""
+    unit = context.get_current_parameters()["unit_of_measure"]  # type: ignore[no-untyped-call]
+    return str(unit).lower() == "pcs"
+
+
 class InventoryItem(Base):
     """Unified catalogue definition for physical products, modules, machines, and services."""
 
@@ -246,6 +315,9 @@ class InventoryItem(Base):
     supplier: Mapped[str | None] = mapped_column(String(128), nullable=True)
     part_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
     unit_of_measure: Mapped[str] = mapped_column(String(24), nullable=False, default="pcs")
+    whole_units_only: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=_whole_units_default, server_default="true"
+    )
     min_stock_threshold: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0")
     )
@@ -295,6 +367,9 @@ class InventoryItem(Base):
     category: Mapped[Category | None] = relationship(back_populates="items")
     # Lazy on purpose: an eager outer join would break SELECT ... FOR UPDATE.
     brand_ref: Mapped[Brand | None] = relationship()
+    units: Mapped[list[ItemUnit]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, order_by=ItemUnit.unit_code
+    )
 
     @property
     def brand(self) -> str | None:

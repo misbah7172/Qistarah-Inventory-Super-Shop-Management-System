@@ -5,7 +5,7 @@ import uuid
 from decimal import Decimal
 
 from sqlalchemy import case, delete, func, or_, select, text, update
-from sqlalchemy.orm import Session, aliased, contains_eager, joinedload
+from sqlalchemy.orm import Session, aliased, contains_eager, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
@@ -38,9 +38,17 @@ from app.schemas.catalogue import (
     LocationCreateRequest,
     LocationUpdateRequest,
 )
+from app.schemas.units import ItemUnitOut
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
 from app.services.brand_service import resolve_brand
+from app.services.unit_service import (
+    assert_base_unit_can_change,
+    assert_can_be_whole,
+    lock_item,
+)
+
+SERIALIZED_IS_WHOLE = "A serialized item is counted in whole units"
 
 
 def _slugify(value: str) -> str:
@@ -437,6 +445,9 @@ def create_item(
         else None
     )
 
+    base_unit = payload.unit_of_measure.strip().lower()
+    if is_serialized and payload.whole_units_only is False:
+        raise ValidationDomainError(SERIALIZED_IS_WHOLE)
     item = InventoryItem(
         sku=sku,
         name=payload.name.strip(),
@@ -451,7 +462,12 @@ def create_item(
         brand_id=brand.id if brand is not None else None,
         supplier=payload.supplier.strip() if payload.supplier else None,
         part_number=payload.part_number.strip() if payload.part_number else None,
-        unit_of_measure=payload.unit_of_measure.strip().lower(),
+        unit_of_measure=base_unit,
+        whole_units_only=(
+            payload.whole_units_only
+            if payload.whole_units_only is not None
+            else is_serialized or base_unit == "pcs"
+        ),
         min_stock_threshold=payload.min_stock_threshold,
         unit_cost=payload.unit_cost,
         selling_price=payload.selling_price,
@@ -603,6 +619,8 @@ def _audited_item_fields(item: InventoryItem, brand_name: str | None) -> dict[st
         "brand": brand_name,
         "hs_code": item.hs_code,
         "vat_rate": format(item.vat_rate.normalize(), "f"),
+        "unit_of_measure": item.unit_of_measure,
+        "whole_units_only": str(item.whole_units_only).lower(),
     }
 
 
@@ -625,10 +643,9 @@ def update_item(
     if payload.category_id is not None and db.get(Category, payload.category_id) is None:
         raise NotFoundError("Category not found")
 
-    brand_name = item.brand
-    before = _audited_item_fields(item, brand_name)
-    item.status = _requested_status(item, payload)
-    if "brand_id" in payload.model_fields_set or payload.brand is not None:
+    brand: Brand | None = None
+    brand_sent = "brand_id" in payload.model_fields_set or payload.brand is not None
+    if brand_sent:
         if payload.brand_id is None and "brand_id" in payload.model_fields_set and (
             payload.brand and payload.brand.strip()
         ):
@@ -641,6 +658,13 @@ def update_item(
             actor_id=actor_id,
             current_brand_id=item.brand_id,
         )
+    # Lock order: SKU, category, brand, item row, units.
+    lock_item(db, item_id)
+
+    brand_name = item.brand
+    before = _audited_item_fields(item, brand_name)
+    item.status = _requested_status(item, payload)
+    if brand_sent:
         item.brand_id = brand.id if brand is not None else None
         brand_name = brand.name if brand is not None else None
     if payload.name is not None:
@@ -668,7 +692,25 @@ def update_item(
     if payload.part_number is not None:
         item.part_number = payload.part_number.strip() or None
     if payload.unit_of_measure is not None:
-        item.unit_of_measure = payload.unit_of_measure.strip().lower()
+        base_unit = payload.unit_of_measure.strip().lower()
+        if base_unit != item.unit_of_measure.strip().lower():
+            assert_base_unit_can_change(db, item)
+            item.unit_of_measure = base_unit
+            if payload.whole_units_only is None:
+                item.whole_units_only = item.is_serialized or base_unit == "pcs"
+    is_serialized = item.is_serialized
+    if payload.is_serialized is not None and item.item_type != ItemType.SERVICE.value:
+        is_serialized = payload.is_serialized
+    if is_serialized and payload.whole_units_only is False:
+        raise ValidationDomainError(SERIALIZED_IS_WHOLE)
+    whole_units_only = is_serialized or (
+        payload.whole_units_only
+        if payload.whole_units_only is not None
+        else item.whole_units_only
+    )
+    if whole_units_only and not item.whole_units_only:
+        assert_can_be_whole(db, item)
+    item.whole_units_only = whole_units_only
     if payload.min_stock_threshold is not None:
         item.min_stock_threshold = payload.min_stock_threshold
     if payload.unit_cost is not None:
@@ -978,6 +1020,7 @@ def list_items_with_stock(
                 Category.parent.of_type(parent_category)
             ),
             contains_eager(InventoryItem.brand_ref),
+            selectinload(InventoryItem.units),
         )
     )
     if filters:
@@ -1045,6 +1088,8 @@ def to_item_out(item: InventoryItem) -> ItemOut:
         supplier=item.supplier,
         part_number=item.part_number,
         unit_of_measure=item.unit_of_measure,
+        whole_units_only=item.whole_units_only,
+        units=[ItemUnitOut.model_validate(unit) for unit in item.units],
         min_stock_threshold=item.min_stock_threshold,
         unit_cost=item.unit_cost,
         selling_price=item.selling_price,

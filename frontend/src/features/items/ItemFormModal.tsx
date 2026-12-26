@@ -40,6 +40,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
+import {
+  PackUnitsEditor,
+  packUnitDrafts,
+  savePackUnits,
+  type PackUnitDraft,
+} from "@/features/items/PackUnitsEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import type { QrItemPrefill } from "@/lib/qrItemParser";
@@ -75,6 +81,7 @@ interface ItemFormSaveInfo {
   receivedQuantity?: string;
   receiveError?: string;
   photoError?: string;
+  packUnitsError?: string;
 }
 
 interface ItemFormSubmitPayload {
@@ -178,6 +185,9 @@ export function ItemFormModal({
   const cloneBomAppliedRef = useRef<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [similarSavedNotice, setSimilarSavedNotice] = useState<string | null>(null);
+  const [packUnits, setPackUnits] = useState<PackUnitDraft[]>([]);
+  // null until the user decides; see wholeUnitsOnly.
+  const [wholeUnits, setWholeUnits] = useState<boolean | null>(null);
   const [similarAddedCount, setSimilarAddedCount] = useState(0);
   const [specRows, setSpecRows] = useState<Array<{ key: string; value: string }>>([]);
   const [withBom, setWithBom] = useState(false);
@@ -291,6 +301,17 @@ export function ItemFormModal({
   });
 
   const selectedType = watch("item_type");
+  const currentUnit = watch("unit_of_measure");
+  // Until the user decides: as the edited or cloned item, else whole for pcs (as the API does).
+  const sourceItem = existingItem ?? cloneFromItem;
+  const isSerialized = selectedType !== "service" && watch("is_serialized");
+  // A serial number is one whole unit.
+  const wholeUnitsOnly =
+    isSerialized ||
+    (wholeUnits ??
+      (sourceItem?.unit_of_measure === currentUnit
+        ? sourceItem.whole_units_only
+        : currentUnit === "pcs"));
   const skuField = register("sku");
 
   useEffect(() => {
@@ -468,6 +489,10 @@ export function ItemFormModal({
         }
         setSpecRows(preSpecs);
       }
+      setPackUnits(
+        packUnitDrafts(existingItem?.units ?? cloneFromItem?.units ?? [], !existingItem)
+      );
+      setWholeUnits(null);
       setWithBom(false);
       setBomInStockOnly(false);
       setInitialSerials([]);
@@ -512,6 +537,16 @@ export function ItemFormModal({
       return undefined;
     } catch (err) {
       return err instanceof Error ? err.message : "Could not save the photo";
+    }
+  };
+
+  /** Saves the pack units of a saved item; a failure is only reported, like the photo. */
+  const trySavePackUnits = async (itemId: string): Promise<string | undefined> => {
+    try {
+      await savePackUnits(itemId, existingItem?.units ?? [], packUnits);
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Could not save the pack units";
     }
   };
 
@@ -595,6 +630,7 @@ export function ItemFormModal({
             supplier: values.supplier || null,
             part_number: values.part_number || null,
             unit_of_measure: values.unit_of_measure,
+            whole_units_only: wholeUnitsOnly,
             min_stock_threshold: values.min_stock_threshold,
             ...(canSeeCosts
               ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
@@ -611,7 +647,12 @@ export function ItemFormModal({
             attributes,
           }),
         });
-        return { item: updated, isNew: false, photoError: await savePhoto(updated.id) };
+        return {
+          item: updated,
+          isNew: false,
+          photoError: await savePhoto(updated.id),
+          packUnitsError: await trySavePackUnits(updated.id),
+        };
       }
 
       const validBomLines = withBom
@@ -646,6 +687,7 @@ export function ItemFormModal({
           supplier: values.supplier || null,
           part_number: values.part_number || null,
           unit_of_measure: values.unit_of_measure,
+          whole_units_only: wholeUnitsOnly,
           min_stock_threshold: values.min_stock_threshold,
           ...(canSeeCosts
             ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
@@ -666,6 +708,7 @@ export function ItemFormModal({
       });
 
       const photoError = await savePhoto(created.id);
+      const packUnitsError = await trySavePackUnits(created.id);
 
       let barcodeLinked: string | undefined;
       let barcodeError: string | undefined;
@@ -722,6 +765,7 @@ export function ItemFormModal({
         receivedQuantity,
         receiveError,
         photoError,
+        packUnitsError,
         keepOpen,
       };
     },
@@ -758,6 +802,7 @@ export function ItemFormModal({
         if (info.barcodeError) notes.push(`QR note: ${info.barcodeError}`);
         if (info.receiveError) notes.push(`Stock note: ${info.receiveError}`);
         if (info.photoError) notes.push(`Photo not saved: ${info.photoError}`);
+        if (info.packUnitsError) notes.push(`Pack units not saved: ${info.packUnitsError}`);
         const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
         setSimilarSavedNotice(
           `Saved ${info.item.sku} (${info.item.name})${suffix}. Enter the next Item Code / SKU and Model / Part Number below.`
@@ -779,7 +824,6 @@ export function ItemFormModal({
 
   const isService = selectedType === "service";
   const isRecurring = watch("is_recurring");
-  const currentUnit = watch("unit_of_measure");
   const baseUnits = settingsQuery.data?.allowed_units ?? ["pcs", "m", "kg", "reel", "set"];
   const units = Array.from(
     new Set(
@@ -1221,6 +1265,26 @@ export function ItemFormModal({
               </>
             )}
           </div>
+
+          {!isService && (
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-input"
+                checked={wholeUnitsOnly}
+                disabled={isSerialized}
+                onChange={(e) => setWholeUnits(e.target.checked)}
+              />
+              Whole units only (no half {currentUnit})
+            </label>
+          )}
+
+          <PackUnitsEditor
+            baseUnit={currentUnit}
+            suggestions={[...new Set(["carton", "box", "dozen", "pack", ...units])]}
+            rows={packUnits}
+            onChange={setPackUnits}
+          />
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {canSeeCosts && (

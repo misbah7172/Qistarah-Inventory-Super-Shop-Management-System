@@ -9,6 +9,7 @@ import {
 } from "@/components/common/QuickAddSelects";
 import { formatCurrency, formatItemType } from "@/components/common/StockStatusBadge";
 import { ItemQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,6 +34,7 @@ import {
 } from "@/features/purchasing/AdvancePaymentFields";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { defaultUnit, lineFields, priceInUnit, type LineUnit } from "@/lib/units";
 import type {
   InventoryItem,
   ItemWithStock,
@@ -49,6 +51,8 @@ interface PoDraftLine {
   unit_of_measure: string;
   quantity_ordered: string;
   unit_cost: string;
+  /** Pack unit of the quantity and cost; none for the base unit. */
+  unit?: LineUnit;
 }
 
 interface PrefillLocationState {
@@ -115,6 +119,7 @@ export function CreatePurchaseOrderPage() {
       items.find((i) => i.id === selectedItemId) ??
       (createdItem?.id === selectedItemId ? createdItem : undefined);
     if (!item || lines.some((l) => l.item_id === item.id)) return;
+    const unit = defaultUnit(item.units, "buy");
     setLines((prev) => [
       ...prev,
       {
@@ -123,7 +128,8 @@ export function CreatePurchaseOrderPage() {
         item_name: item.name,
         unit_of_measure: item.unit_of_measure,
         quantity_ordered: "1",
-        unit_cost: item.unit_cost ?? "0",
+        unit_cost: priceInUnit(item.unit_cost ?? "0", null, unit),
+        unit,
       },
     ]);
     if (!supplierName.trim() && item.supplier) {
@@ -160,8 +166,14 @@ export function CreatePurchaseOrderPage() {
           submit_immediately: submitImmediately,
           items: lines.map((l) => ({
             item_id: l.item_id,
-            quantity_ordered: l.quantity_ordered,
-            ...(canSeeCosts ? { unit_cost: l.unit_cost || "0" } : {}),
+            ...lineFields(
+              {
+                unit: l.unit ?? null,
+                quantity: l.quantity_ordered,
+                price: canSeeCosts ? l.unit_cost || "0" : undefined,
+              },
+              { quantity: "quantity_ordered", price: "unit_cost" }
+            ),
           })),
           advance: submitImmediately && advanceOn ? advancePayload(advance) : null,
         }),
@@ -317,6 +329,9 @@ export function CreatePurchaseOrderPage() {
               ) : (
                 lines.map((l) => {
                   const lineTotal = Number(l.quantity_ordered || 0) * Number(l.unit_cost || 0);
+                  const item =
+                    items.find((i) => i.id === l.item_id) ??
+                    (createdItem?.id === l.item_id ? createdItem : undefined);
                   return (
                     <TableRow key={l.item_id}>
                       <TableCell>
@@ -329,7 +344,7 @@ export function CreatePurchaseOrderPage() {
                         <Input
                           type="number"
                           min="0"
-                          step={l.unit_of_measure === "pcs" ? "1" : "any"}
+                          step={item?.whole_units_only && !l.unit ? "1" : "any"}
                           className="text-right font-mono"
                           value={l.quantity_ordered}
                           onChange={(e) =>
@@ -337,6 +352,25 @@ export function CreatePurchaseOrderPage() {
                               prev.map((x) =>
                                 x.item_id === l.item_id
                                   ? { ...x, quantity_ordered: e.target.value }
+                                  : x
+                              )
+                            )
+                          }
+                        />
+                        <UnitPicker
+                          units={item?.units}
+                          baseUnit={l.unit_of_measure}
+                          value={l.unit ?? null}
+                          quantity={l.quantity_ordered}
+                          onChange={(unit) =>
+                            setLines((prev) =>
+                              prev.map((x) =>
+                                x.item_id === l.item_id
+                                  ? {
+                                      ...x,
+                                      unit,
+                                      unit_cost: priceInUnit(x.unit_cost, x.unit ?? null, unit),
+                                    }
                                   : x
                               )
                             )

@@ -850,7 +850,7 @@ export function StockAdjustmentsPage() {
                                   type="number"
                                   min="0"
                                   step={
-                                    item.is_serialized || item.unit_of_measure === "pcs"
+                                    item.is_serialized || item.whole_units_only
                                       ? "1"
                                       : "any"
                                   }
@@ -897,7 +897,7 @@ export function StockAdjustmentsPage() {
                               <Input
                                 type="number"
                                 step={
-                                  item.is_serialized || item.unit_of_measure === "pcs"
+                                  item.is_serialized || item.whole_units_only
                                     ? "1"
                                     : "any"
                                 }

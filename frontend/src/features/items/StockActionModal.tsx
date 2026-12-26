@@ -234,7 +234,7 @@ export function StockActionModal({
               <Input
                 id="quantity"
                 type="number"
-                step={item.unit_of_measure === "pcs" ? "1" : "any"}
+                step={item.whole_units_only ? "1" : "any"}
                 min="0"
                 {...register("quantity")}
               />

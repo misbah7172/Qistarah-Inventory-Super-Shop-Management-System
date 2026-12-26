@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, SQLAlchemyError
 
 from app.api.accounting import router as accounting_router
 from app.api.assemblies import router as assemblies_router
@@ -103,6 +103,13 @@ def create_app() -> FastAPI:
         if exc.code is not None:
             content["code"] = exc.code
         return JSONResponse(status_code=exc.status_code, content=content)
+
+    @app.exception_handler(DataError)
+    async def handle_too_large_number(_request: Request, exc: DataError) -> JSONResponse:
+        """A sum that does not fit its column (the lines were checked one by one)."""
+        if getattr(exc.orig, "sqlstate", None) != "22003":  # numeric_value_out_of_range
+            raise exc
+        return JSONResponse(status_code=422, content={"detail": "An amount is too large"})
 
     app.include_router(health_router, prefix="/api")
     app.include_router(auth_router, prefix="/api")

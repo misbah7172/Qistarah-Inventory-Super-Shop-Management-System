@@ -122,6 +122,35 @@ Use this when one product comes in several versions, for example a pan in 20, 24
 
 You can make up to 100 new versions at a time. The item page shows all versions under **Variants**.
 
+### Pack Units (carton, box, dozen)
+Do you buy or sell an item in cartons but count it in pieces? Add a pack unit.
+
+1. Click **Edit** on the item and then **Add Pack Unit**.
+2. Fill in the line, for example **1 carton = 12 pcs**.
+3. Tick **Use when buying** to start purchase order lines in cartons. Tick **Use when selling** for sales lines.
+4. Click **Save**.
+
+The unit list now appears under the quantity on purchase orders, receiving, bills, quotations, invoices, Quick Sale, returns and transfers. Items without pack units look the same as before.
+
+**Example:** you order **2 carton** at **1,000.00** each.
+- The line total is 2,000.00. Below the quantity you see **= 24 pcs**.
+- When the goods arrive, receive **2 carton**, or change the unit to pcs and type **24**. Stock goes up by 24 pieces.
+- The print shows **2 carton (24 pcs)** and the price of one carton.
+- You can sell 1 carton, 5 pieces or half a carton (0.5) from that stock.
+
+Good to know:
+- Stock is always counted in the base unit (pieces).
+- If a carton changes from 12 to 10 pieces, edit the number. Only new documents use it; old documents and open orders keep 12.
+- A pack unit that is already on a document cannot be deleted. Untick **In use** instead.
+- The base unit cannot be changed once the item has stock history, documents or pack units. Make a new item instead.
+- **Whole units only** stops half pieces. It is on for items counted in pcs. Turn it off for things you cut or weigh. Items with serial numbers are always counted in whole units. You can switch it on only when no open order, draft or transfer has a part unit; the message names them.
+- One piece of a 1,000.00 carton costs 83.3333, so a few poisha of rounding can appear in **Purchase Price Variance** when a carton bill is posted. This is normal. The vendor's balance is the exact total of the bill, so check that total against the vendor's paper.
+- If an order in cartons arrives in odd parts (say 7 and 5 pieces), the bill has one line per receipt, and each line is rounded. Then a bill for 100,000.00 can come to 99,999.36. To bill the exact amount, bill whole cartons, or enter the bill from the order before the goods arrive.
+- The cost of one piece has 4 decimals. For very cheap goods in big packs (1,000 screws for 0.04) that is not enough, and orders, receipts and bills refuse the price. Count such an item in a larger base unit, for example packs of 100.
+- Two people can edit an item at the same time. If someone else changed the size of a pack while you had the form open, your change is refused. Open the item again.
+- When a customer or vendor return uses the original price, leave the price empty. The credit is then exactly what was billed.
+- A vendor return credits one bill line at a time. If the message says "Only 12 left on this bill line; split the return", enter a second line for the rest.
+
 ### Item Status
 Click **Edit** to change the status:
 - **Active:** normal.

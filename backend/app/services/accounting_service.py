@@ -988,8 +988,12 @@ def create_and_post_journal_entry(
     if reversed_entry_id is not None:
         # Central guard: a journal can be reversed only once and only while POSTED,
         # whichever document workflow triggers the reversal.
+        db.flush()
         reversed_original = db.scalar(
-            select(JournalEntry).where(JournalEntry.id == reversed_entry_id).with_for_update()
+            select(JournalEntry)
+            .where(JournalEntry.id == reversed_entry_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if reversed_original is None:
             raise NotFoundError("Journal entry being reversed was not found")
@@ -1005,11 +1009,15 @@ def create_and_post_journal_entry(
 
     account_ids = sorted({line_in.account_id for line_in in lines}, key=str)
     locked_accounts: dict[uuid.UUID, Account] = {}
+    # Read again under the lock: callers have often loaded an account already, and adding to an
+    # old balance would lose a posting that was committed since.
+    db.flush()
     for locked_acc in db.scalars(
         select(Account)
         .where(Account.id.in_(account_ids))
         .order_by(Account.id.asc())
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all():
         locked_accounts[locked_acc.id] = locked_acc
 
@@ -1244,6 +1252,7 @@ def post_draft_journal_entry(
             .where(Account.id.in_(account_ids))
             .order_by(Account.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     }
     for ln in je.lines:

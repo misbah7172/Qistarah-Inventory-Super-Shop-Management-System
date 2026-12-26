@@ -31,7 +31,13 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
-import { SalesLineEditor, type SalesDraftLine } from "@/features/sales/SalesLineEditor";
+import {
+  SalesLineEditor,
+  newSalesLine,
+  salesLineBody,
+  savedSalesLine,
+  type SalesDraftLine,
+} from "@/features/sales/SalesLineEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import type {
@@ -111,7 +117,6 @@ export function QuotationsPage() {
   const allItems = itemsQuery.data?.items ?? [];
 
   const openCreate = (presetCustomerId = "") => {
-    const first = allItems[0];
     setEditing(null);
     setCustomerId(presetCustomerId);
     setLocationId(locationsQuery.data?.[0]?.id ?? "");
@@ -119,17 +124,7 @@ export function QuotationsPage() {
     setValidUntil("");
     setTerms("");
     setNotes("");
-    setLines([
-      {
-        key: `q-${Date.now()}`,
-        item_id: first?.id ?? "",
-        description: first ? `${first.sku} - ${first.name}` : "",
-        quantity: "1",
-        unit_price: first?.selling_price ?? first?.unit_cost ?? "0.00",
-        discount_percent: "0",
-        serials_csv: "",
-      },
-    ]);
+    setLines([newSalesLine(`q-${Date.now()}`, allItems[0])]);
     setFormOpen(true);
   };
 
@@ -150,17 +145,7 @@ export function QuotationsPage() {
     setValidUntil(q.valid_until ?? "");
     setTerms(q.terms ?? "");
     setNotes(q.notes ?? "");
-    setLines(
-      q.lines.map((ln) => ({
-        key: ln.id,
-        item_id: ln.item_id,
-        description: ln.description,
-        quantity: ln.quantity,
-        unit_price: ln.unit_price,
-        discount_percent: ln.discount_percent,
-        serials_csv: "",
-      }))
-    );
+    setLines(q.lines.map(savedSalesLine));
     setFormOpen(true);
   };
 
@@ -180,13 +165,7 @@ export function QuotationsPage() {
         valid_until: validUntil || null,
         terms: terms.trim() || null,
         notes: notes.trim() || null,
-        lines: lines.map((l) => ({
-          item_id: l.item_id,
-          description: l.description.trim() || null,
-          quantity: l.quantity,
-          unit_price: l.unit_price,
-          discount_percent: l.discount_percent || "0",
-        })),
+        lines: lines.map(salesLineBody),
       };
       if (editing) {
         return apiRequest<QuotationOut>(`/sales/quotations/${editing.id}`, {

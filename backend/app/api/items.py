@@ -1,7 +1,7 @@
 """Inventory item catalogue routes."""
 
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
@@ -28,6 +28,7 @@ from app.schemas.catalogue import (
     VariantPreviewRequest,
 )
 from app.schemas.common import PaginatedResponse
+from app.schemas.units import ItemUnitCreateRequest, ItemUnitOut, ItemUnitUpdateRequest
 from app.services.catalogue_service import (
     create_item,
     delete_item,
@@ -41,6 +42,13 @@ from app.services.item_image_service import (
     get_item_image_file,
     remove_item_image,
     set_item_image,
+)
+from app.services.unit_service import (
+    create_item_unit,
+    delete_item_unit,
+    list_item_units,
+    units_of_items,
+    update_item_unit,
 )
 from app.services.variant_service import generate_variants, preview_variants
 
@@ -256,6 +264,19 @@ def item_suggestions_endpoint(
     return get_item_suggestions(db)
 
 
+@router.get("/units", response_model=dict[uuid.UUID, list[ItemUnitOut]])
+def units_of_items_endpoint(
+    item_id: Annotated[list[uuid.UUID], Query(min_length=1, max_length=100)],
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[uuid.UUID, list[ItemUnitOut]]:
+    """Pack units of up to 100 items, for the lines of a document. Every id gets a list."""
+    units: dict[uuid.UUID, list[ItemUnitOut]] = {i: [] for i in item_id}
+    for unit in units_of_items(db, item_id):
+        units[unit.item_id].append(ItemUnitOut.model_validate(unit))
+    return units
+
+
 @router.get("/{item_id}", response_model=ItemWithStockOut)
 def get_item_endpoint(
     item_id: uuid.UUID,
@@ -293,6 +314,53 @@ def delete_item_endpoint(
     if force and not has_permission(current_user, "items:force_delete"):
         raise ForbiddenError("Only administrators can force-delete referenced items")
     delete_item(db, item_id, actor_id=current_user.id, force=force)
+
+
+@router.get("/{item_id}/units", response_model=list[ItemUnitOut])
+def list_item_units_endpoint(
+    item_id: uuid.UUID,
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[ItemUnitOut]:
+    """Pack units only: the base unit is the item's ``unit_of_measure``."""
+    return [ItemUnitOut.model_validate(unit) for unit in list_item_units(db, item_id)]
+
+
+@router.post(
+    "/{item_id}/units", response_model=ItemUnitOut, status_code=status.HTTP_201_CREATED
+)
+def create_item_unit_endpoint(
+    item_id: uuid.UUID,
+    payload: ItemUnitCreateRequest,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ItemUnitOut:
+    return ItemUnitOut.model_validate(
+        create_item_unit(db, item_id, payload, actor_id=current_user.id)
+    )
+
+
+@router.patch("/{item_id}/units/{unit_id}", response_model=ItemUnitOut)
+def update_item_unit_endpoint(
+    item_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    payload: ItemUnitUpdateRequest,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ItemUnitOut:
+    return ItemUnitOut.model_validate(
+        update_item_unit(db, item_id, unit_id, payload, actor_id=current_user.id)
+    )
+
+
+@router.delete("/{item_id}/units/{unit_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_item_unit_endpoint(
+    item_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> None:
+    delete_item_unit(db, item_id, unit_id, actor_id=current_user.id)
 
 
 @router.put("/{item_id}/image", response_model=ItemOut)

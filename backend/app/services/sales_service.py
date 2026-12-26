@@ -102,10 +102,19 @@ from app.services.inventory_service import (
     pick_in_stock_serials_for_location,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    KeptUnits,
+    LineEntry,
+    hold_items,
+    kept_unit,
+    kept_units,
+    price_out,
+    resolve_entry,
+    with_price,
+)
 
 
 def _resolve_customer(db: Session, customer_id: uuid.UUID) -> Recipient:
@@ -185,18 +194,12 @@ def _compute_invoice_balance_due(inv: SalesInvoice) -> Decimal:
 def _compute_line_pricing(
     *,
     item: InventoryItem,
-    quantity: Decimal,
-    raw_unit_price: Decimal | None,
+    line_sub: Decimal,
     discount_percent: Decimal,
     raw_discount_amount: Decimal | None,
     raw_description: str | None,
-) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal, str]:
-    unit_price = (
-        quantize_cost(raw_unit_price)
-        if raw_unit_price is not None
-        else quantize_cost(item.selling_price or item.unit_cost or Decimal("0"))
-    )
-    line_sub = quantize_money(quantity * unit_price)
+) -> tuple[Decimal, Decimal, Decimal, str]:
+    """Discount, net total and description of a line whose gross is ``line_sub``."""
     if raw_discount_amount is not None:
         disc_amt = quantize_money(raw_discount_amount)
         disc_pct = (
@@ -219,7 +222,25 @@ def _compute_line_pricing(
         if raw_description and raw_description.strip()
         else f"{item.sku} - {item.name}"
     )
-    return unit_price, disc_pct, disc_amt, line_sub, line_total, desc
+    return disc_pct, disc_amt, line_total, desc
+
+
+def _default_sales_price(item: InventoryItem) -> Decimal:
+    return item.selling_price or item.unit_cost or Decimal("0")
+
+
+def _enter_sales_line(
+    db: Session, item: InventoryItem, ln_in: SalesLineInput, kept: KeptUnits
+) -> LineEntry:
+    return resolve_entry(
+        db,
+        item,
+        quantity=ln_in.quantity,
+        price=ln_in.unit_price,
+        entry=ln_in.entry,
+        default_base_price=_default_sales_price(item),
+        sources=(kept_unit(kept, item.id, ln_in.entry),),
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -402,6 +423,7 @@ def _to_quotation_out(
                 discount_amount=ln.discount_amount,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
+                entry=price_out(ln),
             )
             for ln in q.lines
         ],
@@ -457,22 +479,23 @@ def list_quotations(
 
 
 def _build_quotation_lines(
-    db: Session, raw_lines: list[SalesLineInput]
+    db: Session, raw_lines: list[SalesLineInput], kept: KeptUnits | None = None
 ) -> tuple[list[QuotationLine], Decimal, Decimal, Decimal]:
     lines: list[QuotationLine] = []
     subtotal = Decimal("0")
     disc_total = Decimal("0")
     net_total = Decimal("0")
 
+    hold_items(db, (ln_in.item_id for ln_in in raw_lines))
     for idx, ln_in in enumerate(raw_lines, start=1):
         item = db.get(InventoryItem, ln_in.item_id)
         if item is None or item.is_archived:
             raise NotFoundError(f"Active inventory item {ln_in.item_id} not found")
-        validate_quantity_for_item(item, ln_in.quantity)
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        entered = _enter_sales_line(db, item, ln_in, kept or {})
+        l_sub = entered.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=item,
-            quantity=ln_in.quantity,
-            raw_unit_price=ln_in.unit_price,
+            line_sub=l_sub,
             discount_percent=ln_in.discount_percent,
             raw_discount_amount=ln_in.discount_amount,
             raw_description=ln_in.description,
@@ -485,8 +508,9 @@ def _build_quotation_lines(
                 line_no=idx,
                 item_id=item.id,
                 description=desc,
-                quantity=ln_in.quantity,
-                unit_price=unit_price,
+                quantity=entered.quantity,
+                unit_price=entered.unit_price,
+                **entered.columns("entered_unit_price"),
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
@@ -579,9 +603,10 @@ def update_quotation(
     if payload.lines is not None:
         if q.status in {QuotationStatus.CANCELLED.value, QuotationStatus.EXPIRED.value}:
             raise ConflictError(f"Cannot edit lines on a '{q.status}' quotation")
+        kept = kept_units(q.lines)
         q.lines.clear()
         db.flush()
-        new_lines, sub, disc, tot = _build_quotation_lines(db, payload.lines)
+        new_lines, sub, disc, tot = _build_quotation_lines(db, payload.lines, kept)
         q.lines.extend(new_lines)
         q.subtotal = sub
         q.discount_total = disc
@@ -603,7 +628,12 @@ def delete_quotation(
     db: Session, quotation_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
-    q = db.get(Quotation, quotation_id)
+    q = db.scalar(
+        select(Quotation)
+        .where(Quotation.id == quotation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if q is None:
         raise NotFoundError("Quotation not found")
     if q.converted_invoice_id is not None or q.status == QuotationStatus.CONVERTED.value:
@@ -686,6 +716,10 @@ def convert_quotation_to_invoice(
             description=ql.description,
             quantity=ql.quantity,
             unit_price=ql.unit_price,
+            entered_unit_code=ql.entered_unit_code,
+            unit_factor=ql.unit_factor,
+            entered_quantity=ql.entered_quantity,
+            entered_unit_price=ql.entered_unit_price,
             discount_percent=ql.discount_percent,
             discount_amount=ql.discount_amount,
             line_subtotal=ql.line_subtotal,
@@ -851,6 +885,7 @@ def get_sales_invoice_detail(
                 discount_amount=ln.discount_amount,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
+                entry=price_out(ln),
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
@@ -888,22 +923,23 @@ def list_sales_invoices(
 
 
 def _build_invoice_lines(
-    db: Session, raw_lines: list[InvoiceLineInput]
+    db: Session, raw_lines: list[InvoiceLineInput], kept: KeptUnits | None = None
 ) -> tuple[list[SalesInvoiceLine], Decimal, Decimal, Decimal]:
     lines: list[SalesInvoiceLine] = []
     subtotal = Decimal("0")
     disc_total = Decimal("0")
     net_total = Decimal("0")
 
+    hold_items(db, (ln_in.item_id for ln_in in raw_lines))
     for idx, ln_in in enumerate(raw_lines, start=1):
         item = db.get(InventoryItem, ln_in.item_id)
         if item is None or item.is_archived:
             raise NotFoundError(f"Active inventory item {ln_in.item_id} not found")
-        validate_quantity_for_item(item, ln_in.quantity)
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        entered = _enter_sales_line(db, item, ln_in, kept or {})
+        l_sub = entered.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=item,
-            quantity=ln_in.quantity,
-            raw_unit_price=ln_in.unit_price,
+            line_sub=l_sub,
             discount_percent=ln_in.discount_percent,
             raw_discount_amount=ln_in.discount_amount,
             raw_description=ln_in.description,
@@ -916,8 +952,9 @@ def _build_invoice_lines(
                 line_no=idx,
                 item_id=item.id,
                 description=desc,
-                quantity=ln_in.quantity,
-                unit_price=unit_price,
+                quantity=entered.quantity,
+                unit_price=entered.unit_price,
+                **entered.columns("entered_unit_price"),
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
@@ -1418,10 +1455,16 @@ def create_invoice_from_shipment(
             if (ov and ov.unit_price is not None)
             else (si.unit_price if si.unit_price is not None else si.item.selling_price)
         )
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        # Shipments are counted in the base unit.
+        shipped = with_price(
+            LineEntry(si.quantity, Decimal("0"), Decimal("0")),
+            raw_price,
+            default_base_price=_default_sales_price(si.item),
+        )
+        l_sub = shipped.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=si.item,
-            quantity=si.quantity,
-            raw_unit_price=raw_price,
+            line_sub=l_sub,
             discount_percent=ov.discount_percent if ov else Decimal("0"),
             raw_discount_amount=ov.discount_amount if ov else None,
             raw_description=ov.description if ov else si.notes,
@@ -1436,7 +1479,7 @@ def create_invoice_from_shipment(
                 shipment_item_id=si.id,
                 description=desc,
                 quantity=si.quantity,
-                unit_price=unit_price,
+                unit_price=shipped.unit_price,
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
@@ -1546,9 +1589,10 @@ def update_draft_sales_invoice(
     if payload.lines is not None:
         if inv.shipment_id is not None:
             raise ConflictError("Cannot replace line items on a shipment-linked invoice draft")
+        kept = kept_units(inv.lines)
         inv.lines.clear()
         db.flush()
-        new_lines, sub, disc, tot = _build_invoice_lines(db, payload.lines)
+        new_lines, sub, disc, tot = _build_invoice_lines(db, payload.lines, kept)
         inv.lines.extend(new_lines)
         inv.subtotal = sub
         inv.discount_total = disc
@@ -1570,7 +1614,12 @@ def delete_draft_sales_invoice(
     db: Session, invoice_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
-    inv = db.get(SalesInvoice, invoice_id)
+    inv = db.scalar(
+        select(SalesInvoice)
+        .where(SalesInvoice.id == invoice_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
     if inv.status != SalesInvoiceStatus.DRAFT.value:

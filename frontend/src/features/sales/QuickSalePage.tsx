@@ -9,6 +9,7 @@ import {
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,15 @@ import {
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import {
+  baseQuantity,
+  defaultUnit,
+  formatQuantity,
+  lineFields,
+  priceInUnit,
+  typedPrice,
+  type LineUnit,
+} from "@/lib/units";
 import { printElementInIframe } from "@/lib/printHtml";
 import type {
   Account,
@@ -46,8 +56,10 @@ import type {
 
 interface CartLine {
   item: ItemWithStock;
+  /** Quantity and price in `unit`. */
   quantity: number;
   unit_price: string;
+  unit: LineUnit;
   serials: string;
 }
 
@@ -63,7 +75,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export function QuickSalePage() {
   const { hasPermission } = useAuth();
-  const { symbol } = useCurrency();
+  const { symbol, companyName } = useCurrency();
   const queryClient = useQueryClient();
   const money = (v: string | number) => formatCurrency(String(v), symbol);
   const canSell = hasPermission("sales:post");
@@ -122,7 +134,9 @@ export function QuickSalePage() {
       if (idx >= 0) {
         return c.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
       }
-      return [...c, { item, quantity: 1, unit_price: item.selling_price ?? "0", serials: "" }];
+      const unit = defaultUnit(item.units, "sell");
+      const unit_price = priceInUnit(item.selling_price ?? "0", null, unit);
+      return [...c, { item, quantity: 1, unit_price, unit, serials: "" }];
     });
     setSearch("");
     setScanError("");
@@ -149,7 +163,7 @@ export function QuickSalePage() {
   const serialProblems = cart.filter(
     (l) =>
       l.item.is_serialized &&
-      l.serials.split(/[\s,;]+/).filter(Boolean).length !== l.quantity
+      l.serials.split(/[\s,;]+/).filter(Boolean).length !== baseQuantity(l.quantity, l.unit)
   );
 
   const saleMut = useMutation<QuickSaleOut, ApiError>({
@@ -166,8 +180,10 @@ export function QuickSalePage() {
           reference_number: reference.trim() || null,
           lines: cart.map((l) => ({
             item_id: l.item.id,
-            quantity: String(l.quantity),
-            unit_price: l.unit_price || "0",
+            ...lineFields(
+              { unit: l.unit, quantity: String(l.quantity), price: l.unit_price || "0" },
+              { quantity: "quantity", price: "unit_price" }
+            ),
             serial_numbers: l.item.is_serialized
               ? l.serials.split(/[\s,;]+/).filter(Boolean)
               : [],
@@ -290,7 +306,7 @@ export function QuickSalePage() {
                       {l.item.is_serialized && (
                         <Input
                           className="mt-1 h-8 text-xs"
-                          placeholder={`${l.quantity} serial number(s), comma separated`}
+                          placeholder={`${baseQuantity(l.quantity, l.unit)} serial number(s), comma separated`}
                           value={l.serials}
                           onChange={(e) => updateLine(idx, { serials: e.target.value })}
                         />
@@ -327,6 +343,18 @@ export function QuickSalePage() {
                           <Plus className="h-3 w-3" />
                         </Button>
                       </div>
+                      <UnitPicker
+                        units={l.item.units}
+                        baseUnit={l.item.unit_of_measure}
+                        value={l.unit}
+                        quantity={l.quantity}
+                        onChange={(unit) =>
+                          updateLine(idx, {
+                            unit,
+                            unit_price: priceInUnit(l.unit_price, l.unit, unit),
+                          })
+                        }
+                      />
                     </TableCell>
                     <TableCell>
                       <Input
@@ -473,7 +501,7 @@ export function QuickSalePage() {
           {receipt && (
             <div ref={receiptRef} className="space-y-3 font-mono text-sm">
               <div className="text-center">
-                <div className="font-bold">Qistarah Tech</div>
+                <div className="font-bold">{companyName}</div>
                 <div>Sales Receipt</div>
                 <div className="text-xs">
                   {receipt.invoice.invoice_number} · {receipt.payment.payment_number}
@@ -489,7 +517,8 @@ export function QuickSalePage() {
                       <td className="py-0.5">
                         {l.item_name}
                         <div className="text-[10px] opacity-70">
-                          {Number(l.quantity)} x {money(l.unit_price)}
+                          {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
+                          {money(typedPrice(l.unit_price, l.entry) ?? "0")}
                         </div>
                       </td>
                       <td className="text-right align-top">{money(l.line_total)}</td>

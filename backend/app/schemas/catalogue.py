@@ -17,6 +17,7 @@ from pydantic import (
 
 from app.domain.enums import ItemStatus, ItemType, LocationType, VariantAxis
 from app.domain.text import clean_name
+from app.schemas.units import ItemUnitOut
 
 HS_CODE_RE = re.compile(r"[A-Z0-9.]{1,16}")
 
@@ -202,6 +203,8 @@ class ItemCreateRequest(CatalogueRequest):
     supplier: str | None = Field(default=None, max_length=128)
     part_number: str | None = Field(default=None, max_length=128)
     unit_of_measure: str = Field(default="pcs", min_length=1, max_length=24)
+    # Left out: true for pcs, false for other units.
+    whole_units_only: bool | None = None
     min_stock_threshold: Price = Decimal("0")
     unit_cost: Price = Decimal("0")
     selling_price: Price | None = None
@@ -231,6 +234,7 @@ class ItemUpdateRequest(CatalogueRequest):
     supplier: str | None = Field(default=None, max_length=128)
     part_number: str | None = Field(default=None, max_length=128)
     unit_of_measure: str | None = Field(default=None, min_length=1, max_length=24)
+    whole_units_only: bool | None = None
     min_stock_threshold: Price | None = None
     unit_cost: Price | None = None
     selling_price: Price | None = None
@@ -267,6 +271,9 @@ class ItemOut(BaseModel):
     supplier: str | None
     part_number: str | None
     unit_of_measure: str
+    whole_units_only: bool = True
+    # Pack units (the base unit is not listed), including switched-off ones.
+    units: list[ItemUnitOut] = Field(default_factory=list)
     min_stock_threshold: Decimal
     unit_cost: Decimal | None
     selling_price: Decimal | None = None

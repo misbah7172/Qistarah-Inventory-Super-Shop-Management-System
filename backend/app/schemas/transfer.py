@@ -4,13 +4,21 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.units import UnitQuantityIn, UnitQuantityOut, check_one_form
 
 
 class StockTransferLineCreate(BaseModel):
     item_id: uuid.UUID
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "StockTransferLineCreate":
+        check_one_form(self, "quantity")
+        return self
 
 
 class StockTransferCreateRequest(BaseModel):
@@ -24,8 +32,14 @@ class StockTransferCreateRequest(BaseModel):
 
 class StockTransferReceiveLineInput(BaseModel):
     transfer_line_id: uuid.UUID
-    quantity_received: Decimal = Field(gt=Decimal("0"))
+    quantity_received: Decimal | None = Field(default=None, gt=Decimal("0"))
+    entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "StockTransferReceiveLineInput":
+        check_one_form(self, "quantity_received")
+        return self
 
 
 class StockTransferReceiveRequest(BaseModel):
@@ -54,6 +68,7 @@ class StockTransferLineOut(BaseModel):
     quantity_received: Decimal
     quantity_shortfall: Decimal
     quantity_remaining: Decimal
+    entry: UnitQuantityOut | None = None
     unit_cost: Decimal | None
     line_dispatched_value: Decimal | None
     requested_serials: list[str]
@@ -69,7 +84,9 @@ class StockTransferReceiptLineOut(BaseModel):
     item_id: uuid.UUID
     item_sku: str
     item_name: str
+    unit_of_measure: str = ""
     quantity_received: Decimal
+    entry: UnitQuantityOut | None = None
     unit_cost: Decimal | None
     received_serials: list[str]
     stock_movement_id: uuid.UUID | None = None

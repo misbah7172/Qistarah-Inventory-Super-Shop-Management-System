@@ -10,6 +10,7 @@ import {
   ItemQuickAddSelect,
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { lineFields, priceInUnit, type LineUnit } from "@/lib/units";
 import type {
   Account,
   CustomerSummary,
@@ -82,6 +84,8 @@ interface DraftLine {
   credit: string;
   quantity: string;
   unit_price: string;
+  /** Unit of the quantity and price (sales lines). */
+  unit: LineUnit;
 }
 
 const emptyLine = (): DraftLine => ({
@@ -92,6 +96,7 @@ const emptyLine = (): DraftLine => ({
   credit: "",
   quantity: "1",
   unit_price: "",
+  unit: null,
 });
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -213,8 +218,10 @@ export function RecurringPage() {
       lines: used.map((l) => ({
         item_id: l.item_id,
         description: l.description.trim() || null,
-        quantity: l.quantity || "1",
-        unit_price: l.unit_price || null,
+        ...lineFields(
+          { unit: l.unit, quantity: l.quantity || "1", price: l.unit_price || null },
+          { quantity: "quantity", price: "unit_price" }
+        ),
       })),
     };
   };
@@ -614,7 +621,7 @@ export function RecurringPage() {
                     {ttype === "sales_invoice" ? (
                       <ItemQuickAddSelect
                         value={ln.item_id}
-                        onChange={(v) => setLine(idx, { item_id: v })}
+                        onChange={(v) => setLine(idx, { item_id: v, unit: null })}
                       >
                         <option value="">Select item...</option>
                         {(itemsQuery.data?.items ?? []).map((it) => (
@@ -674,6 +681,26 @@ export function RecurringPage() {
                           value={ln.quantity}
                           onChange={(e) => setLine(idx, { quantity: e.target.value })}
                         />
+                        {ttype === "sales_invoice" && (
+                          <UnitPicker
+                            units={
+                              (itemsQuery.data?.items ?? []).find((it) => it.id === ln.item_id)
+                                ?.units
+                            }
+                            baseUnit={
+                              (itemsQuery.data?.items ?? []).find((it) => it.id === ln.item_id)
+                                ?.unit_of_measure ?? ""
+                            }
+                            value={ln.unit}
+                            quantity={ln.quantity}
+                            onChange={(unit) =>
+                              setLine(idx, {
+                                unit,
+                                unit_price: priceInUnit(ln.unit_price, ln.unit, unit),
+                              })
+                            }
+                          />
+                        )}
                       </TableCell>
                       <TableCell>
                         <Input

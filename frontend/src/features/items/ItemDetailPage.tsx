@@ -92,6 +92,7 @@ export function ItemDetailPage() {
     name: string;
     isNew: boolean;
     photoError?: string;
+    packUnitsError?: string;
   } | null>(null);
   const [stockModal, setStockModal] = useState<{
     open: boolean;
@@ -281,7 +282,9 @@ export function ItemDetailPage() {
 
       {savedBanner && (
         <Alert
-          variant={savedBanner.photoError ? "warning" : "success"}
+          variant={
+            savedBanner.photoError || savedBanner.packUnitsError ? "warning" : "success"
+          }
           className="flex flex-wrap items-center justify-between gap-2"
         >
           <span>
@@ -289,6 +292,8 @@ export function ItemDetailPage() {
               ? `Created cloned item ${savedBanner.sku} (${savedBanner.name}).`
               : `Updated item ${savedBanner.sku}.`}
             {savedBanner.photoError && ` Photo not saved: ${savedBanner.photoError}`}
+            {savedBanner.packUnitsError &&
+              ` Pack units not saved: ${savedBanner.packUnitsError}`}
           </span>
           {savedBanner.isNew && savedBanner.id && (
             <Link
@@ -299,6 +304,16 @@ export function ItemDetailPage() {
             </Link>
           )}
         </Alert>
+      )}
+
+      {item.units.some((u) => u.is_active) && (
+        <p className="text-sm text-muted-foreground">
+          Pack units:{" "}
+          {item.units
+            .filter((u) => u.is_active)
+            .map((u) => `1 ${u.unit_code} = ${formatNumber(u.factor_to_base)} ${item.unit_of_measure}`)
+            .join(", ")}
+        </p>
       )}
 
       {isService ? (
@@ -848,6 +863,7 @@ export function ItemDetailPage() {
             name: info.item.name,
             isNew: info.isNew,
             photoError: info.photoError,
+            packUnitsError: info.packUnitsError,
           })
         }
       />

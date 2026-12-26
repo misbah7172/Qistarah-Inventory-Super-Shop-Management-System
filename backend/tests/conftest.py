@@ -161,7 +161,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "stock_transfer_receipt_lines, stock_transfer_receipts, "
                 "stock_transfer_lines, stock_transfers, "
                 "stock_adjustment_lines, stock_adjustments, "
-                "stock_movements, inventory_balances, inventory_items, "
+                "stock_movements, inventory_balances, item_units, inventory_items, "
                 "categories, brands, item_variant_groups, item_images, "
                 "audit_logs, user_sessions, login_attempts, users, "
                 "role_permissions, roles "

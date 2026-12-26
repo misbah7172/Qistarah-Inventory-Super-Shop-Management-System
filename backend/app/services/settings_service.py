@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationDomainError
 from app.domain.permissions import has_permission
 from app.models.auth import User
-from app.models.catalogue import InventoryItem
+from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.settings import AuditLog, SystemSetting
 from app.schemas.settings import AuditLogOut, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
@@ -194,6 +194,17 @@ def remove_allowed_unit(
     if in_use_sku is not None:
         raise ConflictError(
             f"Unit '{clean}' is currently used by item '{in_use_sku}' and cannot be removed"
+        )
+
+    pack_sku = db.scalar(
+        select(InventoryItem.sku)
+        .join(ItemUnit, ItemUnit.item_id == InventoryItem.id)
+        .where(ItemUnit.unit_code == clean)
+        .limit(1)
+    )
+    if pack_sku is not None:
+        raise ConflictError(
+            f"Unit '{clean}' is a pack unit of item '{pack_sku}' and cannot be removed"
         )
 
     settings = get_system_settings(db)

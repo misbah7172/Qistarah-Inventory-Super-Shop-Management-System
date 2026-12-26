@@ -50,6 +50,7 @@ from app.schemas.sales import SalesInvoiceCreateRequest
 from app.services.audit_service import record_audit
 from app.services.branch_guard import assert_record_in_scope, branch_codes
 from app.services.branch_service import resolve_user_branch_access
+from app.services.unit_service import hold_items
 
 # Permission needed to create each kind of draft (checked when saving a template and
 # when an interactive user triggers generation).
@@ -176,9 +177,19 @@ def _build_request(
     raise ValidationDomainError(f"Unsupported template type '{template_type}'")
 
 
-def _normalise_payload(template_type: str, payload: dict[str, Any], start: date) -> dict[str, Any]:
+def _normalise_payload(
+    db: Session, template_type: str, payload: dict[str, Any], start: date
+) -> dict[str, Any]:
     req = _build_request(template_type, payload, start, None)
     dumped = req.model_dump(mode="json", exclude_none=True)
+    # The payload is JSON without foreign keys: this lock makes a base unit change wait for it.
+    hold_items(
+        db, (uuid.UUID(ln["item_id"]) for ln in dumped.get("lines", []) if ln.get("item_id"))
+    )
+    for line in dumped.get("lines", []):
+        if "entry" in line:
+            # Each run uses the unit's factor of that day (the draft is reviewed before posting).
+            line["entry"].pop("unit_factor", None)
     return {k: v for k, v in dumped.items() if k not in SCHEDULER_KEYS}
 
 
@@ -370,7 +381,7 @@ def create_template(
         due_in_days=payload.due_in_days,
         occurrences_generated=0,
         status=RecurringTemplateStatus.ACTIVE.value,
-        payload=_normalise_payload(ttype, payload.payload, payload.start_date),
+        payload=_normalise_payload(db, ttype, payload.payload, payload.start_date),
         notes=payload.notes,
         created_by=actor_id,
     )
@@ -431,7 +442,7 @@ def update_template(
     if "notes" in changes:
         t.notes = payload.notes
     if payload.payload is not None:
-        t.payload = _normalise_payload(t.template_type, payload.payload, t.start_date)
+        t.payload = _normalise_payload(db, t.template_type, payload.payload, t.start_date)
     schedule_changed = any(
         k in changes for k in ("frequency", "interval_count", "end_date", "max_occurrences")
     )
@@ -612,7 +623,11 @@ def run_due_templates(
                         db, t, scheduled, actor_id=run_actor, actor_role=run_role
                     )  # commits the draft (releases the template lock)
                     t = _lock_template(db, tid)
-                    assert t is not None
+                    if t is None:
+                        raise ConflictError(
+                            f"The template was deleted while draft {doc_number} was being "
+                            "created; the draft was kept"
+                        )
                     run = RecurringRun(
                         template_id=tid,
                         scheduled_date=scheduled,

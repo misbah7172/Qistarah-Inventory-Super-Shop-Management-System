@@ -16,7 +16,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentsPanel } from "@/components/common/Attachments";
-import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { formatCurrency } from "@/components/common/StockStatusBadge";
 import {
   AccountQuickAddSelect,
   LocationQuickAddSelect,
@@ -50,9 +50,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { COSTS_PERMISSION } from "@/lib/costs";
-import { SalesLineEditor, type SalesDraftLine } from "@/features/sales/SalesLineEditor";
+import {
+  SalesLineEditor,
+  newSalesLine,
+  salesLineBody,
+  type SalesDraftLine,
+} from "@/features/sales/SalesLineEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { formatQuantity } from "@/lib/units";
 import type {
   Account,
   CustomerPaymentOut,
@@ -192,7 +198,6 @@ export function SalesInvoicesPage() {
   );
 
   const openCreate = (presetCustomerId = "") => {
-    const first = allItems[0];
     setCustomerId(presetCustomerId);
     setLocationId(locationsQuery.data?.[0]?.id ?? "");
     setInvoiceDate(new Date().toISOString().slice(0, 10));
@@ -200,17 +205,7 @@ export function SalesInvoicesPage() {
     setPostImmediately(canPost);
     setAllowOverride(false);
     setOverrideReason("");
-    setLines([
-      {
-        key: `inv-${Date.now()}`,
-        item_id: first?.id ?? "",
-        description: first ? `${first.sku} - ${first.name}` : "",
-        quantity: "1",
-        unit_price: first?.selling_price ?? first?.unit_cost ?? "0.00",
-        discount_percent: "0",
-        serials_csv: "",
-      },
-    ]);
+    setLines([newSalesLine(`inv-${Date.now()}`, allItems[0])]);
     setCreateOpen(true);
   };
 
@@ -256,11 +251,7 @@ export function SalesInvoicesPage() {
           allow_credit_limit_override: allowOverride,
           credit_limit_override_reason: allowOverride ? overrideReason.trim() || null : null,
           lines: lines.map((l) => ({
-            item_id: l.item_id,
-            description: l.description.trim() || null,
-            quantity: l.quantity,
-            unit_price: l.unit_price,
-            discount_percent: l.discount_percent || "0",
+            ...salesLineBody(l),
             serial_numbers: l.serials_csv
               .split(",")
               .map((s) => s.trim())
@@ -1075,7 +1066,8 @@ export function SalesInvoicesPage() {
                         )}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(ln.quantity)}
+                        {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)}
+                        {ln.entry && ` × ${formatCurrency(ln.entry.unit_price, symbol)}`}
                       </TableCell>
                       <TableCell className="text-right font-mono font-medium">
                         {formatCurrency(ln.line_total, symbol)}

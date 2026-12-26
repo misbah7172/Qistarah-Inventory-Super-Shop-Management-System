@@ -12,12 +12,12 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.enums import SIMPLE_PRODUCT_TYPES, ItemStatus, VariantAxis
 from app.domain.text import clean_text, match_key
-from app.models.catalogue import InventoryItem, ItemVariantGroup
+from app.models.catalogue import InventoryItem, ItemUnit, ItemVariantGroup
 from app.schemas.catalogue import (
     MAX_NEW_VARIANTS,
     VariantAxisInput,
@@ -147,6 +147,7 @@ def _members(db: Session, group_id: uuid.UUID) -> list[InventoryItem]:
         db.scalars(
             select(InventoryItem)
             .where(InventoryItem.variant_group_id == group_id)
+            .options(selectinload(InventoryItem.units))
             .order_by(InventoryItem.name, InventoryItem.id)
         ).all()
     )
@@ -268,6 +269,7 @@ def _clone_item(
     *,
     group_id: uuid.UUID,
     attributes: Combination,
+    actor_id: uuid.UUID,
 ) -> InventoryItem:
     """New item copied from ``source``. Later slices add their copied fields here.
 
@@ -289,6 +291,19 @@ def _clone_item(
         brand_id=source.brand_id,
         supplier=source.supplier,
         unit_of_measure=source.unit_of_measure,
+        whole_units_only=source.whole_units_only,
+        units=[
+            ItemUnit(
+                unit_code=unit.unit_code,
+                factor_to_base=unit.factor_to_base,
+                is_purchase_default=unit.is_purchase_default,
+                is_sale_default=unit.is_sale_default,
+                is_active=True,
+                created_by=actor_id,
+            )
+            for unit in source.units
+            if unit.is_active
+        ],
         min_stock_threshold=source.min_stock_threshold,
         unit_cost=quantize_cost(row.unit_cost or Decimal("0")),
         selling_price=(
@@ -427,7 +442,7 @@ def generate_variants(
         source.variant_attributes = _stored(source_combination)
 
     created = [
-        _clone_item(source, row, group_id=group.id, attributes=attributes)
+        _clone_item(source, row, group_id=group.id, attributes=attributes, actor_id=actor_id)
         for row, attributes in zip(payload.variants, combinations, strict=True)
     ]
     db.add_all(created)

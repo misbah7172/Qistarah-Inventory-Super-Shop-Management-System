@@ -161,6 +161,30 @@ export interface Location {
   created_at: string;
 }
 
+/** Pack unit of an item (carton, dozen). The base unit is `unit_of_measure`. */
+export interface ItemUnit {
+  id: string;
+  unit_code: string;
+  factor_to_base: string;
+  is_purchase_default: boolean;
+  is_sale_default: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+/**
+ * A document line as typed in a pack unit; null when typed in the base unit. All other
+ * quantities and prices of the line are per base unit. Send it back unchanged to keep the line.
+ */
+export interface UnitEntry {
+  unit_code: string;
+  unit_factor: string;
+  quantity: string;
+  /** Per pack. Purchase orders and receipts have `unit_cost` instead, transfers neither. */
+  unit_price?: string;
+  unit_cost?: string | null;
+}
+
 export interface InventoryItem {
   id: string;
   sku: string;
@@ -183,6 +207,8 @@ export interface InventoryItem {
   supplier: string | null;
   part_number: string | null;
   unit_of_measure: string;
+  whole_units_only: boolean;
+  units: ItemUnit[];
   min_stock_threshold: string;
   unit_cost: string | null;
   selling_price: string | null;
@@ -919,6 +945,7 @@ export interface PurchaseOrderItemOut {
   item_name: string;
   item_type: ItemType;
   unit_of_measure: string;
+  whole_units_only: boolean;
   is_serialized: boolean;
   quantity_ordered: string;
   quantity_received: string;
@@ -928,6 +955,7 @@ export interface PurchaseOrderItemOut {
   quantity_unbilled: string;
   unit_cost: string | null;
   line_total: string | null;
+  entry: UnitEntry | null;
   notes: string | null;
 }
 
@@ -945,6 +973,7 @@ export interface PurchaseOrderReceiptLineOut {
   quantity_returnable: string;
   unit_cost: string | null;
   line_cost: string | null;
+  entry: UnitEntry | null;
 }
 
 export interface PurchaseOrderReceiptOut {
@@ -1202,6 +1231,7 @@ export interface StockTransferLineOut {
   quantity_received: string;
   quantity_shortfall: string;
   quantity_remaining: string;
+  entry: UnitEntry | null;
   unit_cost: string | null;
   line_dispatched_value: string | null;
   requested_serials: string[];
@@ -1218,6 +1248,8 @@ export interface StockTransferReceiptLineOut {
   item_sku: string;
   item_name: string;
   quantity_received: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
   unit_cost: string | null;
   received_serials: string[];
   stock_movement_id: string | null;
@@ -1341,6 +1373,8 @@ export interface VendorBillLineOut {
   quantity: string;
   unit_price: string;
   line_total: string;
+  unit_of_measure: string | null;
+  entry: UnitEntry | null;
   matched_receipt_qty: string;
   unreceived_excess_qty: string;
   qty_discrepancy: boolean;
@@ -1481,6 +1515,8 @@ export interface PurchaseReturnLineOut {
   return_unit_cost: string;
   inventory_unit_cost: string | null;
   line_total: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
   credit_target: string;
   serial_numbers: string[];
 }
@@ -1524,6 +1560,10 @@ export interface PayablesReconciliationOut {
   unbilled_receipts_value: string;
   grni_variance: string;
   is_grni_reconciled: boolean;
+  clearing_gl_balance: string;
+  billed_not_received_value: string;
+  clearing_variance: string;
+  is_clearing_reconciled: boolean;
   advances_gl_balance: string;
   open_advances_balance: string;
   advances_variance: string;
@@ -1570,6 +1610,7 @@ export interface QuotationLineOut {
   discount_amount: string;
   line_subtotal: string;
   line_total: string;
+  entry: UnitEntry | null;
 }
 
 export interface QuotationOut {
@@ -1616,6 +1657,7 @@ export interface SalesInvoiceLineOut {
   discount_amount: string;
   line_subtotal: string;
   line_total: string;
+  entry: UnitEntry | null;
   cogs_unit_cost: string | null;
   cogs_total: string | null;
   serial_numbers: string[];
@@ -1711,6 +1753,8 @@ export interface SalesReturnLineOut {
   quantity: string;
   return_unit_price: string;
   line_total: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
   cogs_unit_cost: string | null;
   cogs_total: string | null;
   serial_numbers: string[];

@@ -646,8 +646,12 @@ export function ItemsCataloguePage({
           if (info.barcodeError) parts.push(`QR note: ${info.barcodeError}`);
           if (info.receiveError) parts.push(`Stock note: ${info.receiveError}`);
           if (info.photoError) parts.push(`Photo not saved: ${info.photoError}`);
+          if (info.packUnitsError) parts.push(`Pack units not saved: ${info.packUnitsError}`);
           setScanNotice({
-            variant: info.barcodeError || info.receiveError || info.photoError ? "warning" : "success",
+            variant:
+              info.barcodeError || info.receiveError || info.photoError || info.packUnitsError
+                ? "warning"
+                : "success",
             text: parts.join(" • "),
           });
         }}

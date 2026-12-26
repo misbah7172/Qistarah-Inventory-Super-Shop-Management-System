@@ -138,15 +138,13 @@ Downgrade drops the columns. Test on a copy of the demo seed (`app/seed_demo.py`
 
 ### 1.3 Units of measure and conversion
 
-- New table `item_units`:
-  - `id`, `item_id`, `unit_code varchar(24)` (from `system_settings.allowed_units`, extended with dozen/carton/set/kg)
-  - `factor_to_base numeric(14,6) > 0`, `is_base bool`
-  - `is_purchase_default`, `is_sale_default`, `is_active`
-  - Unique `(item_id, unit_code)`. Exactly one base unit per item, with factor 1, enforced in `catalogue_service`.
-- `inventory_items.unit_of_measure` stays as the base unit. Backfill one base `item_units` row per item.
-- **The stock ledger is always in base units.** Every document line (PO, GRN, bill, invoice, quotation, return, transfer, count) gets `unit_code`, `unit_factor numeric(14,6)` (snapshotted), `quantity` (as entered) and `base_quantity numeric(14,4)`.
-- Services convert before calling `apply_stock_movement`. Unit price is per entered unit, and unit cost is stored per base unit.
-- Rounding: `base_quantity` is quantized to 4 dp. Reject fractional base quantities for items marked `is_integer_qty`.
+Built in phase 33 (migrations `b6f1d8a3c724`, `c7e2a4b9d835`). It differs from the first plan in two ways: base columns are kept, and there is no base row.
+
+- `item_units` holds **packs only**: `item_id`, `unit_code varchar(24)`, `factor_to_base numeric(14,6)` (> 0, not 1), `is_purchase_default`, `is_sale_default`, `is_active`. Unique `(item_id, unit_code)`. The base unit is `inventory_items.unit_of_measure` (factor 1). In later tables `item_unit_id NULL` means the base unit.
+- **Every existing quantity, price and cost column stays per base unit**, so stock, WAC, matching and reports did not change meaning. Document lines gain nullable `entered_unit_code`, `unit_factor`, `entered_quantity` and `entered_unit_price` / `entered_unit_cost`; NULL means typed in the base unit. A CHECK ties them to the base quantity.
+- Line money is typed quantity x typed price, rounded once and stored. It is never rebuilt from base quantity x base price. Rounding between bill and stock value goes to Purchase Price Variance.
+- `inventory_items.whole_units_only` replaces the "unit is pcs" tests.
+- Still base unit only: stock adjustments and counts, direct receive/transfer on the item page, opening import, BOM, manufacturing, shipments, subscriptions.
 
 ### 1.4 Price tiers
 
@@ -319,7 +317,7 @@ General rules for every work item:
    - `item_variant_groups(id, name, name_bn, attributes jsonb)`, plus `inventory_items.variant_group_id` and `variant_attributes jsonb` (size/colour/material).
    - Each variant is its own SKU/item, so the stock ledger is unchanged.
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.
-3. **Units** (1.3): `item_units`, line columns on all document lines, and conversion in services. Units are editable on the item page.
+3. **Units** (1.3). Done (phase 33, migration `b6f1d8a3c724`). Units are edited in the item form.
 4. **Price tiers** (1.4): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
 5. **Per-branch reorder.**
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.

@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import (
@@ -76,11 +76,17 @@ from app.services.inventory_service import (
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
     validate_received_serials,
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    LineEntry,
+    cost_out,
+    hold_items,
+    resolve_entry,
+    snapshot_of,
+)
 from app.services.vendor_advance_service import (
     list_advances,
     open_po_advance_balance,
@@ -147,6 +153,7 @@ def _apply_po_draft_items(
         db.delete(old_item)
     db.flush()
 
+    hold_items(db, (line.item_id for line in items_input))
     seen_items: set[uuid.UUID] = set()
     for line in items_input:
         if line.item_id in seen_items:
@@ -157,15 +164,24 @@ def _apply_po_draft_items(
         if item is None or item.is_archived:
             raise NotFoundError(f"Active item {line.item_id} not found")
         _assert_can_order(item)
-        validate_quantity_for_item(item, line.quantity_ordered)
+        entered = resolve_entry(
+            db,
+            item,
+            quantity=line.quantity_ordered,
+            price=line.unit_cost,
+            entry=line.entry,
+            is_purchase=True,
+        )
 
         db.add(
             PurchaseOrderItem(
                 purchase_order_id=po.id,
                 item_id=item.id,
-                quantity_ordered=line.quantity_ordered,
+                quantity_ordered=entered.quantity,
                 quantity_received=Decimal("0"),
-                unit_cost=quantize_cost(line.unit_cost),
+                unit_cost=entered.unit_price,
+                line_total=entered.gross,
+                **entered.columns("entered_unit_cost"),
                 notes=line.notes,
             )
         )
@@ -432,48 +448,61 @@ def delete_draft_purchase_order(
     db.commit()
 
 
-SETTLED_BILL_STATUSES = (
-    VendorBillStatus.POSTED.value,
-    VendorBillStatus.PARTIALLY_PAID.value,
-    VendorBillStatus.PAID.value,
-)
+def prebilled_by_po_item(
+    db: Session, po_item_id: uuid.UUID | None = None
+) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
+    """Quantity and value billed BEFORE receipt (sitting in Unbilled Clearing) and not yet
+    received, per PO item.
+
+    In: ``unreceived_excess_qty/value`` of posted bill lines. Out: ``prebilled_qty/value`` of
+    receipt lines, and for a reversed bill its quantity and ``clearing_released_value``.
+    """
+    is_reversed = VendorBill.status == VendorBillStatus.REVERSED.value
+    bill_po_item = func.coalesce(VendorBillLine.po_item_id, PurchaseOrderReceiptLine.po_item_id)
+    billed = (
+        select(
+            bill_po_item,
+            func.sum(case((is_reversed, 0), else_=VendorBillLine.unreceived_excess_qty)),
+            func.sum(
+                VendorBillLine.unreceived_excess_value
+                - case((is_reversed, VendorBillLine.clearing_released_value), else_=0)
+            ),
+        )
+        .join(VendorBill, VendorBill.id == VendorBillLine.bill_id)
+        .outerjoin(
+            PurchaseOrderReceiptLine,
+            PurchaseOrderReceiptLine.id == VendorBillLine.po_receipt_line_id,
+        )
+        .where(
+            VendorBill.status != VendorBillStatus.DRAFT.value,
+            VendorBillLine.unreceived_excess_qty > Decimal("0"),
+            bill_po_item.is_not(None),
+        )
+        .group_by(bill_po_item)
+    )
+    settled = (
+        select(
+            PurchaseOrderReceiptLine.po_item_id,
+            -func.sum(PurchaseOrderReceiptLine.prebilled_qty),
+            -func.sum(PurchaseOrderReceiptLine.prebilled_value),
+        )
+        .where(PurchaseOrderReceiptLine.prebilled_qty > Decimal("0"))
+        .group_by(PurchaseOrderReceiptLine.po_item_id)
+    )
+    if po_item_id is not None:
+        billed = billed.where(bill_po_item == po_item_id)
+        settled = settled.where(PurchaseOrderReceiptLine.po_item_id == po_item_id)
+    totals: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
+    for stmt in (billed, settled):
+        for key, quantity, value in db.execute(stmt).tuples():
+            q, v = totals.get(key, (Decimal("0"), Decimal("0")))
+            totals[key] = (q + quantity, quantize_money(v + value))
+    return totals
 
 
 def prebilled_outstanding(db: Session, po_item_id: uuid.UUID) -> tuple[Decimal, Decimal]:
-    """Quantity/value billed BEFORE receipt (sitting in Unbilled Clearing) not yet received.
-
-    Billed-ahead quantities come from posted vendor bill lines' ``unreceived_excess_qty``
-    (valued exactly as the bill posting debited Unbilled Clearing); receipts settle them
-    through ``PurchaseOrderReceiptLine.prebilled_qty/value``.
-    """
-    rl_ids = select(PurchaseOrderReceiptLine.id).where(
-        PurchaseOrderReceiptLine.po_item_id == po_item_id
-    )
-    billed_q = Decimal("0")
-    billed_v = Decimal("0")
-    for excess_qty, unit_price in db.execute(
-        select(VendorBillLine.unreceived_excess_qty, VendorBillLine.unit_price)
-        .join(VendorBill, VendorBill.id == VendorBillLine.bill_id)
-        .where(
-            VendorBill.status.in_(SETTLED_BILL_STATUSES),
-            VendorBillLine.unreceived_excess_qty > Decimal("0"),
-            or_(
-                VendorBillLine.po_item_id == po_item_id,
-                VendorBillLine.po_receipt_line_id.in_(rl_ids),
-            ),
-        )
-    ).all():
-        billed_q += excess_qty
-        billed_v += quantize_money(excess_qty * unit_price)
-    settled_q = Decimal("0")
-    settled_v = Decimal("0")
-    for q, v in db.execute(
-        select(PurchaseOrderReceiptLine.prebilled_qty, PurchaseOrderReceiptLine.prebilled_value)
-        .where(PurchaseOrderReceiptLine.po_item_id == po_item_id)
-    ).all():
-        settled_q += q
-        settled_v += v
-    return billed_q - settled_q, quantize_money(billed_v - settled_v)
+    """``prebilled_by_po_item`` for one PO item."""
+    return prebilled_by_po_item(db, po_item_id).get(po_item_id, (Decimal("0"), Decimal("0")))
 
 
 def receive_purchase_order_items(
@@ -518,9 +547,17 @@ def receive_purchase_order_items(
     eff_receipt_date = payload.receipt_date or date.today()
     recv_loc = _resolve_destination(db, scope, payload.location_id or po.destination_location_id)
     po_items_by_id = {pi.id: pi for pi in po.items}
+    hold_items(
+        db,
+        (
+            po_items_by_id[line.po_item_id].item_id
+            for line in payload.lines
+            if line.po_item_id in po_items_by_id
+        ),
+    )
 
     seen_lines: set[uuid.UUID] = set()
-    validated_lines: list[tuple[PurchaseOrderItem, Decimal, Decimal, list[str]]] = []
+    validated_lines: list[tuple[PurchaseOrderItem, LineEntry, list[str]]] = []
     has_over_receive = False
     for req_line in payload.lines:
         if req_line.po_item_id in seen_lines:
@@ -531,21 +568,25 @@ def receive_purchase_order_items(
         if po_item is None:
             raise NotFoundError(f"PO item {req_line.po_item_id} does not belong to this PO")
 
-        validate_quantity_for_item(po_item.item, req_line.quantity_received)
+        entered = resolve_entry(
+            db,
+            po_item.item,
+            quantity=req_line.quantity_received,
+            price=req_line.unit_cost,
+            entry=req_line.entry,
+            default_base_price=po_item.unit_cost,
+            sources=(snapshot_of(po_item),),
+            is_purchase=True,
+        )
         remaining = max(Decimal("0"), po_item.quantity_ordered - po_item.quantity_received)
-        if req_line.quantity_received > remaining:
+        if entered.quantity > remaining:
             if not payload.allow_over_receive:
                 raise ConflictError(
-                    f"Cannot receive {req_line.quantity_received} for {po_item.item.sku}: "
+                    f"Cannot receive {entered.quantity} for {po_item.item.sku}: "
                     f"only {remaining} remaining on {po.po_number}"
                 )
             has_over_receive = True
 
-        eff_cost = (
-            quantize_cost(req_line.unit_cost)
-            if req_line.unit_cost is not None
-            else po_item.unit_cost
-        )
         if po_item.item.item_type == ItemType.SERVICE.value:
             if req_line.serial_numbers:
                 raise ValidationDomainError(
@@ -556,12 +597,10 @@ def receive_purchase_order_items(
             cleaned_serials = validate_received_serials(
                 db,
                 item=po_item.item,
-                quantity=req_line.quantity_received,
+                quantity=entered.quantity,
                 serial_numbers=req_line.serial_numbers,
             )
-        validated_lines.append(
-            (po_item, req_line.quantity_received, eff_cost, cleaned_serials)
-        )
+        validated_lines.append((po_item, entered, cleaned_serials))
 
     over_receive_reason_clean: str | None = None
     if has_over_receive:
@@ -583,15 +622,17 @@ def receive_purchase_order_items(
     op_exp_acc_id = db.scalar(select(Account.id).where(Account.code == "6000"))
 
     # Lock PO item rows (serialises against concurrent bill posting on the same PO items)
+    db.flush()
     db.scalars(
         select(PurchaseOrderItem)
-        .where(PurchaseOrderItem.id.in_([pi.id for pi, _q, _c, _s in validated_lines]))
+        .where(PurchaseOrderItem.id.in_([pi.id for pi, _entered, _serials in validated_lines]))
         .order_by(PurchaseOrderItem.id.asc())
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
 
     # Lock inventory balances for physical items in deterministic item_id order
-    for po_item, _qty, _cost, _serials in sorted(validated_lines, key=lambda x: str(x[0].item_id)):
+    for po_item, _entered, _serials in sorted(validated_lines, key=lambda x: str(x[0].item_id)):
         if po_item.item.item_type != ItemType.SERVICE.value:
             lock_or_create_balance(db, item_id=po_item.item_id, location_id=recv_loc.id)
 
@@ -623,8 +664,10 @@ def receive_purchase_order_items(
     unbilled_clearing_id = acc_defaults["unbilled_clearing"]
     ppv_acc_id = acc_defaults["ppv"]
 
-    for po_item, qty_recv, eff_cost, req_serials in validated_lines:
+    for po_item, entered, req_serials in validated_lines:
         item = po_item.item
+        # Stock and GRNI are valued at base quantity x base cost, also for cartons.
+        qty_recv, eff_cost = entered.quantity, entered.unit_price
         movement_id: uuid.UUID | None = None
         if item.item_type == ItemType.SERVICE.value:
             if req_serials:
@@ -738,12 +781,13 @@ def receive_purchase_order_items(
             total_grni_val += grni_val
         if consume_q > Decimal("0"):
             assert unbilled_clearing_id is not None and ppv_acc_id is not None
-            if consume_v > Decimal("0"):
+            if consume_v != Decimal("0"):
+                # Negative only after a bill reversal made before phase 33 took out too much.
                 je_lines.append(
                     JournalLineInput(
                         account_id=unbilled_clearing_id,
-                        debit=Decimal("0"),
-                        credit=consume_v,
+                        debit=max(-consume_v, Decimal("0")),
+                        credit=max(consume_v, Decimal("0")),
                         recipient_id=po.vendor_id,
                         location_id=recv_loc.id,
                         item_id=item.id,
@@ -777,6 +821,7 @@ def receive_purchase_order_items(
                 stock_movement_id=movement_id,
                 quantity_received=qty_recv,
                 unit_cost=eff_cost,
+                **entered.columns("entered_unit_cost"),
                 quantity_billed=consume_q,
                 prebilled_qty=consume_q,
                 prebilled_value=consume_v,
@@ -895,9 +940,7 @@ def list_purchase_orders(
 def _to_po_summary(po: PurchaseOrder, codes: dict[uuid.UUID, str]) -> PurchaseOrderSummaryOut:
     total_ordered = sum((pi.quantity_ordered for pi in po.items), Decimal("0"))
     total_received = sum((pi.quantity_received for pi in po.items), Decimal("0"))
-    total_cost = quantize_cost(
-        sum((pi.quantity_ordered * pi.unit_cost for pi in po.items), Decimal("0"))
-    )
+    total_cost = quantize_cost(sum((pi.line_total for pi in po.items), Decimal("0")))
     return PurchaseOrderSummaryOut(
         id=po.id,
         branch_id=po.branch_id,
@@ -957,6 +1000,7 @@ def get_purchase_order_detail(
                 item_name=pi.item.name,
                 item_type=pi.item.item_type,
                 unit_of_measure=pi.item.unit_of_measure,
+                whole_units_only=pi.item.whole_units_only,
                 is_serialized=pi.item.is_serialized,
                 quantity_ordered=pi.quantity_ordered,
                 quantity_received=pi.quantity_received,
@@ -968,7 +1012,8 @@ def get_purchase_order_detail(
                     pi.quantity_received - pi.quantity_returned - pi.quantity_billed,
                 ),
                 unit_cost=pi.unit_cost,
-                line_total=quantize_cost(pi.quantity_ordered * pi.unit_cost),
+                line_total=pi.line_total,
+                entry=cost_out(pi),
                 notes=pi.notes,
             )
             for pi in po.items
@@ -1014,6 +1059,7 @@ def get_purchase_order_detail(
                         ),
                         unit_cost=rl.unit_cost,
                         line_cost=quantize_cost(rl.quantity_received * rl.unit_cost),
+                        entry=cost_out(rl),
                     )
                     for rl in rec.lines
                 ],
@@ -1044,10 +1090,10 @@ def get_reorder_suggestions(db: Session, *, scope: BranchScope) -> list[ReorderS
         raw_qty = max(Decimal("1"), (item.min_stock_threshold * Decimal("2")) - projected)
         suggested_qty = (
             Decimal(int(raw_qty.to_integral_value()))
-            if item.unit_of_measure.lower() == "pcs"
+            if item.whole_units_only
             else raw_qty.quantize(Decimal("0.0001"))
         )
-        if suggested_qty < Decimal("1") and item.unit_of_measure.lower() == "pcs":
+        if suggested_qty < Decimal("1") and item.whole_units_only:
             suggested_qty = Decimal("1")
 
         suggestions.append(

@@ -20,6 +20,7 @@ from app.models.catalogue import (
     Category,
     InventoryItem,
     ItemImage,
+    ItemUnit,
     ItemVariantGroup,
     Location,
 )
@@ -118,6 +119,7 @@ __all__ = [
     "InventoryBalance",
     "InventoryItem",
     "ItemImage",
+    "ItemUnit",
     "ItemVariantGroup",
     "JournalEntry",
     "JournalLine",

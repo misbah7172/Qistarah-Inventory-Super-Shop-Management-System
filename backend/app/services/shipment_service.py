@@ -442,6 +442,7 @@ def confirm_shipment(
             .where(SerialUnit.id.in_(serial_ids))
             .order_by(SerialUnit.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_serials[su.id] = su
 

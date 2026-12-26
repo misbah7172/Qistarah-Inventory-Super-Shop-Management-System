@@ -84,9 +84,7 @@ from app.services.inventory_service import (
     get_warehouse_unit_cost,
     lock_or_create_balance,
     pick_in_stock_serials_for_location,
-    quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
 from app.services.payables_service import (
     _resolve_vendor,
@@ -95,6 +93,16 @@ from app.services.payables_service import (
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    ReturnedPart,
+    hold_items,
+    is_typed_credit,
+    price_out,
+    resolve_quantity,
+    return_credit,
+    snapshot_of,
+    with_price,
+)
 
 
 def _to_expense_out(
@@ -685,11 +693,14 @@ def _to_return_out(
                 item_sku=ln.item.sku,
                 item_name=ln.item.name,
                 po_receipt_line_id=ln.po_receipt_line_id,
+                vendor_bill_line_id=ln.vendor_bill_line_id,
                 stock_movement_id=ln.stock_movement_id,
+                unit_of_measure=ln.item.unit_of_measure,
                 quantity=ln.quantity,
                 return_unit_cost=ln.return_unit_cost,
                 inventory_unit_cost=ln.inventory_unit_cost,
                 line_total=ln.line_total,
+                entry=price_out(ln),
                 credit_target=ln.credit_target,
                 serial_numbers=list(ln.serial_numbers or []),
             )
@@ -766,14 +777,14 @@ def _bill_line_item_id(db: Session, bl: VendorBillLine) -> uuid.UUID | None:
     return None
 
 
-def _match_bill_line(
+def _match_bill_lines(
     db: Session,
     bill: VendorBill,
     *,
     item: InventoryItem,
     rl_id: uuid.UUID | None,
-) -> tuple[VendorBillLine, uuid.UUID | None]:
-    """Find the bill line a returned item is credited against (and its receipt line)."""
+) -> tuple[list[VendorBillLine], uuid.UUID | None]:
+    """Bill lines a returned item can be credited against (and their receipt line)."""
     if rl_id is not None:
         rl = db.get(PurchaseOrderReceiptLine, rl_id)
         candidates = [bl for bl in bill.lines if bl.po_receipt_line_id == rl_id] or [
@@ -794,8 +805,69 @@ def _match_bill_line(
                 f"Bill '{bill.bill_number}' has several receipt lines for '{item.sku}'; "
                 "specify po_receipt_line_id"
             )
-        return candidates[0], next(iter(rl_ids), None)
-    return candidates[0], None
+        return candidates, next(iter(rl_ids), None)
+    return candidates, None
+
+
+def _choose_bill_line(
+    db: Session,
+    bill: VendorBill,
+    candidates: list[VendorBillLine],
+    *,
+    item: InventoryItem,
+    quantity: Decimal,
+    pending: list[PurchaseReturnLine],
+) -> tuple[VendorBillLine, Decimal, list[ReturnedPart]]:
+    """The first bill line with enough left to return, what was returned on it, and how.
+
+    ``pending`` are the lines of the return being made. Returns from before phase 33 may not
+    name their bill line: they count against the item's only line, or else against the total
+    billed for the item.
+    """
+    earlier: list[tuple[uuid.UUID | None, ReturnedPart]] = [
+        (line_id, ReturnedPart(qty, credit, typed))
+        for line_id, qty, credit, typed in db.execute(
+            select(
+                PurchaseReturnLine.vendor_bill_line_id,
+                PurchaseReturnLine.quantity,
+                PurchaseReturnLine.line_total,
+                PurchaseReturnLine.price_typed,
+            )
+            .join(PurchaseReturn, PurchaseReturn.id == PurchaseReturnLine.purchase_return_id)
+            .where(
+                PurchaseReturn.vendor_bill_id == bill.id,
+                PurchaseReturn.status == PurchaseReturnStatus.POSTED.value,
+                PurchaseReturnLine.item_id == item.id,
+            )
+        ).tuples()
+    ]
+    earlier += [
+        (ln.vendor_bill_line_id, ReturnedPart(ln.quantity, ln.line_total, ln.price_typed))
+        for ln in pending
+        if ln.item_id == item.id
+    ]
+    item_lines = [bl for bl in bill.lines if _bill_line_item_id(db, bl) == item.id]
+    only_line_id = item_lines[0].id if len(item_lines) == 1 else None
+    left_in_total = sum((bl.quantity for bl in item_lines), Decimal("0")) - sum(
+        (part.quantity for _line_id, part in earlier), Decimal("0")
+    )
+
+    most_left = Decimal("0")
+    for line in candidates:
+        parts = [part for line_id, part in earlier if (line_id or only_line_id) == line.id]
+        returned = sum((part.quantity for part in parts), Decimal("0"))
+        left = min(line.quantity - returned, left_in_total)
+        if quantity <= left:
+            return line, returned, parts
+        most_left = max(most_left, left)
+    if most_left <= Decimal("0"):
+        raise ConflictError(
+            f"Everything billed of '{item.sku}' on '{bill.bill_number}' was returned already"
+        )
+    split = "; split the return" if left_in_total > most_left else ""
+    raise ConflictError(
+        f"Only {most_left.normalize():f} of '{item.sku}' left on this bill line{split}"
+    )
 
 
 def _infer_receipt_line(
@@ -899,6 +971,7 @@ def create_purchase_return(
     # Lock balances deterministically by item_id
     item_ids = sorted({ln.item_id for ln in payload.lines}, key=str)
     items_by_id: dict[uuid.UUID, InventoryItem] = {}
+    hold_items(db, item_ids)
     for iid in item_ids:
         item = db.get(InventoryItem, iid)
         if item is None:
@@ -925,24 +998,50 @@ def create_purchase_return(
 
     for idx, ln_in in enumerate(payload.lines, start=1):
         item = items_by_id[ln_in.item_id]
-        validate_quantity_for_item(item, ln_in.quantity)
 
         rl_id = ln_in.po_receipt_line_id
         bill_line: VendorBillLine | None = None
+        candidates: list[VendorBillLine] = []
         if bill is not None:
-            bill_line, inferred_rl_id = _match_bill_line(db, bill, item=item, rl_id=rl_id)
+            candidates, inferred_rl_id = _match_bill_lines(db, bill, item=item, rl_id=rl_id)
             rl_id = rl_id or inferred_rl_id
-        elif rl_id is None and po is not None:
-            rl_id = _infer_receipt_line(db, po, item=item, quantity=ln_in.quantity)
+        # A pack unit of the documents being returned keeps the factor used there.
+        source_rl = db.get(PurchaseOrderReceiptLine, rl_id) if rl_id is not None else None
+        source_po_item: PurchaseOrderItem | None = None
+        if source_rl is not None:
+            source_po_item = db.get(PurchaseOrderItem, source_rl.po_item_id)
+        elif po is not None:
+            source_po_item = db.scalar(
+                select(PurchaseOrderItem).where(
+                    PurchaseOrderItem.purchase_order_id == po.id,
+                    PurchaseOrderItem.item_id == item.id,
+                )
+            )
+        sources = [snapshot_of(x) for x in (*candidates, source_rl, source_po_item)]
+        entered = resolve_quantity(
+            db, item, quantity=ln_in.quantity, entry=ln_in.entry, sources=sources
+        )
+        quantity = entered.quantity
+        returned_before = Decimal("0")
+        earlier: list[ReturnedPart] = []
+        if bill is not None:
+            bill_line, returned_before, earlier = _choose_bill_line(
+                db, bill, candidates, item=item, quantity=quantity, pending=ret_lines
+            )
+        if bill is None and rl_id is None and po is not None:
+            rl_id = _infer_receipt_line(db, po, item=item, quantity=quantity)
 
         rl: PurchaseOrderReceiptLine | None = None
         po_item: PurchaseOrderItem | None = None
         if rl_id is not None:
+            # Read again under the lock: the line was already loaded to find its pack unit.
+            db.flush()
             rl = db.scalar(
                 select(PurchaseOrderReceiptLine)
                 .options(selectinload(PurchaseOrderReceiptLine.receipt))
                 .where(PurchaseOrderReceiptLine.id == rl_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if rl is None:
                 raise NotFoundError(f"Receipt line {rl_id} not found")
@@ -965,15 +1064,16 @@ def create_purchase_return(
                     f"Receipt line for '{item.sku}' belongs to a different purchase order"
                 )
             returnable = max(Decimal("0"), rl.quantity_received - rl.quantity_returned)
-            if ln_in.quantity > returnable:
+            if quantity > returnable:
                 raise ConflictError(
-                    f"Cannot return {ln_in.quantity} of '{item.sku}': "
+                    f"Cannot return {quantity} of '{item.sku}': "
                     f"only {returnable} returnable on receipt line"
                 )
             po_item = db.scalar(
                 select(PurchaseOrderItem)
                 .where(PurchaseOrderItem.id == rl.po_item_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
 
         inv_unit_cost = get_warehouse_unit_cost(db, item=item, location_id=loc.id)
@@ -984,17 +1084,17 @@ def create_purchase_return(
             credit_target = "ap"
             derived_cost = bill_line.unit_price
             if rl is not None:
-                if ln_in.quantity > rl.quantity_billed:
+                if quantity > rl.quantity_billed:
                     raise ConflictError(
                         f"Only {rl.quantity_billed} billed unit(s) of '{item.sku}' on this "
                         "receipt line can be credited against the bill"
                     )
-                billed_qty_released = ln_in.quantity
+                billed_qty_released = quantity
         elif rl is not None:
             avail_unbilled = max(
                 Decimal("0"), rl.quantity_received - rl.quantity_returned - rl.quantity_billed
             )
-            if avail_unbilled >= ln_in.quantity:
+            if avail_unbilled >= quantity:
                 credit_target = "grni"
                 derived_cost = rl.unit_cost
             elif avail_unbilled == Decimal("0"):
@@ -1018,10 +1118,32 @@ def create_purchase_return(
             credit_target = "ap"
             derived_cost = inv_unit_cost
 
-        ret_unit_cost = derived_cost
-        if ln_in.return_unit_cost is not None:
-            requested = quantize_cost(ln_in.return_unit_cost)
-            if requested != quantize_cost(derived_cost):
+        priced = with_price(
+            entered,
+            None,
+            default_base_price=derived_cost,
+            sources=[snapshot_of(bill_line if bill is not None else rl), *sources],
+        )
+        if bill_line is not None:
+            # The credit is the returned share of the billed total, so cartons returned piece
+            # by piece add up to the bill.
+            credit = return_credit(
+                total=bill_line.line_total,
+                quantity=bill_line.quantity,
+                returned_before=returned_before,
+                returning=quantity,
+                earlier=earlier,
+            )
+        else:
+            credit = priced.gross
+        price_typed = False
+        typed_price = ln_in.entry.price if ln_in.entry is not None else ln_in.return_unit_cost
+        if typed_price is not None:
+            typed = with_price(entered, typed_price, default_base_price=derived_cost)
+            unchanged = typed.unit_price == priced.unit_price and (
+                credit_target == "grni" or typed.entered_price == priced.entered_price
+            )
+            if not unchanged:
                 if credit_target == "grni":
                     raise ValidationDomainError(
                         "Unbilled returns clear GRNI at the receipt cost; "
@@ -1031,10 +1153,20 @@ def create_purchase_return(
                     raise ForbiddenError(
                         "Overriding the purchase return credit price requires payables:post"
                     )
-                ret_unit_cost = requested
-        clear_target_val = quantize_money(ln_in.quantity * ret_unit_cost)
+                priced, credit = typed, typed.gross
+                price_typed = bill_line is not None and is_typed_credit(
+                    credit,
+                    total=bill_line.line_total,
+                    quantity=bill_line.quantity,
+                    returning=quantity,
+                )
+        ret_unit_cost = priced.unit_price
+        # GRNI was credited at base quantity x receipt cost and is cleared the same way.
+        clear_target_val = (
+            quantize_money(quantity * ret_unit_cost) if credit_target == "grni" else credit
+        )
 
-        inv_val = quantize_money(ln_in.quantity * inv_unit_cost)
+        inv_val = quantize_money(quantity * inv_unit_cost)
         line_total = clear_target_val
         total_return_amount += line_total
         if credit_target == "ap":
@@ -1044,7 +1176,7 @@ def create_purchase_return(
             db,
             item=item,
             location=loc,
-            quantity=ln_in.quantity,
+            quantity=quantity,
             requested_serials=ln_in.serial_numbers,
         )
         serial_strs = [su.serial_number for su in picked_serials]
@@ -1053,7 +1185,7 @@ def create_purchase_return(
             db,
             item=item,
             location_id=loc.id,
-            quantity_delta=-ln_in.quantity,
+            quantity_delta=-quantity,
             movement_type=MovementType.PURCHASE_RETURN_OUT,
             performed_by=actor_id,
             source_location_id=loc.id,
@@ -1073,12 +1205,12 @@ def create_purchase_return(
             su.notes = f"Returned via {return_number}: {payload.reason.strip()}"
 
         if rl is not None:
-            rl.quantity_returned += ln_in.quantity
+            rl.quantity_returned += quantity
             # Returned billed units are no longer "billed & held": release them so the
             # remaining unbilled quantity matches the GRNI still outstanding.
             rl.quantity_billed -= billed_qty_released
         if po_item is not None:
-            po_item.quantity_returned += ln_in.quantity
+            po_item.quantity_returned += quantity
             po_item.quantity_billed = max(
                 Decimal("0"), po_item.quantity_billed - billed_qty_released
             )
@@ -1088,11 +1220,14 @@ def create_purchase_return(
                 line_no=idx,
                 item_id=item.id,
                 po_receipt_line_id=rl.id if rl else None,
+                vendor_bill_line_id=bill_line.id if bill_line is not None else None,
                 stock_movement_id=movement.id,
-                quantity=ln_in.quantity,
+                quantity=quantity,
                 return_unit_cost=ret_unit_cost,
+                **priced.columns("entered_unit_price"),
                 inventory_unit_cost=inv_unit_cost,
                 line_total=line_total,
+                price_typed=price_typed,
                 billed_qty_released=billed_qty_released,
                 credit_target=credit_target,
                 serial_numbers=serial_strs,

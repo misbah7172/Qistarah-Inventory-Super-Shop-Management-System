@@ -1011,6 +1011,7 @@ export function ScannerPage() {
             msgs.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
           }
           if (info.photoError) msgs.push(`Photo not saved: ${info.photoError}`);
+          if (info.packUnitsError) msgs.push(`Pack units not saved: ${info.packUnitsError}`);
           setScanSuccess(msgs.join(" • "));
           void resolveCode(info.barcodeLinked || info.item.sku, false);
         }}

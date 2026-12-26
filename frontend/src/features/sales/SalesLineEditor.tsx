@@ -2,6 +2,7 @@ import { Minus, Plus, Trash2 } from "lucide-react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { ItemQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,16 +15,78 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useCurrency } from "@/lib/currency";
-import type { ItemWithStock } from "@/types/api";
+import {
+  defaultUnit,
+  entryUnit,
+  lineFields,
+  priceInUnit,
+  typedPrice,
+  type LineUnit,
+} from "@/lib/units";
+import type { InventoryItem, ItemWithStock, QuotationLineOut } from "@/types/api";
 
 export interface SalesDraftLine {
   key: string;
   item_id: string;
   description: string;
+  /** Quantity and price in `unit`. */
   quantity: string;
   unit_price: string;
+  unit: LineUnit;
   discount_percent: string;
   serials_csv: string;
+}
+
+type SaleItem = Pick<InventoryItem, "id" | "sku" | "name" | "selling_price" | "unit_cost" | "units">;
+
+/** Default unit and price of an item on a sales line. */
+function saleUnitAndPrice(
+  item: SaleItem | undefined
+): Pick<SalesDraftLine, "unit" | "unit_price"> {
+  const unit = defaultUnit(item?.units, "sell");
+  return {
+    unit,
+    unit_price: priceInUnit(item?.selling_price ?? item?.unit_cost ?? "0.00", null, unit),
+  };
+}
+
+export function newSalesLine(key: string, item: SaleItem | undefined): SalesDraftLine {
+  return {
+    key,
+    item_id: item?.id ?? "",
+    description: item ? `${item.sku} - ${item.name}` : "",
+    quantity: "1",
+    ...saleUnitAndPrice(item),
+    discount_percent: "0",
+    serials_csv: "",
+  };
+}
+
+/** A saved line for editing, in the unit it was typed in. */
+export function savedSalesLine(ln: QuotationLineOut): SalesDraftLine {
+  return {
+    key: ln.id,
+    item_id: ln.item_id,
+    description: ln.description,
+    quantity: ln.entry?.quantity ?? ln.quantity,
+    unit_price: typedPrice(ln.unit_price, ln.entry) ?? ln.unit_price,
+    unit: entryUnit(ln.entry),
+    discount_percent: ln.discount_percent,
+    serials_csv: "",
+  };
+}
+
+/** Request body of a line, without serial numbers. */
+export function salesLineBody(ln: SalesDraftLine): Record<string, unknown> {
+  return {
+    item_id: ln.item_id,
+    description: ln.description.trim() || null,
+    ...lineFields(
+      { unit: ln.unit, quantity: ln.quantity, price: ln.unit_price },
+      { quantity: "quantity", price: "unit_price" }
+    ),
+    discount_percent: ln.discount_percent || "0",
+  };
 }
 
 interface SalesLineEditorProps {
@@ -61,19 +124,7 @@ export function SalesLineEditor({
   };
 
   const addLine = () => {
-    const first = items[0];
-    onChange([
-      ...lines,
-      {
-        key: `line-${Date.now()}-${lines.length}`,
-        item_id: first?.id ?? "",
-        description: first ? `${first.sku} - ${first.name}` : "",
-        quantity: "1",
-        unit_price: first?.selling_price ?? first?.unit_cost ?? "0.00",
-        discount_percent: "0",
-        serials_csv: "",
-      },
-    ]);
+    onChange([...lines, newSalesLine(`line-${Date.now()}-${lines.length}`, items[0])]);
   };
 
   const removeLine = (idx: number) => {
@@ -127,7 +178,7 @@ export function SalesLineEditor({
                       updateLine(idx, {
                         item_id: v,
                         description: picked ? `${picked.sku} - ${picked.name}` : ln.description,
-                        unit_price: picked?.selling_price ?? picked?.unit_cost ?? "0.00",
+                        ...saleUnitAndPrice(picked),
                       });
                     }}
                   >
@@ -192,6 +243,18 @@ export function SalesLineEditor({
                       <Plus className="h-3.5 w-3.5" />
                     </Button>
                   </div>
+                  <UnitPicker
+                    units={selectedItem?.units}
+                    baseUnit={selectedItem?.unit_of_measure ?? "base unit"}
+                    value={ln.unit}
+                    quantity={ln.quantity}
+                    onChange={(unit) =>
+                      updateLine(idx, {
+                        unit,
+                        unit_price: priceInUnit(ln.unit_price, ln.unit, unit),
+                      })
+                    }
+                  />
                 </TableCell>
                 <TableCell>
                   <Input

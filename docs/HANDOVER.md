@@ -100,7 +100,25 @@ Last updated: 2026-12-26.
   - Review fixes: photo decoding needs far less memory (50-megapixel phone photo about 570 → 25 MB for item photos), size limits for documents too, request size limit before sign-in (backend and Caddyfile), 422 for text and prices the database cannot store, archived items cannot be submitted on a purchase order, brand lock taken up front in the import, `%` and `_` searched literally, search finds Bangla category names, item list rows of 57-68 px.
   - Tests: `tests/test_phase2_product_master.py` (80). `tests/run_parallel.py` runs the suite in 4 groups on separate databases.
   - Known gaps: adding, correcting or removing a member of a variant group has an API but no screen; replaced photo files are not cleaned up; on a 1400 px screen the item list scrolls sideways to reach the row buttons; pickers load at most 200 items; VAT % and HS code are stored only.
-- Alembic head `e5c7a9d2b418` (phase 32, product master; previous `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 3 (units, step 2b-1) is done** on branch `phase-2/units` (not committed yet):
+  - Migration `b6f1d8a3c724` (phase 33): `item_units` (packs only), `inventory_items.whole_units_only`, "as typed" columns on nine line tables, stored `purchase_order_items.line_total` and `vendor_bill_lines.unreceived_excess_value`, `purchase_return_lines.vendor_bill_line_id`. The downgrade refuses once a pack line holds money that base quantity x base price does not give.
+  - Orders, receipts, bills, purchase returns, quotations, invoices, quick sale, sales returns, transfers and recurring invoices accept `entry` (a pack as typed) or the old base fields. API: `/api/items/{id}/units`. Rules: `services/unit_service.py`.
+  - Returns at the original price now add up to exactly what was billed or sold (before: 1,000 / 12 x 12 = 999.9996).
+  - The base unit of an item is fixed once it has movements, stock, documents, subscriptions or pack units.
+  - Migration `c7e2a4b9d835` (review fixes): `vendor_bill_lines.clearing_released_value`, `price_typed` on both return line tables; serialized items get `whole_units_only`.
+  - Review fixes, accounting: rows are read again when they are locked (two simultaneous customer payments lost one of the account balance updates, two immediate transfers could move the same stock twice, reversing a sales return could undo another return's quantity; all older than units). A purchase return is refused when no single bill line has enough left. Reversing one of two bills made before receipt leaves nothing in Unbilled Clearing, and `reconcile_payables` checks that account. The last return of a line credits exactly what is left of it. Pack prices whose cost per base unit is more than 1% off are refused on orders, receipts and bills (lines of orders that already have such a price can be finished).
+  - Review fixes, other: serialized items never take fractions; numbers that do not fit a column give 422; switching on whole units names the open documents with part units; pack unit edits send the factor the form loaded (409 when it changed); one units request per form (`GET /api/items/units?item_id=...`).
+  - **After deploying, open Vendor Bills:** a red "Unbilled Clearing" badge means that an older bill reversal left a balance there, and an accountant should decide on the correcting journal. Account balances that lost an update before the fix show up in `reconcile_general_ledger` (`accounts_reconciled`).
+  - **Follow-up:** one bill line should be able to match several receipt lines. Today an order in packs that arrives in uneven parts is billed with one rounded line per receipt, so 100,000.00 can come to 99,999.36.
+  - **Follow-up:** the customer credit limit is checked without a lock on the customer, so two invoices posted at the same moment can exceed it together.
+  - **Follow-up:** returns made before phase 33 with a price rounded to 2 decimals are marked as typed prices by the migration. The last return of such a line can leave a residue of up to 0.005 x the quantity returned that way.
+  - **Follow-up:** a typed return price above the invoiced price can credit more than was invoiced. Decide between a cap and a permission together with POS returns (Phase 3).
+  - **Follow-up:** a deadlock in the database is answered with an error; there is no automatic retry.
+  - **Before deployment:** upgrade a restored copy of the real data to `c7e2a4b9d835`, compare `reconcile_payables` before and after, and try the downgrade there. The backfills have only run on test data. The downgrade refuses once a bill reversal has released another value than was billed.
+  - Tests: `test_document_posting_characterization.py` (exact journals of base-unit documents), `test_item_units.py`, `test_unit_review_fixes.py`, `test_concurrent_documents.py` (two sessions).
+  - **Known limit, older than units:** WAC has 4 decimals, so stock value and the inventory account can differ by up to 0.00005 x quantity for each change of the average (100 pcs at 10.00 plus a carton of 12 at 1,000.00 gives 0.0044). `reconcile_general_ledger` shows it; do not loosen that check. The fix (post the rounding difference wherever WAC changes) is a separate change for the accountant to review.
+  - The new fields are part of the idempotency hashes: a retry that spans the deployment gets a conflict. Deploy while quiet.
+- Alembic head `c7e2a4b9d835` (phase 33 review fixes; previous `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -113,7 +131,7 @@ Last updated: 2026-12-26.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 and 2 (product master, variants) are done; next is part 3, units (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 3 (product master, variants, units) are done; next is part 4, prices (step 2b-2: tiers, dated prices, minimum price guard, BDT defaults; `docs/ROADMAP.md` → 1.4 and "Phase 2").
 
 From Phase 1:
 
@@ -131,13 +149,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-26, Phase 2 parts 1-2)
+## Verification baseline (2026-12-26, Phase 2 parts 1-3)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 153 source files |
-| `uv run python tests/run_parallel.py` | 252 passed, collected = executed = 252 |
+| `uv run mypy app` | Success, 156 source files |
+| `uv run python tests/run_parallel.py` | 343 passed, collected = executed = 343 |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

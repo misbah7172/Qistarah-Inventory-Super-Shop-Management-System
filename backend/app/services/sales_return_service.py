@@ -1,6 +1,7 @@
 """Sales Returns service: good restock at historical COGS vs defective shrinkage + reversal."""
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -60,11 +61,20 @@ from app.services.inventory_service import (
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
 from app.services.sales_service import _resolve_customer
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    ReturnedPart,
+    hold_items,
+    is_typed_credit,
+    price_out,
+    resolve_quantity,
+    return_credit,
+    snapshot_of,
+    with_price,
+)
 
 
 def _assert_return_in_scope(
@@ -114,9 +124,11 @@ def _to_sales_return_out(
                 sales_invoice_line_id=ln.sales_invoice_line_id,
                 stock_movement_id=ln.stock_movement_id,
                 condition=ln.condition,
+                unit_of_measure=ln.item.unit_of_measure,
                 quantity=ln.quantity,
                 return_unit_price=ln.return_unit_price,
                 line_total=ln.line_total,
+                entry=price_out(ln),
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
@@ -168,6 +180,25 @@ def list_sales_returns(
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     codes = branch_codes(db)
     return [_to_sales_return_out(r, users, codes) for r in rows]
+
+
+def _earlier_returns(
+    db: Session, inv_line: SalesInvoiceLine, pending: list[SalesReturnLine]
+) -> list[ReturnedPart]:
+    """Posted returns of an invoice line, and the lines of the return being made."""
+    posted = db.execute(
+        select(SalesReturnLine.quantity, SalesReturnLine.line_total, SalesReturnLine.price_typed)
+        .join(SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id)
+        .where(
+            SalesReturnLine.sales_invoice_line_id == inv_line.id,
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+        )
+    ).tuples()
+    return [ReturnedPart(*row) for row in posted] + [
+        ReturnedPart(ln.quantity, ln.line_total, ln.price_typed)
+        for ln in pending
+        if ln.sales_invoice_line_id == inv_line.id
+    ]
 
 
 def create_sales_return(
@@ -238,6 +269,14 @@ def create_sales_return(
 
     inv_lines_by_id = {ln.id: ln for ln in inv.lines}
 
+    hold_items(
+        db,
+        (
+            inv_lines_by_id[ln_in.sales_invoice_line_id].item_id
+            for ln_in in payload.lines
+            if ln_in.sales_invoice_line_id in inv_lines_by_id
+        ),
+    )
     # Lock inventory balances deterministically for good returns
     good_item_ids = sorted(
         {
@@ -274,22 +313,45 @@ def create_sales_return(
                 f"not in {inv.invoice_number}"
             )
         item = inv_line.item
-        validate_quantity_for_item(item, ln_in.quantity)
+        source = snapshot_of(inv_line)
+        entered = resolve_quantity(
+            db, item, quantity=ln_in.quantity, entry=ln_in.entry, sources=(source,)
+        )
+        quantity = entered.quantity
         returnable = max(Decimal("0"), inv_line.quantity - inv_line.quantity_returned)
-        if ln_in.quantity > returnable:
+        if quantity > returnable:
             raise ConflictError(
-                f"Cannot return {ln_in.quantity} of '{item.sku}': "
+                f"Cannot return {quantity} of '{item.sku}': "
                 f"only {returnable} remaining on {inv.invoice_number}"
             )
 
-        eff_price = (
-            quantize_cost(ln_in.return_unit_price)
-            if ln_in.return_unit_price is not None
-            else quantize_cost(inv_line.line_total / inv_line.quantity)
-        )
-        line_credit = quantize_money(ln_in.quantity * eff_price)
+        typed_price = ln_in.entry.price if ln_in.entry is not None else ln_in.return_unit_price
+        if typed_price is not None:
+            priced = with_price(entered, typed_price, default_base_price=Decimal("0"))
+            line_credit = priced.gross
+        else:
+            # The returned share of the net line total, so returns of the whole line credit
+            # exactly what was invoiced.
+            line_credit = return_credit(
+                total=inv_line.line_total,
+                quantity=inv_line.quantity,
+                returned_before=inv_line.quantity_returned,
+                returning=quantity,
+                earlier=_earlier_returns(db, inv_line, ret_lines),
+            )
+            # Prices for display, after discount: the credit is what counts.
+            priced = replace(
+                entered,
+                unit_price=quantize_cost(inv_line.line_total / inv_line.quantity),
+                gross=line_credit,
+                entered_price=(
+                    quantize_cost(line_credit / entered.entered_quantity)
+                    if entered.entered_quantity is not None
+                    else None
+                ),
+            )
         cogs_unit_cost = quantize_cost(inv_line.cogs_unit_cost)
-        line_cogs = quantize_money(ln_in.quantity * cogs_unit_cost)
+        line_cogs = quantize_money(quantity * cogs_unit_cost)
         total_credit += line_credit
 
         mv_id: uuid.UUID | None = None
@@ -300,10 +362,10 @@ def create_sales_return(
             inv_serials = set(inv_line.serial_numbers or [])
             req_serials = [s.strip() for s in ln_in.serial_numbers if s.strip()]
             if item.is_serialized:
-                if Decimal(len(req_serials)) != ln_in.quantity:
+                if Decimal(len(req_serials)) != quantity:
                     raise ValidationDomainError(
                         f"Serialized return '{item.sku}' requires "
-                        f"{int(ln_in.quantity)} serial numbers"
+                        f"{int(quantity)} serial numbers"
                     )
                 if inv_serials and not set(req_serials).issubset(inv_serials):
                     raise ValidationDomainError(
@@ -339,7 +401,7 @@ def create_sales_return(
                 update_weighted_average_cost(
                     db,
                     item=item,
-                    added_qty=ln_in.quantity,
+                    added_qty=quantity,
                     incoming_unit_cost=cogs_unit_cost,
                     location_id=loc.id,
                 )
@@ -347,7 +409,7 @@ def create_sales_return(
                     db,
                     item=item,
                     location_id=loc.id,
-                    quantity_delta=ln_in.quantity,
+                    quantity_delta=quantity,
                     movement_type=MovementType.RETURN_TO_STOCK,
                     performed_by=actor_id,
                     dest_location_id=loc.id,
@@ -443,7 +505,7 @@ def create_sales_return(
                 )
             )
 
-        inv_line.quantity_returned += ln_in.quantity
+        inv_line.quantity_returned += quantity
         ret_lines.append(
             SalesReturnLine(
                 line_no=idx,
@@ -451,9 +513,17 @@ def create_sales_return(
                 sales_invoice_line_id=inv_line.id,
                 stock_movement_id=mv_id,
                 condition=ln_in.condition.value,
-                quantity=ln_in.quantity,
-                return_unit_price=eff_price,
+                quantity=quantity,
+                return_unit_price=priced.unit_price,
+                **priced.columns("entered_unit_price"),
                 line_total=line_credit,
+                price_typed=typed_price is not None
+                and is_typed_credit(
+                    line_credit,
+                    total=inv_line.line_total,
+                    quantity=inv_line.quantity,
+                    returning=quantity,
+                ),
                 cogs_unit_cost=cogs_unit_cost,
                 cogs_total=line_cogs,
                 serial_numbers=picked_serials,
@@ -561,6 +631,12 @@ def reverse_sales_return(
         select(SalesInvoice).where(SalesInvoice.id == ret.sales_invoice_id).with_for_update()
     )
     assert inv is not None
+    # Read the lines again under the invoice lock: another return may have changed them.
+    db.scalars(
+        select(SalesInvoiceLine)
+        .where(SalesInvoiceLine.invoice_id == inv.id)
+        .execution_options(populate_existing=True)
+    ).all()
     loc = db.get(Location, ret.location_id)
     assert loc is not None
 

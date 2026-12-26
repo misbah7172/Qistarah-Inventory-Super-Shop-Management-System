@@ -3,8 +3,9 @@ import { Plus, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { useState } from "react";
 
 import { BranchBadge } from "@/components/common/BranchBadge";
-import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { formatQuantity, lineFields, priceInUnit, type LineUnit } from "@/lib/units";
 import type {
   ItemWithStock,
   Location,
@@ -46,6 +48,8 @@ interface ReturnLineDraft {
   item_id: string;
   quantity: string;
   return_unit_cost: string;
+  /** Unit of the quantity and price. */
+  unit: LineUnit;
   serials_csv: string;
 }
 
@@ -121,6 +125,7 @@ export function PurchaseReturnsPage() {
         item_id: physicalItems[0]?.id ?? "",
         quantity: "1",
         return_unit_cost: "",
+        unit: null,
         serials_csv: "",
       },
     ]);
@@ -150,8 +155,14 @@ export function PurchaseReturnsPage() {
           reason: reason.trim(),
           lines: lines.map((l) => ({
             item_id: l.item_id,
-            quantity: l.quantity,
-            return_unit_cost: canOverridePrice && l.return_unit_cost ? l.return_unit_cost : null,
+            ...lineFields(
+              {
+                unit: l.unit,
+                quantity: l.quantity,
+                price: canOverridePrice && l.return_unit_cost ? l.return_unit_cost : null,
+              },
+              { quantity: "quantity", price: "unit_price", basePrice: "return_unit_cost" }
+            ),
             serial_numbers: l.serials_csv
               .split(",")
               .map((s) => s.trim())
@@ -243,7 +254,8 @@ export function PurchaseReturnsPage() {
                       {ret.lines.map((ln) => (
                         <div key={ln.id}>
                           <span className="font-mono">{ln.item_sku}</span> x{" "}
-                          {formatNumber(ln.quantity)} ({ln.credit_target.toUpperCase()})
+                          {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)} (
+                          {ln.credit_target.toUpperCase()})
                           {ln.serial_numbers.length > 0 && (
                             <span className="text-muted-foreground">
                               {" "}
@@ -384,6 +396,7 @@ export function PurchaseReturnsPage() {
                         item_id: physicalItems[0]?.id ?? "",
                         quantity: "1",
                         return_unit_cost: "",
+                        unit: null,
                         serials_csv: "",
                       },
                     ])
@@ -416,6 +429,7 @@ export function PurchaseReturnsPage() {
                                   ? {
                                       ...x,
                                       item_id: e.target.value,
+                                      unit: null,
                                     }
                                   : x
                               )
@@ -441,6 +455,31 @@ export function PurchaseReturnsPage() {
                             setLines((prev) =>
                               prev.map((x, i) =>
                                 i === idx ? { ...x, quantity: e.target.value } : x
+                              )
+                            )
+                          }
+                        />
+                        <UnitPicker
+                          units={physicalItems.find((it) => it.id === ln.item_id)?.units}
+                          baseUnit={
+                            physicalItems.find((it) => it.id === ln.item_id)?.unit_of_measure ?? ""
+                          }
+                          value={ln.unit}
+                          quantity={ln.quantity}
+                          onChange={(unit) =>
+                            setLines((prev) =>
+                              prev.map((x, i) =>
+                                i === idx
+                                  ? {
+                                      ...x,
+                                      unit,
+                                      return_unit_cost: priceInUnit(
+                                        x.return_unit_cost,
+                                        x.unit,
+                                        unit
+                                      ),
+                                    }
+                                  : x
                               )
                             )
                           }

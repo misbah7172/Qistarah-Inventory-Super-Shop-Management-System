@@ -14,6 +14,7 @@ from app.domain.enums import (
     SalesReturnStatus,
 )
 from app.schemas.shipment import RecipientOut
+from app.schemas.units import UnitPriceIn, UnitPriceOut, check_one_form
 
 
 class CustomerSummaryOut(BaseModel):
@@ -28,10 +29,17 @@ class CustomerSummaryOut(BaseModel):
 class SalesLineInput(BaseModel):
     item_id: uuid.UUID
     description: str | None = Field(default=None, max_length=500)
-    quantity: Decimal = Field(gt=Decimal("0"))
+    # Either both per base unit, or ``entry`` (a pack unit as typed).
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
     unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    entry: UnitPriceIn | None = None
     discount_percent: Decimal = Field(default=Decimal("0"), ge=Decimal("0"), le=Decimal("100"))
     discount_amount: Decimal | None = Field(default=None, ge=Decimal("0"))
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "SalesLineInput":
+        check_one_form(self, "quantity", "unit_price")
+        return self
 
 
 class InvoiceLineInput(SalesLineInput):
@@ -85,6 +93,7 @@ class QuotationLineOut(BaseModel):
     discount_amount: Decimal
     line_subtotal: Decimal
     line_total: Decimal
+    entry: UnitPriceOut | None = None
 
 
 class QuotationOut(BaseModel):
@@ -184,6 +193,7 @@ class SalesInvoiceLineOut(BaseModel):
     discount_amount: Decimal
     line_subtotal: Decimal
     line_total: Decimal
+    entry: UnitPriceOut | None = None
     cogs_unit_cost: Decimal | None
     cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
@@ -293,10 +303,17 @@ class CustomerPaymentOut(BaseModel):
 
 class SalesReturnLineInput(BaseModel):
     sales_invoice_line_id: uuid.UUID
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    # Leave the price out to credit what was invoiced; send one only when the user typed it.
     return_unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    entry: UnitPriceIn | None = None
     condition: ReturnCondition = ReturnCondition.GOOD_CONDITION
     serial_numbers: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "SalesReturnLineInput":
+        check_one_form(self, "quantity", "return_unit_price")
+        return self
 
 
 class SalesReturnCreateRequest(BaseModel):
@@ -331,9 +348,11 @@ class SalesReturnLineOut(BaseModel):
     sales_invoice_line_id: uuid.UUID
     stock_movement_id: uuid.UUID | None = None
     condition: str
+    unit_of_measure: str = ""
     quantity: Decimal
     return_unit_price: Decimal
     line_total: Decimal
+    entry: UnitPriceOut | None = None
     cogs_unit_cost: Decimal | None
     cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)

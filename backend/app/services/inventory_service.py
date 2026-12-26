@@ -229,12 +229,16 @@ def unwind_weighted_average_cost(
 
 
 def validate_quantity_for_item(item: InventoryItem, quantity: Decimal) -> None:
-    """Enforce positive numeric quantities and whole-unit checks for 'pcs' items."""
+    """Enforce positive quantities, and whole ones for items counted only in whole units.
+
+    A serial number is one whole unit, so serialized items never take fractions.
+    """
     if quantity <= Decimal("0"):
         raise ValidationDomainError("Quantity must be strictly positive")
-    if item.unit_of_measure.lower() == "pcs" and quantity != quantity.to_integral_value():
+    if (item.whole_units_only or item.is_serialized) and quantity != quantity.to_integral_value():
         raise ValidationDomainError(
-            f"Item '{item.sku}' uses whole-unit 'pcs' and cannot use fractional quantity {quantity}"
+            f"Item '{item.sku}' only takes whole {item.unit_of_measure} and cannot use "
+            f"fractional quantity {quantity}"
         )
 
 
@@ -388,6 +392,7 @@ def pick_in_stock_serials_for_location(
         )
     req_count = int(quantity)
     cleaned = normalize_serial_list(requested_serials)
+    db.flush()
     if cleaned:
         if len(cleaned) != req_count:
             raise ValidationDomainError(
@@ -399,6 +404,7 @@ def pick_in_stock_serials_for_location(
                 .where(func.lower(SerialUnit.serial_number).in_([s.lower() for s in cleaned]))
                 .order_by(SerialUnit.id.asc())
                 .with_for_update()
+                .execution_options(populate_existing=True)
             ).all()
         )
         if len(serial_objs) != req_count:
@@ -426,6 +432,7 @@ def pick_in_stock_serials_for_location(
             .order_by(SerialUnit.created_at.asc(), SerialUnit.serial_number.asc())
             .limit(req_count)
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     )
     if len(serial_objs) != req_count:
@@ -439,7 +446,11 @@ def pick_in_stock_serials_for_location(
 def lock_or_create_balance(
     db: Session, *, item_id: uuid.UUID, location_id: uuid.UUID
 ) -> InventoryBalance:
-    """Safely ensure balance row exists and acquire a PostgreSQL FOR UPDATE row lock."""
+    """Safely ensure balance row exists and acquire a PostgreSQL FOR UPDATE row lock.
+
+    The row is read again under the lock, also when this session had loaded it before.
+    """
+    db.flush()
     stmt = (
         pg_insert(InventoryBalance)
         .values(
@@ -460,6 +471,7 @@ def lock_or_create_balance(
             InventoryBalance.location_id == location_id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if balance is None:
         raise RuntimeError("Failed to lock inventory balance row")
