@@ -61,6 +61,8 @@ export interface QrItemPrefill {
 }
 
 const VALID_ITEM_TYPES: Record<string, ItemType> = {
+  goods: "goods",
+  product: "goods",
   component: "component",
   individual_component: "component",
   factory_module: "factory_module",

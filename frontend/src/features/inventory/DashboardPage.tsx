@@ -4,7 +4,6 @@ import {
   Boxes,
   Briefcase,
   CalendarClock,
-  Cpu,
   Package,
   Smartphone,
   Truck,
@@ -193,10 +192,14 @@ export function DashboardPage() {
           to="/inventory"
         />
         <StatCard
-          label="Loose Components"
-          hint="Available units (on hand − reserved) of all component items"
-          value={formatNumber(sumByType("component"))}
-          icon={Cpu}
+          label="Units in Stock"
+          hint="Available units (on hand − reserved) of all items except services"
+          value={formatNumber(
+            items
+              .filter((i) => i.item_type !== "service")
+              .reduce((acc, i) => acc + Number(i.total_available), 0)
+          )}
+          icon={Boxes}
         />
         <StatCard
           label="Factory Modules"

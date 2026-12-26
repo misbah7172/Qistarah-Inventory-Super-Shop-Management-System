@@ -156,7 +156,7 @@ export function ScannerPage() {
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const isServiceItem = activeItem?.item_type === "service";
   const supportsBom = Boolean(
-    activeItem && activeItem.item_type !== "component" && activeItem.item_type !== "service"
+    activeItem && !["goods", "component", "service"].includes(activeItem.item_type)
   );
 
   const activeBomsQuery = useQuery({
@@ -1010,6 +1010,7 @@ export function ScannerPage() {
           if (info.receivedQuantity) {
             msgs.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
           }
+          if (info.photoError) msgs.push(`Photo not saved: ${info.photoError}`);
           setScanSuccess(msgs.join(" • "));
           void resolveCode(info.barcodeLinked || info.item.sku, false);
         }}

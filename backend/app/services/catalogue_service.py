@@ -4,15 +4,22 @@ import re
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import case, delete, func, or_, select, update
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased, contains_eager, joinedload
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
-from app.domain.enums import ItemType, LocationType, PurchaseOrderStatus
+from app.domain.enums import (
+    SIMPLE_PRODUCT_TYPES,
+    ItemStatus,
+    ItemType,
+    LocationType,
+    PurchaseOrderStatus,
+)
+from app.domain.text import clean_text, match_key
 from app.models.branch import Branch
-from app.models.catalogue import Category, InventoryItem, Location
+from app.models.catalogue import Brand, Category, InventoryItem, Location
 from app.models.inventory import InventoryBalance
 from app.models.purchasing import (
     PurchaseOrder,
@@ -33,11 +40,17 @@ from app.schemas.catalogue import (
 )
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
+from app.services.brand_service import resolve_brand
 
 
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
     return slug or "category"
+
+
+def lock_skus(db: Session) -> None:
+    """Serialize item creation: SKUs are unique ignoring case, the unique index is not."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_item_skus'))"))
 
 
 def compute_stock_status(
@@ -66,32 +79,113 @@ def list_categories(db: Session, *, include_inactive: bool = False) -> list[Cate
     return list(db.scalars(stmt).all())
 
 
-def create_category(
-    db: Session, payload: CategoryCreateRequest, *, actor_id: uuid.UUID
-) -> Category:
-    slug = _slugify(payload.slug or payload.name)
-    existing = db.scalar(select(Category).where(func.lower(Category.slug) == slug.lower()))
-    if existing is not None:
-        raise ConflictError(f"Category slug '{slug}' already exists")
+def lock_categories(db: Session) -> None:
+    """Serialize category writes: name / slug checks and the two-level rule."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_category_master'))"))
 
-    if payload.parent_id is not None and db.get(Category, payload.parent_id) is None:
+
+def _free_slug(db: Session, name: str) -> str:
+    """Slug from the name, numbered when taken (all-Bangla names share the base "category")."""
+    base = _slugify(name)[:90].rstrip("-")
+    taken = {
+        s.lower()
+        for s in db.scalars(
+            select(Category.slug).where(func.lower(Category.slug).startswith(base, autoescape=True))
+        )
+    }
+    slug, number = base, 2
+    while slug in taken:
+        slug = f"{base}-{number}"
+        number += 1
+    return slug
+
+
+def _assert_category_parent(
+    db: Session, parent_id: uuid.UUID, *, category_id: uuid.UUID | None = None
+) -> None:
+    """Two levels only, which also rules out cycles."""
+    if parent_id == category_id:
+        raise ValidationDomainError("A category cannot be its own parent")
+    parent = db.get(Category, parent_id, populate_existing=True)
+    if parent is None:
         raise NotFoundError("Parent category not found")
+    if parent.parent_id is not None:
+        raise ValidationDomainError(
+            f"'{parent.name}' is already a sub-category; choose a top-level category as parent"
+        )
+    if category_id is not None and db.scalar(
+        select(Category.id).where(Category.parent_id == category_id).limit(1)
+    ):
+        raise ValidationDomainError(
+            "This category has sub-categories, so it cannot be placed under another category"
+        )
 
+
+def _assert_category_name_free(
+    db: Session, name: str, parent_id: uuid.UUID | None, *, exclude_id: uuid.UUID | None = None
+) -> None:
+    siblings = select(Category.id, Category.name).where(
+        Category.parent_id.is_(None) if parent_id is None else Category.parent_id == parent_id
+    )
+    key = match_key(name)
+    for sibling_id, sibling_name in db.execute(siblings).all():
+        if sibling_id != exclude_id and match_key(sibling_name) == key:
+            raise ConflictError(f"Category '{sibling_name}' already exists here")
+
+
+def add_category(
+    db: Session,
+    name: str,
+    *,
+    name_bn: str | None = None,
+    slug: str | None = None,
+    parent_id: uuid.UUID | None = None,
+) -> Category:
+    """Check and flush a new category. The caller holds ``lock_categories`` and commits."""
+    if parent_id is not None:
+        _assert_category_parent(db, parent_id)
+    _assert_category_name_free(db, name, parent_id)
+    if slug is not None:
+        slug = _slugify(slug)
+        if db.scalar(select(Category.id).where(func.lower(Category.slug) == slug)) is not None:
+            raise ConflictError(f"Category slug '{slug}' already exists")
     category = Category(
-        name=payload.name.strip(),
-        slug=slug,
-        parent_id=payload.parent_id,
+        name=name,
+        name_bn=name_bn,
+        slug=slug or _free_slug(db, name),
+        parent_id=parent_id,
         is_active=True,
     )
     db.add(category)
     db.flush()
+    return category
+
+
+def create_category(
+    db: Session, payload: CategoryCreateRequest, *, actor_id: uuid.UUID
+) -> Category:
+    lock_categories(db)
+    name = payload.name.strip()
+    if not name:
+        raise ValidationDomainError("Category name cannot be empty")
+    category = add_category(
+        db,
+        name,
+        name_bn=payload.name_bn,
+        slug=payload.slug or None,
+        parent_id=payload.parent_id,
+    )
     record_audit(
         db,
         actor_id=actor_id,
         action="category.create",
         entity_type="category",
         entity_id=str(category.id),
-        details={"name": category.name, "slug": category.slug},
+        details={
+            "name": category.name,
+            "slug": category.slug,
+            "parent_id": str(category.parent_id) if category.parent_id else None,
+        },
     )
     db.commit()
     db.refresh(category)
@@ -101,12 +195,25 @@ def create_category(
 def update_category(
     db: Session, category_id: uuid.UUID, payload: CategoryUpdateRequest, *, actor_id: uuid.UUID
 ) -> Category:
-    category = db.get(Category, category_id)
+    lock_categories(db)
+    category = db.get(Category, category_id, populate_existing=True)
     if category is None:
         raise NotFoundError("Category not found")
 
-    if payload.name is not None:
-        category.name = payload.name.strip()
+    name = payload.name.strip() if payload.name is not None else category.name
+    if not name:
+        raise ValidationDomainError("Category name cannot be empty")
+    parent_id = (
+        payload.parent_id if "parent_id" in payload.model_fields_set else category.parent_id
+    )
+    if parent_id is not None and parent_id != category.parent_id:
+        _assert_category_parent(db, parent_id, category_id=category.id)
+    if parent_id != category.parent_id or match_key(name) != match_key(category.name):
+        _assert_category_name_free(db, name, parent_id, exclude_id=category.id)
+    category.name = name
+    category.parent_id = parent_id
+    if "name_bn" in payload.model_fields_set:
+        category.name_bn = payload.name_bn
     if payload.is_active is not None:
         category.is_active = payload.is_active
 
@@ -116,7 +223,11 @@ def update_category(
         action="category.update",
         entity_type="category",
         entity_id=str(category.id),
-        details={"name": category.name, "is_active": category.is_active},
+        details={
+            "name": category.name,
+            "is_active": category.is_active,
+            "parent_id": str(parent_id) if parent_id else None,
+        },
     )
     db.commit()
     db.refresh(category)
@@ -284,8 +395,15 @@ def _default_serialized_for_type(item_type: ItemType) -> bool:
 
 
 def create_item(
-    db: Session, payload: ItemCreateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: ItemCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    can_create_brand: bool = False,
 ) -> ItemOut:
+    """Create a catalogue item. ``can_create_brand``: the caller holds ``categories:write``, so
+    an unknown legacy ``brand`` name may be added to the brand list."""
+    lock_skus(db)
     sku = payload.sku.strip()
     existing = db.scalar(
         select(InventoryItem).where(func.lower(InventoryItem.sku) == sku.lower())
@@ -293,12 +411,15 @@ def create_item(
     if existing is not None:
         raise ConflictError(f"Item SKU '{sku}' already exists")
 
-    category_name: str | None = None
-    if payload.category_id is not None:
-        category = db.get(Category, payload.category_id)
-        if category is None:
-            raise NotFoundError("Category not found")
-        category_name = category.name
+    if payload.category_id is not None and db.get(Category, payload.category_id) is None:
+        raise NotFoundError("Category not found")
+    brand = resolve_brand(
+        db,
+        brand_id=payload.brand_id,
+        brand_text=payload.brand,
+        can_create=can_create_brand,
+        actor_id=actor_id,
+    )
 
     is_serialized = (
         False
@@ -319,6 +440,7 @@ def create_item(
     item = InventoryItem(
         sku=sku,
         name=payload.name.strip(),
+        name_bn=payload.name_bn,
         item_type=payload.item_type.value,
         category_id=payload.category_id,
         inventory_account_id=payload.inventory_account_id,
@@ -326,27 +448,33 @@ def create_item(
         cogs_account_id=payload.cogs_account_id,
         expense_account_id=payload.expense_account_id,
         description=payload.description,
-        brand=payload.brand.strip() if payload.brand else None,
+        brand_id=brand.id if brand is not None else None,
         supplier=payload.supplier.strip() if payload.supplier else None,
         part_number=payload.part_number.strip() if payload.part_number else None,
         unit_of_measure=payload.unit_of_measure.strip().lower(),
         min_stock_threshold=payload.min_stock_threshold,
         unit_cost=payload.unit_cost,
         selling_price=payload.selling_price,
+        hs_code=payload.hs_code,
+        vat_rate=payload.vat_rate,
         is_serialized=is_serialized,
         is_recurring=is_recurring,
         billing_period_months=billing_period_months,
         attributes=payload.attributes,
         notes=payload.notes,
-        is_archived=False,
     )
 
     validated_bom_lines: list[tuple[InventoryItem, Decimal, str | None]] = []
     if payload.bom_lines:
         from app.services.inventory_service import validate_quantity_for_item
 
-        if payload.item_type in {ItemType.COMPONENT, ItemType.SERVICE}:
-            raise ValidationDomainError("Individual components and services cannot define a BOM")
+        if (
+            payload.item_type.value in SIMPLE_PRODUCT_TYPES
+            or payload.item_type == ItemType.SERVICE
+        ):
+            raise ValidationDomainError(
+                "Goods, individual components and services cannot define a BOM"
+            )
 
         seen_children: set[uuid.UUID] = set()
         for bl in payload.bom_lines:
@@ -447,11 +575,44 @@ def create_item(
     )
     db.commit()
     db.refresh(item)
-    return _to_item_out(item, category_name=category_name)
+    return to_item_out(item)
+
+
+def _requested_status(item: InventoryItem, payload: ItemUpdateRequest) -> str:
+    """New status from ``status`` and/or the legacy ``is_archived`` flag."""
+    archived = ItemStatus.ARCHIVED.value
+    if payload.status is not None:
+        if payload.is_archived is not None and payload.is_archived != (
+            payload.status.value == archived
+        ):
+            raise ValidationDomainError(
+                f"'status' ({payload.status.value}) and 'is_archived' "
+                f"({str(payload.is_archived).lower()}) do not agree"
+            )
+        return payload.status.value
+    if payload.is_archived:
+        return archived
+    if payload.is_archived is False and item.status == archived:
+        return ItemStatus.ACTIVE.value
+    return item.status
+
+
+def _audited_item_fields(item: InventoryItem, brand_name: str | None) -> dict[str, str | None]:
+    return {
+        "status": item.status,
+        "brand": brand_name,
+        "hs_code": item.hs_code,
+        "vat_rate": format(item.vat_rate.normalize(), "f"),
+    }
 
 
 def update_item(
-    db: Session, item_id: uuid.UUID, payload: ItemUpdateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    item_id: uuid.UUID,
+    payload: ItemUpdateRequest,
+    *,
+    actor_id: uuid.UUID,
+    can_create_brand: bool = False,
 ) -> ItemOut:
     item = db.scalar(
         select(InventoryItem)
@@ -464,8 +625,32 @@ def update_item(
     if payload.category_id is not None and db.get(Category, payload.category_id) is None:
         raise NotFoundError("Category not found")
 
+    brand_name = item.brand
+    before = _audited_item_fields(item, brand_name)
+    item.status = _requested_status(item, payload)
+    if "brand_id" in payload.model_fields_set or payload.brand is not None:
+        if payload.brand_id is None and "brand_id" in payload.model_fields_set and (
+            payload.brand and payload.brand.strip()
+        ):
+            raise ValidationDomainError("'brand_id' is null but 'brand' names a brand")
+        brand = resolve_brand(
+            db,
+            brand_id=payload.brand_id,
+            brand_text=payload.brand,
+            can_create=can_create_brand,
+            actor_id=actor_id,
+            current_brand_id=item.brand_id,
+        )
+        item.brand_id = brand.id if brand is not None else None
+        brand_name = brand.name if brand is not None else None
     if payload.name is not None:
         item.name = payload.name.strip()
+    if "name_bn" in payload.model_fields_set:
+        item.name_bn = payload.name_bn
+    if "hs_code" in payload.model_fields_set:
+        item.hs_code = payload.hs_code
+    if payload.vat_rate is not None:
+        item.vat_rate = payload.vat_rate
     if "category_id" in payload.model_fields_set:
         item.category_id = payload.category_id
     for acc_field in (
@@ -478,8 +663,6 @@ def update_item(
             setattr(item, acc_field, getattr(payload, acc_field))
     if payload.description is not None:
         item.description = payload.description
-    if payload.brand is not None:
-        item.brand = payload.brand.strip() or None
     if payload.supplier is not None:
         item.supplier = payload.supplier.strip() or None
     if payload.part_number is not None:
@@ -534,8 +717,6 @@ def update_item(
                 item.billing_period_months = None
     if payload.attributes is not None:
         item.attributes = payload.attributes
-    if payload.is_archived is not None:
-        item.is_archived = payload.is_archived
     if payload.notes is not None:
         item.notes = payload.notes
 
@@ -545,12 +726,16 @@ def update_item(
         action="item.update",
         entity_type="inventory_item",
         entity_id=str(item.id),
-        details={"sku": item.sku, "is_archived": item.is_archived},
+        details={
+            "sku": item.sku,
+            "is_archived": item.status == ItemStatus.ARCHIVED.value,
+            "before": before,
+            "after": _audited_item_fields(item, brand_name),
+        },
     )
     db.commit()
     db.refresh(item)
-    category_name = item.category.name if item.category else None
-    return _to_item_out(item, category_name=category_name)
+    return to_item_out(item)
 
 
 def get_item_with_stock(
@@ -615,9 +800,8 @@ def get_item_with_stock(
         item_type=item.item_type,
     )
 
-    cat_name = item.category.name if item.category else None
     return ItemWithStockOut(
-        **_to_item_out(item, category_name=cat_name).model_dump(),
+        **to_item_out(item).model_dump(),
         total_on_hand=on_hand,
         total_reserved=reserved,
         total_available=available,
@@ -637,12 +821,16 @@ def list_items_with_stock(
     location_id: uuid.UUID | None = None,
     stock_status: str | None = None,
     include_archived: bool = False,
+    brand_id: uuid.UUID | None = None,
+    status: ItemStatus | None = None,
+    variant_group_id: uuid.UUID | None = None,
     page: int = 1,
     page_size: int = 25,
     scope: BranchScope | None = None,
 ) -> tuple[list[ItemWithStockOut], int]:
     """Items with stock totals; with a scope, totals cover only the scope's branches and a
-    ``location_id`` outside the scope is 404."""
+    ``location_id`` outside the scope is 404. A category includes its sub-categories; an
+    explicit ``status`` overrides ``include_archived``."""
     if scope is not None and location_id is not None:
         loc = db.get(Location, location_id)
         if loc is None or not scope.is_visible(loc.branch_id):
@@ -701,21 +889,40 @@ def list_items_with_stock(
     available_expr = on_hand_expr - reserved_expr
 
     filters: list[ColumnElement[bool]] = []
-    if not include_archived:
+    parent_category = aliased(Category)
+    if status is not None:
+        filters.append(InventoryItem.status == status.value)
+    elif not include_archived:
         filters.append(InventoryItem.is_archived.is_(False))
+    if brand_id is not None:
+        filters.append(InventoryItem.brand_id == brand_id)
+    if variant_group_id is not None:
+        filters.append(InventoryItem.variant_group_id == variant_group_id)
     if item_type is not None:
         filters.append(InventoryItem.item_type == item_type.value)
     if category_id is not None:
-        filters.append(InventoryItem.category_id == category_id)
-    if search and search.strip():
-        term = f"%{search.strip()}%"
+        filters.append(or_(Category.id == category_id, Category.parent_id == category_id))
+    search = (search or "").replace("\x00", "")
+    if search.strip():
+        # Bangla letters can be typed in two Unicode forms: try the text as typed and as stored.
+        terms = {search.strip(), clean_text(search)}
         filters.append(
             or_(
-                InventoryItem.sku.ilike(term),
-                InventoryItem.name.ilike(term),
-                InventoryItem.part_number.ilike(term),
-                InventoryItem.brand.ilike(term),
-                Category.name.ilike(term),
+                *(
+                    column.icontains(term, autoescape=True)
+                    for term in sorted(terms)
+                    for column in (
+                        InventoryItem.sku,
+                        InventoryItem.name,
+                        InventoryItem.name_bn,
+                        InventoryItem.part_number,
+                        Brand.name,
+                        Category.name,
+                        Category.name_bn,
+                        parent_category.name,
+                        parent_category.name_bn,
+                    )
+                )
             )
         )
     if location_id is not None:
@@ -743,7 +950,6 @@ def list_items_with_stock(
     base_stmt = (
         select(
             InventoryItem,
-            Category.name.label("category_name"),
             on_hand_expr.label("total_on_hand"),
             reserved_expr.label("total_reserved"),
             available_expr.label("total_available"),
@@ -763,8 +969,16 @@ def list_items_with_stock(
             ).label("stock_status"),
         )
         .outerjoin(Category, InventoryItem.category_id == Category.id)
+        .outerjoin(parent_category, Category.parent_id == parent_category.id)
+        .outerjoin(Brand, InventoryItem.brand_id == Brand.id)
         .outerjoin(bal_cte, InventoryItem.id == bal_cte.c.item_id)
         .outerjoin(po_cte, InventoryItem.id == po_cte.c.item_id)
+        .options(
+            contains_eager(InventoryItem.category).contains_eager(
+                Category.parent.of_type(parent_category)
+            ),
+            contains_eager(InventoryItem.brand_ref),
+        )
     )
     if filters:
         base_stmt = base_stmt.where(*filters)
@@ -773,6 +987,8 @@ def list_items_with_stock(
         select(func.count())
         .select_from(InventoryItem)
         .outerjoin(Category, InventoryItem.category_id == Category.id)
+        .outerjoin(parent_category, Category.parent_id == parent_category.id)
+        .outerjoin(Brand, InventoryItem.brand_id == Brand.id)
         .outerjoin(bal_cte, InventoryItem.id == bal_cte.c.item_id)
         .outerjoin(po_cte, InventoryItem.id == po_cte.c.item_id)
     )
@@ -781,41 +997,51 @@ def list_items_with_stock(
 
     total = int(db.scalar(count_stmt) or 0)
     rows = db.execute(
-        base_stmt.order_by(InventoryItem.name.asc())
+        base_stmt.order_by(InventoryItem.name.asc(), InventoryItem.id.asc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
 
     results = [
         ItemWithStockOut(
-            **_to_item_out(row[0], category_name=row[1]).model_dump(),
-            total_on_hand=Decimal(row[2]),
-            total_reserved=Decimal(row[3]),
-            total_available=Decimal(row[4]),
-            total_on_order=Decimal(row[5]),
-            total_quarantined=Decimal(row[6]),
-            total_stock_value=Decimal(row[7]).quantize(Decimal("0.0001")),
-            stock_status=str(row[8]),
+            **to_item_out(row[0]).model_dump(),
+            total_on_hand=Decimal(row[1]),
+            total_reserved=Decimal(row[2]),
+            total_available=Decimal(row[3]),
+            total_on_order=Decimal(row[4]),
+            total_quarantined=Decimal(row[5]),
+            total_stock_value=Decimal(row[6]).quantize(Decimal("0.0001")),
+            stock_status=str(row[7]),
         )
         for row in rows
     ]
     return results, total
 
 
-def _to_item_out(item: InventoryItem, *, category_name: str | None) -> ItemOut:
+def to_item_out(item: InventoryItem) -> ItemOut:
+    category = item.category
+    parent = category.parent if category is not None else None
+    image_url = (
+        f"/api/items/{item.id}/image?v={item.image_id}" if item.image_id is not None else None
+    )
     return ItemOut(
         id=item.id,
         sku=item.sku,
         name=item.name,
+        name_bn=item.name_bn,
         item_type=ItemType(item.item_type),
         category_id=item.category_id,
-        category_name=category_name,
+        category_name=category.name if category is not None else None,
+        parent_category_name=parent.name if parent is not None else None,
         inventory_account_id=item.inventory_account_id,
         sales_account_id=item.sales_account_id,
         cogs_account_id=item.cogs_account_id,
         expense_account_id=item.expense_account_id,
         description=item.description,
+        brand_id=item.brand_id,
         brand=item.brand,
+        hs_code=item.hs_code,
+        vat_rate=item.vat_rate,
         supplier=item.supplier,
         part_number=item.part_number,
         unit_of_measure=item.unit_of_measure,
@@ -826,7 +1052,12 @@ def _to_item_out(item: InventoryItem, *, category_name: str | None) -> ItemOut:
         is_recurring=item.is_recurring,
         billing_period_months=item.billing_period_months,
         attributes=item.attributes,
+        status=ItemStatus(item.status),
         is_archived=item.is_archived,
+        image_url=image_url,
+        thumb_url=f"{image_url}&size=thumb" if image_url is not None else None,
+        variant_group_id=item.variant_group_id,
+        variant_attributes=item.variant_attributes,
         notes=item.notes,
         created_at=item.created_at,
         updated_at=item.updated_at,
@@ -844,6 +1075,7 @@ def delete_category(
     db: Session, category_id: uuid.UUID, *, actor_id: uuid.UUID
 ) -> None:
     """Delete an unused category; reject if items or subcategories reference it."""
+    lock_categories(db)
     category = db.get(Category, category_id)
     if category is None:
         raise NotFoundError("Category not found")
@@ -1260,12 +1492,10 @@ def delete_item(
 
 
 def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
-    """Return distinct non-empty brands and suppliers across items and active vendors."""
+    """Active brand names, and distinct suppliers across items and active vendors."""
     from app.models.shipment import Recipient
 
-    brand_rows = db.scalars(
-        select(InventoryItem.brand).where(InventoryItem.brand.is_not(None)).distinct()
-    ).all()
+    brands = db.scalars(select(Brand.name).where(Brand.is_active.is_(True))).all()
     supplier_rows = db.scalars(
         select(InventoryItem.supplier).where(InventoryItem.supplier.is_not(None)).distinct()
     ).all()
@@ -1275,12 +1505,6 @@ def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
             Recipient.is_archived.is_(False),
         )
     ).all()
-
-    brand_map: dict[str, str] = {}
-    for b in brand_rows:
-        clean = (b or "").strip()
-        if clean and clean.lower() not in brand_map:
-            brand_map[clean.lower()] = clean
 
     supplier_map: dict[str, str] = {}
     for s in supplier_rows:
@@ -1293,6 +1517,6 @@ def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
             supplier_map[clean.lower()] = clean
 
     return ItemSuggestionsOut(
-        brands=sorted(brand_map.values(), key=str.lower),
+        brands=sorted(brands, key=str.lower),
         suppliers=sorted(supplier_map.values(), key=str.lower),
     )

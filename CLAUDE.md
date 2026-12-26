@@ -38,10 +38,10 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        29 migrations (through phase 31, login attempts);
-                           head = d4b8e2c6f173.
-  tests/                   37 pytest files, 172 tests, real PostgreSQL test DB
-                           (do not run two suites at once)
+  alembic/versions/        30 migrations (through phase 32, product master);
+                           head = e5c7a9d2b418.
+  tests/                   38 pytest files, 252 tests, real PostgreSQL test DB; run_parallel.py runs
+                           them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
   features/<domain>/       pages: accounting, items, payables, purchasing, sales (incl. QuickSale),
@@ -68,6 +68,7 @@ uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8001     # docs at http://127.0.0.1:8001/docs
 uv run pytest -q            # needs Postgres up; uses DB qistarah_inventory_test from root .env
 uv run pytest tests/test_payables.py -q             # targeted
+uv run python tests/run_parallel.py                 # full suite in 4 groups (fails if any test was missed)
 uv run ruff check .         # line-length 100, rules E,F,I,B,UP
 uv run mypy app             # strict
 uv run python -m app.cli create-admin --username admin --email admin@qistarah.local --full-name "Admin User" --password "<pw>"
@@ -106,6 +107,13 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
 - **Fixed assets (`fixed_asset_service.py`):** `fixed_assets`, `depreciation_runs`, `depreciation_entries`; acquisition (journal entry or already recorded), monthly depreciation runs posting `JournalSourceType.DEPRECIATION` against open periods, run reversal, disposal/undo-disposal, void; permissions `fixed_assets:read|write|depreciate`; UI `features/fixed-assets/FixedAssetsPage.tsx`.
 - **Financial reports & Quick Sale (Phase 6):** `app/reports/financial_reports.py` + `api/financial_reports.py` expose P&L, balance sheet, trial balance, account ledger, AR/AP aging, sales by customer/item, purchases by vendor; `services/quick_sale_service.py` + `features/sales/QuickSalePage.tsx`; UI `features/reports/FinancialReportsPage.tsx`.
 - **Demo seed & inline quick-add:** `app/seed_demo.py` creates an idempotent demo dataset (~5 records per module) through the real services; `components/common/QuickAddEntity.tsx` + `lib/accounts.ts` provide inline "+ Add new" in master-data dropdowns.
+- **Product master (phase 32):** shop products are `ItemType.GOODS`; `component`, modules and finished devices are the inherited assembly types and stay readable, but the pickers only offer Goods and Service. `goods` behaves like `component` (no BOM, no disassembly): use `SIMPLE_PRODUCT_TYPES` (`domain/enums.py`). `inventory_items.status` (`active|discontinued|archived`) is the source; `is_archived` is a **generated column**, never write it. Only active items can be put on or submitted with a purchase order; orders placed earlier can still be received.
+- **Brands (`brand_service.py`, `/api/brands`):** `inventory_items.brand_id` → `brands`; names are unique by `match_key` (`domain/text.py`: case and spacing ignored). Free text (import, seeds) goes through the brand resolver, never straight to a column. New names need `categories:write`; inactive brands cannot be chosen for new items.
+- **Variants (`variant_service.py`, `/api/variant-groups`):** each variant is its own item/SKU in an `item_variant_groups` row (axes size, colour, material); stock, cost and barcodes are per item. New variants start with cost 0 and no stock.
+- **Item photos (`item_image_service.py`, `image_storage.py`):** uploads are checked, turned upright, stripped of metadata and re-encoded under generated names; replaced files are kept on disk. `encode_webp` always needs `DimensionLimits` (JPEG 60 megapixels, decoded at a reduced scale; other formats 16) and runs at most two at a time per process, because Pillow needs four bytes per pixel.
+- **Request size:** `core/body_limit.py` answers 413 before sign-in above max(`ATTACHMENT_MAX_UPLOAD_MB`, 15) + 5 MB; `deploy/Caddyfile` has the same limit (`request_body max_size 20MiB`), raise both together.
+- **Text and price input:** catalogue request bodies inherit `CatalogueRequest` (refuses NUL) and use `ItemName` / `CategoryName` / `BrandName` / `Price` from `schemas/catalogue.py`; outside schemas use `domain.text.clean_name`. Prices round to four decimals and must fit `numeric(14,4)`.
+- **Lock order for catalogue writes:** SKU → category → brand (advisory locks). VAT % and HS code are only stored; no posting uses them.
 - **Audit:** `audit_service.record_audit(db, actor_id=..., action=..., entity_type=..., entity_id=..., details={...})` → `audit_logs` (actor, action, entity, JSON details, created_at).
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.
@@ -136,7 +144,7 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
 
 - **Sibling project on the same PC:** the original Qistara app lives in `D:\Qistara_Tech` and uses ports 80/443 (Caddy), 8000 (backend), 5173 (Vite) and Postgres **5433**. This project is deliberately offset: Postgres **5434** (compose project `qistarah`, container `qistarah-postgres-1`), backend **8001**, Vite **5174**, Caddy **8080/8443**. Never point this repo at 5433 or the `qistara_*` databases, and never hardcode 5432.
 - Databases: `qistarah_inventory` (dev) and `qistarah_inventory_test` (pytest). Cookies are `qistarah_session` / `qistarah_csrf`, so both apps can be logged in on localhost at once.
-- `pytest` drops and recreates the `public` schema of `qistarah_inventory_test` on session start — never point `DATABASE_URL` at real data when testing, and never run two suites at once.
+- `pytest` drops and recreates the `public` schema of `qistarah_inventory_test` on session start — never point `DATABASE_URL` at real data when testing, and never run two suites on the same database at once. `QISTARAH_TEST_DB` selects another test database (must start with the default name `qistarah_inventory_test`; created when missing); `tests/run_parallel.py` uses `..._test_1` to `..._test_4`. Tests with their own engine must use `conftest.resolve_test_db_name`, not a fixed name. App startup inside tests no longer touches the dev database.
 - Backend on host reads the repo-root `.env`; containers get env from `docker-compose.yml`. `.env` is gitignored — never print or commit secrets. `deploy/backup/dumps/` and `data/` may contain copies of the original project's data: gitignored, never commit them.
 - Production compose (`deploy/docker-compose.prod.yml`) uses project `qistarah`, external volumes `qistarah_pgdata` / `qistarah_attachments`, and images `misbah7172/qistarah:backend|web`. CI (`.github/workflows/docker-publish.yml`) publishes on push to `release` and needs `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets in this repo.
 - Prettier is **not** a project dependency — don't run `npx prettier` (it downloads one and reformats whole files). ESLint via `pnpm lint` only.

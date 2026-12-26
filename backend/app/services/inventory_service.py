@@ -253,6 +253,8 @@ def _serial_prefix_for_item(db: Session, item: InventoryItem) -> str:
         return sys_settings.serial_prefix_finished_device
     if item.item_type == ItemType.FACTORY_MODULE.value:
         return "QST-FM"
+    if item.item_type == ItemType.GOODS.value:
+        return "QST-GDS"
     return "QST-CMP"
 
 

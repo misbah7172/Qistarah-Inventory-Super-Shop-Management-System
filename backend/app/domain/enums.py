@@ -19,11 +19,33 @@ class RoleDataScope(StrEnum):
 
 
 class ItemType(StrEnum):
+    # Shop products use GOODS; the other physical types belong to the hidden assembly modules.
+    GOODS = "goods"
     COMPONENT = "component"
     FACTORY_MODULE = "factory_module"
     CUSTOM_MODULE = "custom_module"
     FINISHED_DEVICE = "finished_device"
     SERVICE = "service"
+
+
+# Plain bought-and-sold stock: never assembled, so no BOM and no disassembly.
+SIMPLE_PRODUCT_TYPES: frozenset[str] = frozenset(
+    {ItemType.GOODS.value, ItemType.COMPONENT.value}
+)
+
+
+class ItemStatus(StrEnum):
+    """``discontinued``: sell what is left, but do not order more. ``archived``: hidden."""
+
+    ACTIVE = "active"
+    DISCONTINUED = "discontinued"
+    ARCHIVED = "archived"
+
+
+class VariantAxis(StrEnum):
+    SIZE = "size"
+    COLOUR = "colour"
+    MATERIAL = "material"
 
 
 class LocationType(StrEnum):

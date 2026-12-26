@@ -42,20 +42,25 @@ Use the left sidebar to switch between areas:
 - **Dashboard:** Today's overview (Total Stock Value, Item counts, Open Purchase Orders, Shipments, Low-Stock warnings, Recent Activity).
 - **Barcode Scanner** (also **Quick Scan** button at the top right): Instantly look up, edit, or add items by scanning barcodes or QR codes.
 - **Inventory:** Master list of every product and service you buy, build, or sell.
-- **Components / Modules / Machines / Services:** Filtered views of your items and service offerings based on what they are.
+- **Services** and other type pages: the same list, filtered by type.
 - **BOM / Composition:** Build lists (recipes) showing which parts make up a module or finished machine.
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
 - **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
 - **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
 - **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
-- **Users & Settings:** Storage locations, categories, user accounts, currency, and label prefixes.
+- **Users & Settings:** Storage locations, categories, brands, user accounts, currency, and label prefixes.
 
 ---
 
-## 3. The 5 Item Types Explained Simply
+## 3. Item Types Explained Simply
 
-Everything in your catalogue belongs to one of five simple groups:
+New items are one of two types:
+
+- **Goods:** anything you buy and sell in the shop (pans, plates, storage boxes).
+- **Service:** something without stock (delivery, installation, a subscription).
+
+Older items may still have one of these assembly types. They keep working, but you no longer choose them for new shop items:
 
 1. **Individual Component / Part:** Basic standalone parts or supplies (for example: motors, screws, batteries, cases, cables, sensors, packaging).
 2. **Factory-Made Module:** Ready-made assemblies you buy complete from a supplier. You can optionally list what is inside them for reference, without deducting your own loose parts.
@@ -71,23 +76,25 @@ Everything in your catalogue belongs to one of five simple groups:
 
 ## 4. Adding & Editing Items
 
-You can add items from **Inventory**, **Components**, **Modules**, **Machines**, or **Services**:
+You can add items from **Inventory** or **Services**:
 
 ### Option A: Add a Basic Item (`+ New Item`)
 1. Click **+ New Item**.
 2. Fill in:
    - **Item Code / SKU:** A short unique code (e.g., `PART-001`).
-   - **Item Type:** Part, Factory-Made Module, Custom-Made Module, Finished Machine, or Service.
-   - **Item Name:** Clear everyday name.
-   - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. **Brand** and **Supplier** fields also suggest previously used names automatically.
+   - **Item Type:** Goods or Service.
+   - **Item Name:** Clear everyday name. **Name (Bangla)** is optional.
+   - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. Choose the **Brand** from the list. The **Supplier** field suggests names you used before.
    - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Min Stock Alert** (for physical products).
    - **Unit Cost** & optional **Selling Price**.
+   - **VAT %** and **HS code** (optional). They are saved for later and are not added to bills yet.
+   - **Photo** (optional). If the photo cannot be saved, the item is still saved and you see a message. Very large pictures are only accepted as JPG.
    - **Specifications & Reference Links (optional):** Use one-click presets for products (**Reference URL**, **Datasheet URL**, **Size**, **Color**, **Weight**, **Rating**) or services (**Reference URL**, **Portal URL**, **Domain Name**, **Service Tier**, **SLA**, **Support URL**), or click **+ Add Custom Field**. Any web address saved in a Reference/Portal/Datasheet URL opens as a clickable link in Catalogue tables, Item Details, and Barcode Scanner results.
    - **Initial Stock Quantity (optional):** Enter a starting count if you already have stock on the shelf (if **Individually Serialized** is checked, you can also scan each unit's supplier `S/N:` sticker right here).
 3. Click **Create Item**.
 
 ### Option B: Add a Module or Machine Together With Its Build List (`With BOM`)
-When creating a **Factory-Made Module**, **Custom-Made Module**, or **Finished Machine**:
+This is only for the older assembly types (**Factory-Made Module**, **Custom-Made Module**, **Finished Machine**), for example when you clone one:
 1. Click **+ New Item**.
 2. At the top of the box, click **With BOM**.
 3. Fill in the SKU and Item Name.
@@ -105,6 +112,21 @@ Useful when adding items that share the same name, pricing, specs, or BOM but ha
 1. Click **Clone** on an existing item row (or on its Item Detail page) to copy its Name, Type, Category, Brand, Supplier, Pricing, Specs, Serialized setting, and active BOM/recipe while leaving **Item Code / SKU** and **Model / Part Number** blank.
 2. Enter (or scan) the new **Item Code / SKU** and **Model / Part Number**.
 3. Click **Save & Add Similar** to save the item and immediately keep the form open with all shared details intact to enter the next model, or click **Create Item** when done.
+
+### Option E: Make Variants (sizes, colours, materials)
+Use this when one product comes in several versions, for example a pan in 20, 24 and 28 cm:
+1. Click **Make variants** on the item row or on the item page.
+2. Type the sizes, colours or materials.
+3. Check the list. You can change each code (SKU) and price, or leave out a version.
+4. Create them. Each version is its own item, with its own stock, barcode and price. New versions start with no stock and a cost of 0.
+
+You can make up to 100 new versions at a time. The item page shows all versions under **Variants**.
+
+### Item Status
+Click **Edit** to change the status:
+- **Active:** normal.
+- **Discontinued:** you can sell what is left, but you cannot order it again.
+- **Archived:** hidden from the normal lists. The history is kept.
 
 ### Editing, Deleting, or Archiving an Item
 - Click **Edit** on any item row to change its name, pricing, specs, or alerts.
@@ -216,7 +238,8 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
 ## 11. Settings, Currency & Users (`Users & Settings`)
 
 - **Locations:** Add extra shelves, racks, rooms, or warehouses alongside `MAIN`.
-- **Categories:** Organize your items into clean groups.
+- **Categories:** Organize your items into groups and sub-groups. Each can have a Bangla name.
+- **Brands:** The list of brands you can choose on an item. Names that differ only in capital letters or spaces count as the same brand. Make a brand inactive to stop using it for new items.
 - **Users:** Add staff logins and pick each user's **role** (the list comes from the Roles page). Branch access is set on the Branches page.
   - A new user gets a temporary password from you and must choose their own at the first sign-in.
   - **Reset password** gives another user a new temporary password: they are signed out everywhere and must choose their own again. For your own login the button is **Change password**.
@@ -302,7 +325,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
 2. Open **Opening Setup** (one-time go-live onboarding, Admin only):
-   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories/units).
+   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories, units and brands). A new brand needs the right to manage categories and brands. If the type is empty, the item becomes Goods.
    - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, notes`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
    - **3. Opening Account Balances (CSV):** Post opening GL balances as of Go-Live Date (auto-balancing any difference into Opening Balance Equity `3000`).
 

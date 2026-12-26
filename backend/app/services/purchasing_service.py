@@ -15,6 +15,7 @@ from app.core.exceptions import (
 )
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
+    ItemStatus,
     ItemType,
     JournalSourceType,
     MovementReferenceType,
@@ -131,6 +132,12 @@ def _assert_po_in_scope(
     )
 
 
+def _assert_can_order(item: InventoryItem) -> None:
+    """New orders are for active items only; orders placed earlier can still be received."""
+    if item.status != ItemStatus.ACTIVE.value:
+        raise ValidationDomainError(f"Item '{item.sku}' is {item.status} and cannot be ordered")
+
+
 def _apply_po_draft_items(
     db: Session, po: PurchaseOrder, items_input: list[PurchaseOrderItemInput]
 ) -> None:
@@ -149,6 +156,7 @@ def _apply_po_draft_items(
         item = db.get(InventoryItem, line.item_id)
         if item is None or item.is_archived:
             raise NotFoundError(f"Active item {line.item_id} not found")
+        _assert_can_order(item)
         validate_quantity_for_item(item, line.quantity_ordered)
 
         db.add(
@@ -333,6 +341,8 @@ def submit_purchase_order(
     validate_po_transition(po.status, PurchaseOrderStatus.ORDERED)
     if not po.items:
         raise ValidationDomainError("Cannot submit an empty purchase order")
+    for line in po.items:
+        _assert_can_order(line.item)
 
     po.status = PurchaseOrderStatus.ORDERED.value
     po.order_date = po.order_date or date.today()
@@ -1023,6 +1033,8 @@ def get_reorder_suggestions(db: Session, *, scope: BranchScope) -> list[ReorderS
     suggestions: list[ReorderSuggestionOut] = []
     for item in items:
         if item.item_type == ItemType.SERVICE or item.min_stock_threshold <= Decimal("0"):
+            continue
+        if item.status == ItemStatus.DISCONTINUED:
             continue
         projected = item.total_available + item.total_on_order
         if projected > item.min_stock_threshold:

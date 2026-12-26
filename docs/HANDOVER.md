@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-26.
 
 ## Where things stand
 
@@ -92,7 +92,15 @@ Last updated: 2026-12-23.
   - **Failed sign-out:** the screen is cleared at once, and the login page says that the server did not confirm and offers a retry. Until it succeeds or somebody signs in, the old session is not restored, also after a reload. If nobody retries, the server ends it at the idle timeout.
   - Accepted: 10 failures on a username also block that account's email (one counter), so somebody who already knows both can tell they belong together.
   - Tests: `tests/test_security_controls.py` (40 tests, incl. a sweep over every API route for a forced user).
-- Alembic head `d4b8e2c6f173` (phase 31, login attempts; previous `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 1 (product master, brands, status, photos, variants) is done** on branch `phase-2/product-master` (not committed yet):
+  - Migration `e5c7a9d2b418` (phase 32): `brands` (backfilled from the old text column; spellings that differ only in case or spacing are merged and listed in one audit row), `item_variant_groups`, `item_images`; item columns `status`, `name_bn`, `hs_code`, `vat_rate`, `brand_id`, variant fields; `categories.name_bn`. `is_archived` is now generated from `status`. It locks `inventory_items` while it runs: take a backup and run it outside shop hours.
+  - New item type `goods` (default). The old assembly types still work for existing items, and `/components` is hidden.
+  - API: `/api/brands`, `/api/variant-groups` (preview + generate, idempotent), `PUT/DELETE /api/items/{id}/image`. Categories have a tree in Settings (parent, Bangla name).
+  - Opening import: `brand` goes through the brand list, blank type = goods, samples are shop products.
+  - Review fixes: photo decoding needs far less memory (50-megapixel phone photo about 570 → 25 MB for item photos), size limits for documents too, request size limit before sign-in (backend and Caddyfile), 422 for text and prices the database cannot store, archived items cannot be submitted on a purchase order, brand lock taken up front in the import, `%` and `_` searched literally, search finds Bangla category names, item list rows of 57-68 px.
+  - Tests: `tests/test_phase2_product_master.py` (80). `tests/run_parallel.py` runs the suite in 4 groups on separate databases.
+  - Known gaps: adding, correcting or removing a member of a variant group has an API but no screen; replaced photo files are not cleaned up; on a 1400 px screen the item list scrolls sideways to reach the row buttons; pickers load at most 200 items; VAT % and HS code are stored only.
+- Alembic head `e5c7a9d2b418` (phase 32, product master; previous `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -104,6 +112,10 @@ Last updated: 2026-12-23.
 - D5 VAT is captured only, no filing.
 
 ## Next step
+
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 and 2 (product master, variants) are done; next is part 3, units (`docs/ROADMAP.md` → "Phase 2").
+
+From Phase 1:
 
 **Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d), as are DB-backed roles (3a), cost redaction (3b) and the security controls (4). Remaining in Phase 1: item 4 (deployment decision Q3 and scheduled backups). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
 
@@ -119,13 +131,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-24, Phase 1 part 4)
+## Verification baseline (2026-12-26, Phase 2 parts 1-2)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 144 source files |
-| `uv run pytest -q` | 172 passed |
+| `uv run mypy app` | Success, 153 source files |
+| `uv run python tests/run_parallel.py` | 252 passed, collected = executed = 252 |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

@@ -132,11 +132,11 @@ class DemoSeeder:
 
         items = {}
         for sku, name, itype, cost, price, minq in [
-            ("DEMO-RTR-01", "Wi-Fi 6 Router (Demo)", "finished_device", "2800", "4200", "10"),
-            ("DEMO-SW-24", "24-Port Gigabit Switch (Demo)", "finished_device", "9500", "13500",
+            ("DEMO-RTR-01", "Wi-Fi 6 Router (Demo)", "goods", "2800", "4200", "10"),
+            ("DEMO-SW-24", "24-Port Gigabit Switch (Demo)", "goods", "9500", "13500",
              "4"),
-            ("DEMO-CAT6", "Cat6 Cable Box 305m (Demo)", "component", "6000", "8500", "5"),
-            ("DEMO-UPS-1K", "Online UPS 1kVA (Demo)", "finished_device", "7200", "10500", "3"),
+            ("DEMO-CAT6", "Cat6 Cable Box 305m (Demo)", "goods", "6000", "8500", "5"),
+            ("DEMO-UPS-1K", "Online UPS 1kVA (Demo)", "goods", "7200", "10500", "3"),
             ("DEMO-SVC-INST", "Network Installation Service (Demo)", "service", "0", "3000",
              "0"),
         ]:

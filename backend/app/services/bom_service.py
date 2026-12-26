@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.bom_rules import detect_bom_cycle
-from app.domain.enums import ItemType, SerialStatus
+from app.domain.enums import SIMPLE_PRODUCT_TYPES, ItemType, SerialStatus
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.catalogue import InventoryItem
 from app.models.inventory import InventoryBalance
@@ -585,7 +585,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
             child = items_by_id.get(line.child_item_id)
             if child is None:
                 continue
-            if child.item_type == ItemType.COMPONENT.value:
+            if child.item_type in SIMPLE_PRODUCT_TYPES:
                 add_embedded_component(
                     root_item, root_on_hand_qty, child.id, container_qty * next_mult, target_bucket
                 )
@@ -619,7 +619,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
             child = items_by_id.get(cons.consumed_item_id)
             if child is None:
                 continue
-            if child.item_type == ItemType.COMPONENT.value:
+            if child.item_type in SIMPLE_PRODUCT_TYPES:
                 add_embedded_component(
                     root_item,
                     root_on_hand_qty,
@@ -721,7 +721,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
         total = loose_oh + emb_cm + emb_fd + info_fm
 
         if (
-            item.item_type == ItemType.COMPONENT.value
+            item.item_type in SIMPLE_PRODUCT_TYPES
             or emb_cm > 0
             or emb_fd > 0
             or info_fm > 0

@@ -5,6 +5,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Layers,
+  Pencil,
   Plus,
   QrCode,
   Search,
@@ -13,6 +15,12 @@ import {
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import {
+  categoryPath,
+  CategoryOptions,
+  ItemThumb,
+  VariantChips,
+} from "@/components/common/CatalogueBits";
 import {
   formatCurrency,
   formatItemType,
@@ -42,12 +50,17 @@ import {
   StockActionModal,
   type StockActionMode,
 } from "@/features/items/StockActionModal";
+import {
+  canHaveVariants,
+  VariantGeneratorDialog,
+} from "@/features/items/VariantGeneratorDialog";
 import { QrScanModal } from "@/features/scanner/QrScanModal";
 import { apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { parseQrItemPayload, type QrItemPrefill } from "@/lib/qrItemParser";
 import { getPrimaryReferenceUrl } from "@/lib/specUtils";
 import type {
+  Brand,
   Category,
   ItemType,
   ItemWithStock,
@@ -71,6 +84,8 @@ export function ItemsCataloguePage({
   const [categoryId, setCategoryId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [stockStatus, setStockStatus] = useState("");
+  const [brandId, setBrandId] = useState("");
+  const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -82,6 +97,7 @@ export function ItemsCataloguePage({
     variant: "success" | "warning";
     text: string;
   } | null>(null);
+  const [variantItem, setVariantItem] = useState<ItemWithStock | null>(null);
   const [editingItem, setEditingItem] = useState<ItemWithStock | null>(null);
   const [cloneItem, setCloneItem] = useState<ItemWithStock | null>(null);
   const [stockModal, setStockModal] = useState<{
@@ -95,7 +111,7 @@ export function ItemsCataloguePage({
   const itemsQuery = useQuery({
     queryKey: [
       "items",
-      { search, itemType: effectiveType, categoryId, locationId, stockStatus, page },
+      { search, itemType: effectiveType, categoryId, locationId, stockStatus, brandId, status, page },
     ],
     queryFn: () => {
       const params = new URLSearchParams();
@@ -104,6 +120,8 @@ export function ItemsCataloguePage({
       if (categoryId) params.set("category_id", categoryId);
       if (locationId) params.set("location_id", locationId);
       if (stockStatus) params.set("stock_status", stockStatus);
+      if (brandId) params.set("brand_id", brandId);
+      if (status) params.set("status", status);
       params.set("page", String(page));
       params.set("page_size", "25");
       return apiRequest<PaginatedResponse<ItemWithStock>>(`/items?${params.toString()}`);
@@ -113,6 +131,11 @@ export function ItemsCataloguePage({
   const categoriesQuery = useQuery({
     queryKey: ["categories"],
     queryFn: () => apiRequest<Category[]>("/categories"),
+  });
+
+  const brandsQuery = useQuery({
+    queryKey: ["brands", "all"],
+    queryFn: () => apiRequest<Brand[]>("/brands?include_inactive=true"),
   });
 
   const locationsQuery = useQuery({
@@ -135,6 +158,8 @@ export function ItemsCataloguePage({
     if (categoryId) params.set("category_id", categoryId);
     if (locationId) params.set("location_id", locationId);
     if (stockStatus) params.set("stock_status", stockStatus);
+    if (brandId) params.set("brand_id", brandId);
+    if (status) params.set("status", status);
     const qs = params.toString();
     window.location.href = `/api/items/export${qs ? `?${qs}` : ""}`;
   };
@@ -208,10 +233,7 @@ export function ItemsCataloguePage({
                 }}
               >
                 <option value="">All Item Types</option>
-                <option value="component">Component</option>
-                <option value="factory_module">Factory Module</option>
-                <option value="custom_module">Custom Module</option>
-                <option value="finished_device">Finished Machine</option>
+                <option value="goods">Goods</option>
                 <option value="service">Service</option>
               </Select>
             )}
@@ -224,11 +246,37 @@ export function ItemsCataloguePage({
               }}
             >
               <option value="">All Categories</option>
-              {(categoriesQuery.data ?? []).map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.name}
+              <CategoryOptions categories={categoriesQuery.data ?? []} />
+            </Select>
+
+            <Select
+              aria-label="Brand"
+              value={brandId}
+              onChange={(e) => {
+                setBrandId(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All Brands</option>
+              {(brandsQuery.data ?? []).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
                 </option>
               ))}
+            </Select>
+
+            <Select
+              aria-label="Status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Active &amp; Discontinued</option>
+              <option value="active">Active</option>
+              <option value="discontinued">Discontinued</option>
+              <option value="archived">Archived</option>
             </Select>
 
             {fixedItemType !== "service" && (
@@ -275,7 +323,7 @@ export function ItemsCataloguePage({
         <CardContent className="p-0">
           <Table>
             <TableHeader>
-              <TableRow>
+              <TableRow className="whitespace-nowrap">
                 <TableHead>SKU</TableHead>
                 <TableHead>Name</TableHead>
                 <TableHead>Type</TableHead>
@@ -285,7 +333,7 @@ export function ItemsCataloguePage({
                 {canSeeCosts && <TableHead className="text-right">Avg Cost</TableHead>}
                 {canSeeCosts && <TableHead className="text-right">Stock Value</TableHead>}
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead className="sticky right-0 border-l bg-card text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -307,54 +355,86 @@ export function ItemsCataloguePage({
                 const isService = item.item_type === "service";
                 const primaryRefUrl = getPrimaryReferenceUrl(item.attributes);
                 return (
-                <TableRow key={item.id}>
+                <TableRow key={item.id} className="whitespace-nowrap [&>td]:py-2">
                   <TableCell className="font-mono text-xs font-semibold">
                     <Link to={`/inventory/${item.id}`} className="text-primary hover:underline">
                       {item.sku}
                     </Link>
                   </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Link to={`/inventory/${item.id}`} className="font-medium hover:underline">
-                        {item.name}
-                      </Link>
-                      {item.is_recurring && (
-                        <Badge variant="secondary" className="font-mono text-[10px]">
-                          Recurring • {item.billing_period_months ?? 12} mo
-                        </Badge>
-                      )}
-                    </div>
-                    {(item.part_number || (isService && item.selling_price) || primaryRefUrl) && (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                        {[
-                          item.part_number,
-                          isService && item.selling_price
-                            ? `Rate: ${formatCurrency(item.selling_price, symbol)} / ${item.unit_of_measure}`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" • ")}
-                        {primaryRefUrl && (
-                          <a
-                            href={primaryRefUrl.href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={primaryRefUrl.href}
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                  <TableCell className="min-w-[280px] max-w-[420px] whitespace-normal">
+                    <div className="flex items-center gap-2.5">
+                      <ItemThumb item={item} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <Link
+                            to={`/inventory/${item.id}`}
+                            title={item.name}
+                            className="line-clamp-2 min-w-0 font-medium leading-tight hover:underline"
                           >
-                            {primaryRefUrl.label}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
+                            {item.name}
+                          </Link>
+                          <span className="flex shrink-0 gap-1 whitespace-nowrap">
+                            <VariantChips item={item} hideNamed />
+                            {item.status === "discontinued" && (
+                              <Badge variant="warning" className="text-[10px]">
+                                Discontinued
+                              </Badge>
+                            )}
+                            {item.is_recurring && (
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                Recurring • {item.billing_period_months ?? 12} mo
+                              </Badge>
+                            )}
+                          </span>
+                        </div>
+                        {(item.name_bn ||
+                          item.part_number ||
+                          (isService && item.selling_price) ||
+                          primaryRefUrl) && (
+                          <div className="flex items-center gap-x-2 text-xs text-muted-foreground">
+                            {item.name_bn && (
+                              <span lang="bn" title={item.name_bn} className="truncate">
+                                {item.name_bn}
+                              </span>
+                            )}
+                            {(item.part_number || (isService && item.selling_price)) && (
+                              <span className="truncate">
+                                {[
+                                  item.part_number,
+                                  isService && item.selling_price
+                                    ? `Rate: ${formatCurrency(item.selling_price, symbol)} / ${item.unit_of_measure}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" • ")}
+                              </span>
+                            )}
+                            {primaryRefUrl && (
+                              <a
+                                href={primaryRefUrl.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={primaryRefUrl.href}
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                              >
+                                {primaryRefUrl.label}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
+                    </div>
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline">{formatItemType(item.item_type)}</Badge>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {item.category_name ?? "—"}
+                  <TableCell
+                    className="max-w-[200px] truncate text-sm text-muted-foreground"
+                    title={categoryPath(item)}
+                  >
+                    {categoryPath(item)}
                   </TableCell>
                   <TableCell className="text-right font-mono text-sm">
                     {isService ? (
@@ -387,8 +467,8 @@ export function ItemsCataloguePage({
                   <TableCell>
                     <StockStatusBadge status={item.stock_status} />
                   </TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex items-center gap-1">
+                  <TableCell className="sticky right-0 border-l bg-card text-right">
+                    <div className="inline-flex items-center [&>button]:h-8 [&>button]:w-8 [&>button]:p-0">
                       {!isService && canReceive && (
                         <Button
                           variant="outline"
@@ -397,9 +477,9 @@ export function ItemsCataloguePage({
                             setStockModal({ open: true, mode: "receive", item })
                           }
                           title="Receive stock"
+                          aria-label="Receive stock"
                         >
                           <ArrowDownToLine className="h-3.5 w-3.5" />
-                          Receive
                         </Button>
                       )}
                       {!isService && canTransfer && (
@@ -410,6 +490,7 @@ export function ItemsCataloguePage({
                             setStockModal({ open: true, mode: "transfer", item })
                           }
                           title="Transfer between locations"
+                          aria-label="Transfer between locations"
                         >
                           <ArrowLeftRight className="h-3.5 w-3.5" />
                         </Button>
@@ -419,11 +500,23 @@ export function ItemsCataloguePage({
                         size="sm"
                         onClick={() => setBarcodeItem(item)}
                         title="Create / print item barcode"
+                        aria-label="Create or print barcode"
                       >
                         <QrCode className="h-3.5 w-3.5" />
                       </Button>
                       {canWriteItems && (
                         <>
+                          {canHaveVariants(item) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setVariantItem(item)}
+                              title="Make variants (size, colour, material)"
+                              aria-label="Make variants"
+                            >
+                              <Layers className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -434,9 +527,9 @@ export function ItemsCataloguePage({
                               setFormOpen(true);
                             }}
                             title="Clone item as template for another SKU or model"
+                            aria-label="Clone item"
                           >
                             <Copy className="h-3.5 w-3.5" />
-                            Clone
                           </Button>
                           <Button
                             variant="ghost"
@@ -447,8 +540,10 @@ export function ItemsCataloguePage({
                               setQrPrefill(null);
                               setFormOpen(true);
                             }}
+                            title="Edit item"
+                            aria-label="Edit item"
                           >
-                            Edit
+                            <Pencil className="h-3.5 w-3.5" />
                           </Button>
                           <Button
                             variant="ghost"
@@ -456,6 +551,7 @@ export function ItemsCataloguePage({
                             className="text-destructive hover:text-destructive"
                             onClick={() => setDeleteItemTarget(item)}
                             title="Delete or archive item"
+                            aria-label="Delete or archive item"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -534,7 +630,7 @@ export function ItemsCataloguePage({
         }}
         existingItem={editingItem}
         cloneFromItem={cloneItem}
-        defaultItemType={fixedItemType ?? "component"}
+        defaultItemType={fixedItemType ?? "goods"}
         initialPrefill={qrPrefill}
         onSaved={(info) => {
           const parts = [
@@ -549,11 +645,23 @@ export function ItemsCataloguePage({
           if (info.receivedQuantity) parts.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
           if (info.barcodeError) parts.push(`QR note: ${info.barcodeError}`);
           if (info.receiveError) parts.push(`Stock note: ${info.receiveError}`);
+          if (info.photoError) parts.push(`Photo not saved: ${info.photoError}`);
           setScanNotice({
-            variant: info.barcodeError || info.receiveError ? "warning" : "success",
+            variant: info.barcodeError || info.receiveError || info.photoError ? "warning" : "success",
             text: parts.join(" • "),
           });
         }}
+      />
+
+      <VariantGeneratorDialog
+        item={variantItem}
+        onOpenChange={(open) => !open && setVariantItem(null)}
+        onCreated={(result) =>
+          setScanNotice({
+            variant: "success",
+            text: `Created ${result.created.length} variant(s) in "${result.group.name}".`,
+          })
+        }
       />
 
       <StockActionModal

@@ -1,15 +1,18 @@
 """Inventory item catalogue routes."""
 
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.api.redaction import cost_redacting_route
+from app.api.uploads import read_upload
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
-from app.domain.enums import ItemType
+from app.domain.enums import ItemStatus, ItemType, VariantAxis
 from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.reports.inventory_reports import dict_rows_to_csv
@@ -19,6 +22,10 @@ from app.schemas.catalogue import (
     ItemSuggestionsOut,
     ItemUpdateRequest,
     ItemWithStockOut,
+    VariantGenerateOut,
+    VariantGenerateRequest,
+    VariantPreviewOut,
+    VariantPreviewRequest,
 )
 from app.schemas.common import PaginatedResponse
 from app.services.catalogue_service import (
@@ -30,6 +37,12 @@ from app.services.catalogue_service import (
     update_item,
 )
 from app.services.cost_redaction import assert_can_write_costs, redact_costs
+from app.services.item_image_service import (
+    get_item_image_file,
+    remove_item_image,
+    set_item_image,
+)
+from app.services.variant_service import generate_variants, preview_variants
 
 router = APIRouter(prefix="/items", tags=["items"], route_class=cost_redacting_route())
 
@@ -59,9 +72,16 @@ ITEM_EXPORT_COLUMNS = [
     "specifications",
     "description",
     "notes",
+    "name_bn",
+    "parent_category",
+    "hs_code",
+    "vat_rate",
+    "status",
+    *(axis.value for axis in VariantAxis),
 ]
 
 EXPORT_FILENAMES: dict[ItemType, str] = {
+    ItemType.GOODS: "goods.csv",
     ItemType.COMPONENT: "components.csv",
     ItemType.FACTORY_MODULE: "factory_modules.csv",
     ItemType.CUSTOM_MODULE: "custom_modules.csv",
@@ -78,6 +98,9 @@ def export_items_csv_endpoint(
     location_id: uuid.UUID | None = None,
     stock_status: str | None = None,
     include_archived: bool = False,
+    brand_id: uuid.UUID | None = None,
+    item_status: ItemStatus | None = Query(default=None, alias="status"),  # noqa: B008
+    variant_group_id: uuid.UUID | None = None,
     current_user: User = Depends(require_permission("items:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
@@ -90,6 +113,9 @@ def export_items_csv_endpoint(
         location_id=location_id,
         stock_status=stock_status,
         include_archived=include_archived,
+        brand_id=brand_id,
+        status=item_status,
+        variant_group_id=variant_group_id,
         page=1,
         page_size=10000,
         scope=scope,
@@ -144,6 +170,15 @@ def export_items_csv_endpoint(
                 "specifications": specs,
                 "description": item.description or "",
                 "notes": item.notes or "",
+                "name_bn": item.name_bn or "",
+                "parent_category": item.parent_category_name or "",
+                "hs_code": item.hs_code or "",
+                "vat_rate": format(item.vat_rate.normalize(), "f"),
+                "status": item.status.value,
+                **{
+                    axis.value: (item.variant_attributes or {}).get(axis.value, "")
+                    for axis in VariantAxis
+                },
             }
         )
 
@@ -169,6 +204,9 @@ def list_items_endpoint(
     location_id: uuid.UUID | None = None,
     stock_status: str | None = None,
     include_archived: bool = False,
+    brand_id: uuid.UUID | None = None,
+    item_status: ItemStatus | None = Query(default=None, alias="status"),  # noqa: B008
+    variant_group_id: uuid.UUID | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     _user: User = Depends(require_permission("items:read")),  # noqa: B008
@@ -183,6 +221,9 @@ def list_items_endpoint(
         location_id=location_id,
         stock_status=stock_status,
         include_archived=include_archived,
+        brand_id=brand_id,
+        status=item_status,
+        variant_group_id=variant_group_id,
         page=page,
         page_size=page_size,
         scope=scope,
@@ -199,7 +240,12 @@ def create_item_endpoint(
     if payload.bom_lines and not has_permission(current_user, "boms:write"):
         raise ForbiddenError("Permission 'boms:write' required to create BOM lines")
     assert_can_write_costs(payload, current_user)
-    return create_item(db, payload, actor_id=current_user.id)
+    return create_item(
+        db,
+        payload,
+        actor_id=current_user.id,
+        can_create_brand=has_permission(current_user, "categories:write"),
+    )
 
 
 @router.get("/suggestions", response_model=ItemSuggestionsOut)
@@ -228,7 +274,13 @@ def update_item_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ItemOut:
     assert_can_write_costs(payload, current_user)
-    return update_item(db, item_id, payload, actor_id=current_user.id)
+    return update_item(
+        db,
+        item_id,
+        payload,
+        actor_id=current_user.id,
+        can_create_brand=has_permission(current_user, "categories:write"),
+    )
 
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -241,3 +293,69 @@ def delete_item_endpoint(
     if force and not has_permission(current_user, "items:force_delete"):
         raise ForbiddenError("Only administrators can force-delete referenced items")
     delete_item(db, item_id, actor_id=current_user.id, force=force)
+
+
+@router.put("/{item_id}/image", response_model=ItemOut)
+def set_item_image_endpoint(
+    item_id: uuid.UUID,
+    file: UploadFile = File(...),  # noqa: B008
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ItemOut:
+    return set_item_image(db, item_id, data=read_upload(file), actor_id=current_user.id)
+
+
+@router.get("/{item_id}/image")
+def get_item_image_endpoint(
+    item_id: uuid.UUID,
+    size: Literal["full", "thumb"] = "full",
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> FileResponse:
+    """Not branch-scoped: items are company-wide and ``<img>`` cannot send ``X-Branch-Id``."""
+    path, content_type = get_item_image_file(db, item_id, size=size)
+    return FileResponse(
+        path,
+        media_type=content_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@router.delete("/{item_id}/image", status_code=status.HTTP_204_NO_CONTENT)
+def remove_item_image_endpoint(
+    item_id: uuid.UUID,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> None:
+    remove_item_image(db, item_id, actor_id=current_user.id)
+
+
+@router.post("/{item_id}/variants/preview", response_model=VariantPreviewOut)
+def preview_variants_endpoint(
+    item_id: uuid.UUID,
+    payload: VariantPreviewRequest,
+    _user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> VariantPreviewOut:
+    return preview_variants(db, item_id, payload)
+
+
+@router.post(
+    "/{item_id}/variants/generate",
+    response_model=VariantGenerateOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def generate_variants_endpoint(
+    item_id: uuid.UUID,
+    payload: VariantGenerateRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> VariantGenerateOut:
+    assert_can_write_costs(payload, current_user)
+    return generate_variants(
+        db, item_id, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+    )

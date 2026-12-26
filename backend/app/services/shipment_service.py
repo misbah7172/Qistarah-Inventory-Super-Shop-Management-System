@@ -87,6 +87,7 @@ from app.services.settings_service import get_system_settings
 
 SHIPPABLE_ITEM_TYPES = frozenset(
     {
+        ItemType.GOODS.value,
         ItemType.CUSTOM_MODULE.value,
         ItemType.FINISHED_DEVICE.value,
         ItemType.SERVICE.value,
@@ -1374,7 +1375,7 @@ def scan_for_shipment(
             ("Service ready to add to order" if is_service else "Available for shipment")
             if eligible
             else (
-                "Only custom modules, finished devices, and services can be included"
+                "Only goods, custom modules, finished devices, and services can be included"
                 if item_match.item_type not in SHIPPABLE_ITEM_TYPES
                 else "No stock available"
             )

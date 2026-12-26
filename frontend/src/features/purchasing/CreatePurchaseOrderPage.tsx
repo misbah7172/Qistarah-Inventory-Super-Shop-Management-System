@@ -99,7 +99,8 @@ export function CreatePurchaseOrderPage() {
   });
 
   const vendors = (vendorsQuery.data ?? []).filter((r) => !r.is_archived);
-  const items = itemsQuery.data?.items ?? [];
+  // Discontinued items are sold out, not ordered again (the API refuses them).
+  const items = (itemsQuery.data?.items ?? []).filter((i) => i.status !== "discontinued");
 
   const handleVendorChange = (nextId: string) => {
     setVendorId(nextId);

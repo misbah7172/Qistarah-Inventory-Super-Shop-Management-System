@@ -1,11 +1,12 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, ExternalLink, GitBranch, Plus, QrCode, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, GitBranch, ImageOff, Plus, QrCode, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
 import {
+  BrandSelectField,
   CategorySelectField,
   LocationSelectField,
   UnitSelectField,
@@ -53,6 +54,7 @@ import {
 } from "@/lib/specUtils";
 import type {
   BomHeader,
+  Brand,
   Category,
   FactoryCompositionLine,
   InventoryItem,
@@ -72,6 +74,7 @@ interface ItemFormSaveInfo {
   barcodeError?: string;
   receivedQuantity?: string;
   receiveError?: string;
+  photoError?: string;
 }
 
 interface ItemFormSubmitPayload {
@@ -92,7 +95,9 @@ interface ItemFormModalProps {
 const itemSchema = z.object({
   sku: z.string().trim().min(1, "SKU is required").max(64),
   name: z.string().trim().min(1, "Name is required").max(160),
+  name_bn: z.string().trim().max(160),
   item_type: z.enum([
+    "goods",
     "component",
     "factory_module",
     "custom_module",
@@ -100,7 +105,18 @@ const itemSchema = z.object({
     "service",
   ]),
   category_id: z.string().optional(),
-  brand: z.string().optional(),
+  brand_id: z.string(),
+  hs_code: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9.]{0,16}$/, "Only letters, digits and dots (up to 16)"),
+  vat_rate: z
+    .string()
+    .refine(
+      (v) => /^\d{0,3}(\.\d{1,4})?$/.test(v.trim()) && Number(v) <= 100,
+      "Enter 0 to 100"
+    ),
+  status: z.enum(["active", "discontinued", "archived"]),
   supplier: z.string().optional(),
   part_number: z.string().optional(),
   unit_of_measure: z.string().min(1),
@@ -137,12 +153,19 @@ const itemSchema = z.object({
 
 type ItemFormValues = z.infer<typeof itemSchema>;
 
+const SHOP_ITEM_TYPES: readonly ItemType[] = ["goods", "service"];
+
+/** Same rule as the API: brand names match ignoring case and spacing. */
+function brandKey(name: string): string {
+  return name.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+}
+
 export function ItemFormModal({
   open,
   onOpenChange,
   existingItem,
   cloneFromItem,
-  defaultItemType = "component",
+  defaultItemType = "goods",
   initialPrefill,
   onSaved,
 }: ItemFormModalProps) {
@@ -164,6 +187,10 @@ export function ItemFormModal({
     { child_item_id: "", quantity_per_unit: "1" },
   ]);
   const [bomNotes, setBomNotes] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [photoRemoved, setPhotoRemoved] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const canWriteBarcodes = hasPermission("barcodes:write");
   const canReceiveStock = hasPermission("stock:receive");
   const canWriteBoms = hasPermission("boms:write");
@@ -174,6 +201,12 @@ export function ItemFormModal({
   const categoriesQuery = useQuery({
     queryKey: ["categories"],
     queryFn: () => apiRequest<Category[]>("/categories"),
+    enabled: open,
+  });
+
+  const brandsQuery = useQuery({
+    queryKey: ["brands", "all"],
+    queryFn: () => apiRequest<Brand[]>("/brands?include_inactive=true"),
     enabled: open,
   });
 
@@ -238,7 +271,12 @@ export function ItemFormModal({
       sku: "",
       name: "",
       item_type: defaultItemType,
+      name_bn: "",
       category_id: "",
+      brand_id: "",
+      hs_code: "",
+      vat_rate: "0",
+      status: "active",
       unit_of_measure: "pcs",
       min_stock_threshold: "0",
       unit_cost: "0",
@@ -271,7 +309,7 @@ export function ItemFormModal({
       );
     }
 
-    if (selectedType === "component" || selectedType === "service") {
+    if (["goods", "component", "service"].includes(selectedType)) {
       if (typeChanged) {
         setWithBom(false);
       }
@@ -326,7 +364,11 @@ export function ItemFormModal({
           name: existingItem.name,
           item_type: existingItem.item_type,
           category_id: existingItem.category_id ?? "",
-          brand: existingItem.brand ?? "",
+          name_bn: existingItem.name_bn ?? "",
+          brand_id: existingItem.brand_id ?? "",
+          hs_code: existingItem.hs_code ?? "",
+          vat_rate: String(Number(existingItem.vat_rate)),
+          status: existingItem.status,
           supplier: existingItem.supplier ?? "",
           part_number: existingItem.part_number ?? "",
           unit_of_measure: existingItem.unit_of_measure,
@@ -353,7 +395,11 @@ export function ItemFormModal({
           name: cloneFromItem.name,
           item_type: cloneFromItem.item_type,
           category_id: cloneFromItem.category_id ?? "",
-          brand: cloneFromItem.brand ?? "",
+          name_bn: cloneFromItem.name_bn ?? "",
+          brand_id: cloneFromItem.brand_id ?? "",
+          hs_code: cloneFromItem.hs_code ?? "",
+          vat_rate: String(Number(cloneFromItem.vat_rate)),
+          status: "active",
           supplier: cloneFromItem.supplier ?? "",
           part_number: "",
           unit_of_measure: cloneFromItem.unit_of_measure,
@@ -382,7 +428,11 @@ export function ItemFormModal({
           name: initialPrefill?.name ?? "",
           item_type: preType,
           category_id: "",
-          brand: initialPrefill?.brand ?? "",
+          name_bn: "",
+          brand_id: "",
+          hs_code: "",
+          vat_rate: "0",
+          status: "active",
           supplier: initialPrefill?.supplier ?? "",
           part_number: initialPrefill?.part_number ?? "",
           unit_of_measure:
@@ -423,8 +473,47 @@ export function ItemFormModal({
       setInitialSerials([]);
       setBomLines([{ child_item_id: "", quantity_per_unit: "1" }]);
       setBomNotes("");
+      setPhotoFile(null);
+      setPhotoRemoved(false);
+      if (photoInputRef.current) photoInputRef.current.value = "";
     }
   }, [open, existingItem, cloneFromItem, defaultItemType, initialPrefill, reset]);
+
+  // A scanned brand name is matched to the brand list once the list has loaded.
+  const scannedBrand = !existingItem && !cloneSource ? (initialPrefill?.brand?.trim() ?? "") : "";
+  const scannedBrandMatch = scannedBrand
+    ? brandsQuery.data?.find((b) => b.is_active && brandKey(b.name) === brandKey(scannedBrand))
+    : undefined;
+  const scannedBrandId = scannedBrandMatch?.id;
+  useEffect(() => {
+    if (open && scannedBrandId && !getValues("brand_id")) setValue("brand_id", scannedBrandId);
+  }, [open, scannedBrandId, getValues, setValue]);
+
+  useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(photoFile);
+    setPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
+
+  /** Saves the chosen photo. The item is already saved, so a failure is only reported. */
+  const savePhoto = async (itemId: string): Promise<string | undefined> => {
+    try {
+      if (photoFile) {
+        const body = new FormData();
+        body.append("file", photoFile);
+        await apiRequest<InventoryItem>(`/items/${itemId}/image`, { method: "PUT", body });
+      } else if (photoRemoved && existingItem?.image_url) {
+        await apiRequest<void>(`/items/${itemId}/image`, { method: "DELETE" });
+      }
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Could not save the photo";
+    }
+  };
 
   useEffect(() => {
     if (!open || !cloneSource || !canWriteBoms) return;
@@ -498,7 +587,11 @@ export function ItemFormModal({
           body: JSON.stringify({
             name: values.name,
             category_id: values.category_id || null,
-            brand: values.brand || null,
+            name_bn: values.name_bn || null,
+            brand_id: values.brand_id || null,
+            hs_code: values.hs_code || null,
+            vat_rate: values.vat_rate.trim() || "0",
+            status: values.status,
             supplier: values.supplier || null,
             part_number: values.part_number || null,
             unit_of_measure: values.unit_of_measure,
@@ -518,7 +611,7 @@ export function ItemFormModal({
             attributes,
           }),
         });
-        return { item: updated, isNew: false };
+        return { item: updated, isNew: false, photoError: await savePhoto(updated.id) };
       }
 
       const validBomLines = withBom
@@ -546,7 +639,10 @@ export function ItemFormModal({
           name: values.name,
           item_type: values.item_type,
           category_id: values.category_id || null,
-          brand: values.brand || null,
+          name_bn: values.name_bn || null,
+          brand_id: values.brand_id || null,
+          hs_code: values.hs_code || null,
+          vat_rate: values.vat_rate.trim() || "0",
           supplier: values.supplier || null,
           part_number: values.part_number || null,
           unit_of_measure: values.unit_of_measure,
@@ -568,6 +664,8 @@ export function ItemFormModal({
           bom_notes: withBom && bomNotes.trim() ? bomNotes.trim() : null,
         }),
       });
+
+      const photoError = await savePhoto(created.id);
 
       let barcodeLinked: string | undefined;
       let barcodeError: string | undefined;
@@ -623,6 +721,7 @@ export function ItemFormModal({
         barcodeError,
         receivedQuantity,
         receiveError,
+        photoError,
         keepOpen,
       };
     },
@@ -630,6 +729,7 @@ export function ItemFormModal({
       const { keepOpen, ...info } = result;
       queryClient.invalidateQueries({ queryKey: ["items"] });
       queryClient.invalidateQueries({ queryKey: ["item"] });
+      queryClient.invalidateQueries({ queryKey: ["variant-groups"] });
       queryClient.invalidateQueries({ queryKey: ["barcodes"] });
       queryClient.invalidateQueries({ queryKey: ["balances"] });
       queryClient.invalidateQueries({ queryKey: ["movements"] });
@@ -649,12 +749,15 @@ export function ItemFormModal({
           initial_quantity: "0",
         });
         setInitialSerials([]);
+        setPhotoFile(null);
+        if (photoInputRef.current) photoInputRef.current.value = "";
         setSimilarAddedCount((prev) => prev + 1);
         const notes: string[] = [];
         if (info.bomLineCount) notes.push(`${info.bomLineCount} BOM line(s)`);
         if (info.receivedQuantity) notes.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
         if (info.barcodeError) notes.push(`QR note: ${info.barcodeError}`);
         if (info.receiveError) notes.push(`Stock note: ${info.receiveError}`);
+        if (info.photoError) notes.push(`Photo not saved: ${info.photoError}`);
         const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
         setSimilarSavedNotice(
           `Saved ${info.item.sku} (${info.item.name})${suffix}. Enter the next Item Code / SKU and Model / Part Number below.`
@@ -690,9 +793,24 @@ export function ItemFormModal({
   );
   const supportsBom =
     !existingItem &&
-    selectedType !== "component" &&
-    selectedType !== "service" &&
+    !["goods", "component", "service"].includes(selectedType) &&
     canWriteBoms;
+
+  // Old item types are only offered while editing, cloning or scanning such an item.
+  const presetType =
+    existingItem?.item_type ??
+    cloneSource?.item_type ??
+    initialPrefill?.item_type ??
+    defaultItemType;
+  const typeOptions = SHOP_ITEM_TYPES.includes(presetType)
+    ? SHOP_ITEM_TYPES
+    : [...SHOP_ITEM_TYPES, presetType];
+  const selectedBrandId = watch("brand_id");
+  const brandOptions = (brandsQuery.data ?? []).filter(
+    (b) => b.is_active || b.id === selectedBrandId
+  );
+  const photoUrl =
+    photoPreview ?? (photoRemoved ? null : (existingItem?.thumb_url ?? null));
 
   return (
     <>
@@ -821,11 +939,11 @@ export function ItemFormModal({
                 disabled={Boolean(existingItem)}
                 {...register("item_type")}
               >
-                <option value="component">Individual Component / Part</option>
-                <option value="factory_module">Factory-Made Module</option>
-                <option value="custom_module">Custom-Made Module</option>
-                <option value="finished_device">Finished Machine</option>
-                <option value="service">Service (Domain, Software, Support)</option>
+                {typeOptions.map((type) => (
+                  <option key={type} value={type}>
+                    {formatItemType(type)}
+                  </option>
+                ))}
               </Select>
             </div>
           </div>
@@ -837,6 +955,13 @@ export function ItemFormModal({
               {errors.name && <p className="text-xs text-destructive">{errors.name.message}</p>}
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="name_bn">Name (Bangla)</Label>
+              <Input id="name_bn" lang="bn" {...register("name_bn")} />
+              {errors.name_bn && (
+                <p className="text-xs text-destructive">{errors.name_bn.message}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="category_id">Category</Label>
               <CategorySelectField
                 id="category_id"
@@ -845,6 +970,16 @@ export function ItemFormModal({
                 categories={categoriesQuery.data ?? []}
               />
             </div>
+            {existingItem && (
+              <div className="space-y-1.5">
+                <Label htmlFor="status">Status</Label>
+                <Select id="status" {...register("status")}>
+                  <option value="active">Active</option>
+                  <option value="discontinued">Discontinued (sell, but do not order)</option>
+                  <option value="archived">Archived (hidden)</option>
+                </Select>
+              </div>
+            )}
           </div>
 
           {supportsBom && withBom && (
@@ -1005,20 +1140,19 @@ export function ItemFormModal({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
-              <Label htmlFor="brand">
-                {isService ? "Service Platform / Brand" : "Brand / Manufacturer"}
-              </Label>
-              <Input
-                id="brand"
-                list="qistarah-brand-suggestions"
-                placeholder={isService ? "e.g. Cloudflare, AWS, Custom" : "Enter brand or manufacturer"}
-                {...register("brand")}
+              <Label htmlFor="brand_id">Brand</Label>
+              <BrandSelectField
+                id="brand_id"
+                value={selectedBrandId}
+                onChange={(val) => setValue("brand_id", val, { shouldDirty: true })}
+                brands={brandOptions}
+                suggestedName={scannedBrandMatch ? "" : scannedBrand}
               />
-              <datalist id="qistarah-brand-suggestions">
-                {(suggestionsQuery.data?.brands ?? []).map((b) => (
-                  <option key={b} value={b} />
-                ))}
-              </datalist>
+              {scannedBrand && brandsQuery.data && !scannedBrandMatch && !selectedBrandId && (
+                <p className="text-xs text-muted-foreground">
+                  Scanned brand &quot;{scannedBrand}&quot; is not in the list.
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="supplier">{isService ? "Provider / Vendor" : "Supplier"}</Label>
@@ -1123,6 +1257,72 @@ export function ItemFormModal({
                 <p className="text-xs text-destructive">{errors.selling_price.message}</p>
               )}
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="vat_rate">VAT %</Label>
+              <Input
+                id="vat_rate"
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                {...register("vat_rate")}
+              />
+              {errors.vat_rate ? (
+                <p className="text-xs text-destructive">{errors.vat_rate.message}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Saved for later. Not added to bills yet.
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="hs_code">HS code</Label>
+              <Input id="hs_code" className="font-mono" {...register("hs_code")} />
+              {errors.hs_code && (
+                <p className="text-xs text-destructive">{errors.hs_code.message}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 rounded-md border p-3">
+            {photoUrl ? (
+              <img
+                src={photoUrl}
+                alt="Item photo"
+                className="h-16 w-16 shrink-0 rounded border bg-background object-contain"
+              />
+            ) : (
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded border bg-muted/40 text-muted-foreground/50">
+                <ImageOff className="h-5 w-5" />
+              </span>
+            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Label htmlFor="photo">Photo</Label>
+              <Input
+                id="photo"
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            {photoUrl && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  if (photoFile) {
+                    setPhotoFile(null);
+                    if (photoInputRef.current) photoInputRef.current.value = "";
+                  } else {
+                    setPhotoRemoved(true);
+                  }
+                }}
+              >
+                Remove
+              </Button>
+            )}
           </div>
 
           {isService && (

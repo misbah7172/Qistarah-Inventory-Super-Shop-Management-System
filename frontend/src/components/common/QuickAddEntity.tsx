@@ -61,7 +61,14 @@ export type EntityKind = "recipient" | "item" | "account" | "location";
 /** Every query-key prefix whose data lists records of this kind. */
 const ENTITY_QUERY_PREFIXES: Record<EntityKind, string[][]> = {
   recipient: [["recipients"], ["payables", "vendors"], ["sales", "customers"], ["items", "suggestions"]],
-  item: [["items"], ["item"], ["balances"], ["reorder-suggestions"]],
+  item: [
+    ["items"],
+    ["item"],
+    ["balances"],
+    ["reorder-suggestions"],
+    ["variant-groups"],
+    ["brands"],
+  ],
   account: [["accounts"], ["accounting"], ["banking", "accounts"]],
   location: [["locations"], ["balances"]],
 };
@@ -360,6 +367,7 @@ export function PartyQuickAddSelect({
 // ------------------------------------------------------------------------ items
 
 const ITEM_TYPE_LABEL: Record<ItemType, string> = {
+  goods: "Goods",
   component: "Component / part",
   factory_module: "Factory module",
   custom_module: "Custom module",
@@ -367,27 +375,17 @@ const ITEM_TYPE_LABEL: Record<ItemType, string> = {
   service: "Service",
 };
 
-export const ALL_ITEM_TYPES: ItemType[] = [
-  "finished_device",
-  "component",
-  "custom_module",
-  "factory_module",
-  "service",
-];
+/** Types a shop creates. The other types belong to the hidden assembly modules. */
+export const ALL_ITEM_TYPES: ItemType[] = ["goods", "service"];
 
 /** Stock-holding item types (everything except services). */
-export const PHYSICAL_ITEM_TYPES: ItemType[] = [
-  "component",
-  "custom_module",
-  "factory_module",
-  "finished_device",
-];
+export const PHYSICAL_ITEM_TYPES: ItemType[] = ["goods"];
 
 /** Item types a BOM line may use for the given output type (mirrors the BOM pickers' filters). */
 export function bomChildTypes(outputType?: ItemType | ""): ItemType[] {
   if (outputType === "factory_module") return ["component"];
   if (outputType === "custom_module") return ["component", "factory_module", "custom_module"];
-  return PHYSICAL_ITEM_TYPES;
+  return ["component", "custom_module", "factory_module", "finished_device", "goods"];
 }
 
 export function ItemQuickAddSelect({

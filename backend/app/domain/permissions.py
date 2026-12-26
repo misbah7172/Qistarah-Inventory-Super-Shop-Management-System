@@ -47,7 +47,7 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("items:read", "View items", "পণ্য দেখা"),
     _p("items:write", "Create and edit items", "পণ্য সম্পাদনা"),
     _p("items:force_delete", "Force-delete referenced items", sensitive=True),
-    _p("categories:write", "Manage categories", "ক্যাটাগরি"),
+    _p("categories:write", "Manage categories and brands", "ক্যাটাগরি ও ব্র্যান্ড"),
     _p("locations:write", "Manage locations", "লোকেশন"),
     _p("costs:read", "View cost prices and margins", "ক্রয়মূল্য দেখা", sensitive=True),
     _p("barcodes:scan", "Scan barcodes", "বারকোড স্ক্যান"),

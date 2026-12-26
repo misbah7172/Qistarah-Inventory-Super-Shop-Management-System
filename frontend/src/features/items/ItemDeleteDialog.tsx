@@ -67,7 +67,7 @@ export function ItemDeleteDialog({
     mutationFn: () =>
       apiRequest<InventoryItem>(`/items/${item!.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ is_archived: true }),
+        body: JSON.stringify({ status: "archived" }),
       }),
     onSuccess: (updated) => {
       invalidate();

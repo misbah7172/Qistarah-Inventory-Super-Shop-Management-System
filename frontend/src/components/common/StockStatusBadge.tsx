@@ -44,6 +44,8 @@ export function StockStatusBadge({ status }: StockStatusBadgeProps) {
 
 export function formatItemType(itemType: string): string {
   switch (itemType) {
+    case "goods":
+      return "Goods";
     case "component":
       return "Component";
     case "factory_module":

@@ -62,6 +62,7 @@ services:
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       BOOTSTRAP_ADMIN_FULL_NAME: ${BOOTSTRAP_ADMIN_FULL_NAME:-System Administrator}
       ATTACHMENTS_DIR: /app/data/attachments
+      # Above 15: also raise request_body max_size in deploy/Caddyfile.
       ATTACHMENT_MAX_UPLOAD_MB: ${ATTACHMENT_MAX_UPLOAD_MB:-15}
     volumes:
       - attachments:/app/data/attachments

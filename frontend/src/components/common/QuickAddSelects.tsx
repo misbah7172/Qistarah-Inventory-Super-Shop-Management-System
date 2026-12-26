@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { CategoryOptions } from "@/components/common/CatalogueBits";
 import { refreshEntityLists } from "@/components/common/QuickAddEntity";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +10,7 @@ import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
+  Brand,
   Category,
   Location,
   LocationType,
@@ -172,9 +174,103 @@ export function CategorySelectField({
       }
     >
       <option value="">Uncategorized</option>
-      {categories.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.name}
+      <CategoryOptions categories={categories} />
+    </InlineAddSelectShell>
+  );
+}
+
+export function BrandSelectField({
+  id,
+  value,
+  onChange,
+  brands,
+  suggestedName = "",
+}: {
+  id?: string;
+  value: string;
+  onChange: (brandId: string) => void;
+  brands: Brand[];
+  /** Pre-filled name for a new brand, e.g. one read from a scanned QR code. */
+  suggestedName?: string;
+}) {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const canAdd = hasPermission("categories:write");
+
+  const createMut = useMutation<Brand, ApiError>({
+    mutationFn: () =>
+      apiRequest<Brand>("/brands", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() }),
+      }),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["brands"] });
+      void queryClient.invalidateQueries({ queryKey: ["items", "suggestions"] });
+      onChange(created.id);
+      setName("");
+      setOpen(false);
+    },
+  });
+
+  const handleSave = () => {
+    if (!name.trim() || createMut.isPending) return;
+    createMut.mutate();
+  };
+
+  return (
+    <InlineAddSelectShell
+      id={id}
+      value={value}
+      onValueChange={onChange}
+      canAdd={canAdd}
+      addLabel="+ Add new brand..."
+      showInline={open}
+      onToggleInline={(next) => {
+        setOpen(next);
+        setName(next ? suggestedName : "");
+        if (!next) createMut.reset();
+      }}
+      inlinePanel={
+        <>
+          <div className="text-xs font-medium text-muted-foreground">New Brand</div>
+          {createMut.isError && (
+            <p className="text-xs text-destructive">{createMut.error.message}</p>
+          )}
+          <div className="flex gap-1.5">
+            <Input
+              className="h-8 bg-background text-xs"
+              placeholder="Enter brand name..."
+              maxLength={128}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleSave();
+                }
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              disabled={!name.trim() || createMut.isPending}
+              onClick={handleSave}
+            >
+              {createMut.isPending ? "Adding..." : "Add"}
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <option value="">No brand</option>
+      {brands.map((b) => (
+        <option key={b.id} value={b.id}>
+          {b.name}
+          {b.is_active ? "" : " (inactive)"}
         </option>
       ))}
     </InlineAddSelectShell>

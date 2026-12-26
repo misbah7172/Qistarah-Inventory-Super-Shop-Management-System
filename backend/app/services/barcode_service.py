@@ -37,7 +37,7 @@ QR_IDENTITY_KEYS = (
     "part_number",
 )
 QST_CODE_RE = re.compile(
-    r"\b(QST-(?:ITM|CMP|CM|FD|FM|SHP|BATCH|SUB)-[A-Za-z0-9_-]+)\b", re.IGNORECASE
+    r"\b(QST-(?:ITM|GDS|CMP|CM|FD|FM|SHP|BATCH|SUB)-[A-Za-z0-9_-]+)\b", re.IGNORECASE
 )
 KV_PREFIX_RE = re.compile(r"^([A-Za-z\u00C0-\u024F_ -]{2,32}?)\s*([:=])\s*(.+)$")
 KV_ENTRY_RE = re.compile(

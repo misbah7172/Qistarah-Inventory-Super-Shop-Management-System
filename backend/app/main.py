@@ -17,6 +17,7 @@ from app.api.banking import router as banking_router
 from app.api.barcodes import router as barcodes_router
 from app.api.boms import router as boms_router
 from app.api.branches import router as branches_router
+from app.api.brands import router as brands_router
 from app.api.categories import router as categories_router
 from app.api.disassembly import router as disassembly_router
 from app.api.expenses import router as expenses_router
@@ -43,7 +44,9 @@ from app.api.settings import router as settings_router
 from app.api.shipments import router as shipments_router
 from app.api.transfers import router as transfers_router
 from app.api.users import router as users_router
+from app.api.variant_groups import router as variant_groups_router
 from app.api.vendor_advances import router as vendor_advances_router
+from app.core.body_limit import BodyLimitMiddleware
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.exceptions import AppError
@@ -84,6 +87,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Added before CORS, so CORS wraps it and a 413 stays readable for the browser.
+    app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -107,8 +112,10 @@ def create_app() -> FastAPI:
     app.include_router(permissions_router, prefix="/api")
     app.include_router(branches_router, prefix="/api")
     app.include_router(categories_router, prefix="/api")
+    app.include_router(brands_router, prefix="/api")
     app.include_router(locations_router, prefix="/api")
     app.include_router(items_router, prefix="/api")
+    app.include_router(variant_groups_router, prefix="/api")
     app.include_router(inventory_router, prefix="/api")
     app.include_router(manufacturing_router, prefix="/api")
     app.include_router(assemblies_router, prefix="/api")

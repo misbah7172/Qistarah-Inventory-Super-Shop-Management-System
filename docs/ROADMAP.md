@@ -311,11 +311,11 @@ General rules for every work item:
 
 **Goal:** a retail-grade product master and stock control (SRS 2).
 
-1. **Product master.**
+1. **Product master.** Done (phase 32, migration `e5c7a9d2b418`; photos use `item_images`, not `image_attachment_id`).
    - Item columns: `name_bn`, `sub_category` (via the existing `categories.parent_id`), `hs_code varchar(16)`, `vat_rate numeric(7,4) default 0`, `image_attachment_id`, `status`.
    - `brand` is promoted to a `brands` table, backfilled from the existing text column (Q11 if they want free text).
    - Update `catalogue_service` and the items page `features/items`.
-2. **Variants.**
+2. **Variants.** Done (same migration).
    - `item_variant_groups(id, name, name_bn, attributes jsonb)`, plus `inventory_items.variant_group_id` and `variant_attributes jsonb` (size/colour/material).
    - Each variant is its own SKU/item, so the stock ledger is unchanged.
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.

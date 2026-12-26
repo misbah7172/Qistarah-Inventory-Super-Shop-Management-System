@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
+    SIMPLE_PRODUCT_TYPES,
     ItemType,
     MovementReferenceType,
     MovementType,
@@ -60,8 +61,13 @@ def execute_disassembly(
     source_item = db.get(InventoryItem, payload.source_item_id)
     if source_item is None:
         raise NotFoundError("Source inventory item not found")
-    if source_item.item_type in {ItemType.COMPONENT.value, ItemType.SERVICE.value}:
-        raise ValidationDomainError("Individual components and services cannot be disassembled")
+    if (
+        source_item.item_type in SIMPLE_PRODUCT_TYPES
+        or source_item.item_type == ItemType.SERVICE.value
+    ):
+        raise ValidationDomainError(
+            "Goods, individual components and services cannot be disassembled"
+        )
 
     location = (
         get_default_location(db)

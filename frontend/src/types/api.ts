@@ -61,11 +61,16 @@ export interface PermissionModule {
 }
 
 export type ItemType =
+  | "goods"
   | "component"
   | "factory_module"
   | "custom_module"
   | "finished_device"
   | "service";
+
+export type ItemStatus = "active" | "discontinued" | "archived";
+
+export type VariantAxis = "size" | "colour" | "material";
 
 export type LocationType = "warehouse" | "rack" | "shelf" | "box";
 
@@ -126,9 +131,17 @@ export interface PaginatedResponse<T> {
   page_size: number;
 }
 
+export interface Brand {
+  id: string;
+  name: string;
+  is_active: boolean;
+  item_count: number;
+}
+
 export interface Category {
   id: string;
   name: string;
+  name_bn: string | null;
   slug: string;
   parent_id: string | null;
   is_active: boolean;
@@ -152,15 +165,21 @@ export interface InventoryItem {
   id: string;
   sku: string;
   name: string;
+  name_bn: string | null;
   item_type: ItemType;
   category_id: string | null;
   category_name: string | null;
+  parent_category_name: string | null;
   inventory_account_id: string | null;
   sales_account_id: string | null;
   cogs_account_id: string | null;
   expense_account_id: string | null;
   description: string | null;
+  brand_id: string | null;
   brand: string | null;
+  hs_code: string | null;
+  /** Percent. Stored and shown only; not added to bills yet. */
+  vat_rate: string;
   supplier: string | null;
   part_number: string | null;
   unit_of_measure: string;
@@ -171,10 +190,42 @@ export interface InventoryItem {
   is_recurring: boolean;
   billing_period_months: number | null;
   attributes: Record<string, string>;
+  status: ItemStatus;
   is_archived: boolean;
+  /** Ready-to-use `<img>` paths (with the `/api` prefix). */
+  image_url: string | null;
+  thumb_url: string | null;
+  variant_group_id: string | null;
+  variant_attributes: Partial<Record<VariantAxis, string>> | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface VariantGroup {
+  id: string;
+  name: string;
+  name_bn: string | null;
+  attributes: Array<{ key: VariantAxis; values: string[] }>;
+  members: InventoryItem[];
+}
+
+export interface VariantPreviewRow {
+  attributes: Partial<Record<VariantAxis, string>>;
+  sku: string;
+  name: string;
+  exists: boolean;
+  existing_item_id: string | null;
+}
+
+export interface VariantPreview {
+  rows: VariantPreviewRow[];
+  new_count: number;
+}
+
+export interface VariantGenerateResult {
+  group: VariantGroup;
+  created: InventoryItem[];
 }
 
 export interface ItemWithStock extends InventoryItem {

@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
@@ -19,6 +19,7 @@ from app.domain.enums import (
     MovementType,
     OpeningImportType,
 )
+from app.domain.text import clean_name, match_key
 from app.models.accounting import Account, JournalEntry, OpeningImportBatch
 from app.models.auth import User
 from app.models.catalogue import Category, InventoryItem, Location
@@ -29,6 +30,7 @@ from app.schemas.accounting import (
     OpeningAccountRowInput,
     OpeningImportBatchOut,
 )
+from app.schemas.catalogue import PRICE_LIMIT
 from app.services.accounting_service import (
     SUBLEDGER_CONTROL_SUBTYPES,
     bootstrap_accounting_defaults,
@@ -38,6 +40,8 @@ from app.services.accounting_service import (
 from app.services.audit_service import record_audit
 from app.services.branch_guard import can_access_branch, default_location_for_branch
 from app.services.branch_service import default_branch_id
+from app.services.brand_service import lock_brands, resolve_brand
+from app.services.catalogue_service import add_category, lock_categories, lock_skus
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -56,6 +60,8 @@ from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import add_allowed_unit, get_system_settings
 
 ITEM_TYPE_ALIASES: dict[str, ItemType] = {
+    "goods": ItemType.GOODS,
+    "product": ItemType.GOODS,
     "component": ItemType.COMPONENT,
     "part": ItemType.COMPONENT,
     "individual_component": ItemType.COMPONENT,
@@ -74,15 +80,15 @@ TEMPLATES: dict[str, str] = {
     "products": (
         "sku,name,item_type,category,brand,supplier,part_number,unit_of_measure,"
         "min_stock_threshold,unit_cost,selling_price,is_serialized,description,notes\n"
-        "COMP-RES-10K,10k Ohm Resistor 0603,component,Passive Components,Yageo,Mouser,"
-        "RC0603FR-0710KL,pcs,50,0.02,0.05,false,Standard 1% SMD resistor,\n"
-        "PRN-EPSON-TM,Thermal Receipt Printer,finished_device,Printers,Epson,Global Supply,"
-        "TM-T88VI,pcs,2,180.00,260.00,true,80mm receipt printer,\n"
+        "PAN-FRY-24,Non-stick Frying Pan 24 cm,goods,Cookware,Kiam,Dhaka Cookware Supply,"
+        "KFP-24,pcs,5,650.00,950.00,false,Induction base,\n"
+        "RICE-COOK-18,Rice Cooker 1.8 L,goods,Kitchen Appliances,Walton,Dhaka Cookware Supply,"
+        "WRC-18,pcs,2,1800.00,2600.00,true,,\n"
     ),
     "opening_stock": (
         "sku,warehouse_code,quantity,unit_cost,serial_numbers,notes\n"
-        "COMP-RES-10K,MAIN,500,0.02,,Initial shelf count in MAIN\n"
-        "PRN-EPSON-TM,MAIN,2,180.00,EPSON-SN-001;EPSON-SN-002,Opening printers with serials\n"
+        "PAN-FRY-24,MAIN,50,650.00,,Initial shelf count in MAIN\n"
+        "RICE-COOK-18,MAIN,2,1800.00,WRC-SN-001;WRC-SN-002,Opening cookers with serials\n"
     ),
     "opening_accounts": (
         "account_code,debit,credit,description\n"
@@ -100,6 +106,8 @@ def get_csv_template(kind: str) -> str:
 
 
 def _parse_csv_rows(raw_text: str) -> list[dict[str, str]]:
+    if "\x00" in raw_text:
+        raise ValidationDomainError("The CSV file is not plain text (UTF-8)")
     clean_text = raw_text.lstrip("\ufeff").strip()
     if not clean_text:
         raise ValidationDomainError("CSV content cannot be empty")
@@ -133,9 +141,28 @@ def _parse_decimal(
         raise ValidationDomainError(
             f"Row {row_num}: invalid decimal '{raw}' for '{field}'"
         ) from exc
+    if not val.is_finite():
+        raise ValidationDomainError(f"Row {row_num}: invalid decimal '{raw}' for '{field}'")
     if val < Decimal("0"):
         raise ValidationDomainError(f"Row {row_num}: '{field}' cannot be negative")
     return val
+
+
+def _parse_price(
+    raw: str, *, field: str, row_num: int, default: Decimal | None = None
+) -> Decimal:
+    """Price, cost or stock threshold of a product: numeric(14, 4)."""
+    val = _parse_decimal(raw, field=field, row_num=row_num, default=default)
+    if val >= PRICE_LIMIT or quantize_cost(val) >= PRICE_LIMIT:
+        raise ValidationDomainError(f"Row {row_num}: '{field}' is too large")
+    return quantize_cost(val)
+
+
+def _parse_name(raw: str, *, field: str, row_num: int, max_length: int) -> str:
+    try:
+        return clean_name(raw, max_length=max_length)
+    except ValueError as exc:
+        raise ValidationDomainError(f"Row {row_num}: '{field}': {exc}") from exc
 
 
 def _parse_bool(raw: str, default: bool = False) -> bool:
@@ -170,8 +197,13 @@ def import_products_csv(
     *,
     actor_id: uuid.UUID,
     idempotency_key: str | None = None,
+    can_create_brand: bool = False,
 ) -> OpeningImportBatchOut:
-    """One-time setup CSV import for catalogue products (auto-creates categories & units)."""
+    """One-time setup CSV import for catalogue products (auto-creates categories & units).
+
+    Brands follow the item-form rules: known names match ignoring case and spacing, unknown
+    names are created only with ``can_create_brand``, inactive brands are refused.
+    """
     req_hash = hash_request_payload(payload.model_dump(mode="json"))
     cached = acquire_idempotency_guard(
         db, scope="setup_import_products", key=idempotency_key, request_hash=req_hash
@@ -180,11 +212,16 @@ def import_products_csv(
         return OpeningImportBatchOut.model_validate(cached)
 
     rows = _parse_csv_rows(payload.csv_content)
+    lock_skus(db)
+    lock_categories(db)
+    lock_brands(db)
     existing_skus = {
         s.lower() for s in db.scalars(select(InventoryItem.sku)).all()
     }
+    # The same name can exist at both levels: the top-level category wins.
     categories_by_name = {
-        c.name.lower(): c for c in db.scalars(select(Category)).all()
+        match_key(c.name): c
+        for c in sorted(db.scalars(select(Category)).all(), key=lambda c: c.parent_id is None)
     }
     sys_settings = get_system_settings(db)
     allowed_units = {u.lower() for u in (sys_settings.allowed_units or [])}
@@ -195,9 +232,10 @@ def import_products_csv(
     for idx, r in enumerate(rows, start=2):
         sku = r.get("sku", "").strip()
         name = r.get("name", "").strip()
-        raw_type = r.get("item_type", "component").strip().lower()
+        raw_type = r.get("item_type", "").strip().lower() or ItemType.GOODS.value
         if not sku or not name:
             raise ValidationDomainError(f"Row {idx}: 'sku' and 'name' are required")
+        name = _parse_name(name, field="name", row_num=idx, max_length=160)
         if sku.lower() in seen_skus:
             raise ValidationDomainError(f"Row {idx}: duplicate SKU '{sku}' in CSV")
         if sku.lower() in existing_skus:
@@ -213,16 +251,23 @@ def import_products_csv(
         cat_id: uuid.UUID | None = None
         cat_name = r.get("category", "").strip()
         if cat_name:
-            cat = categories_by_name.get(cat_name.lower())
+            cat_name = _parse_name(cat_name, field="category", row_num=idx, max_length=96)
+            cat = categories_by_name.get(match_key(cat_name))
             if cat is None:
-                slug = "".join(
-                    ch if ch.isalnum() else "-" for ch in cat_name.lower()
-                ).strip("-") or "category"
-                cat = Category(name=cat_name, slug=slug, is_active=True)
-                db.add(cat)
-                db.flush()
-                categories_by_name[cat_name.lower()] = cat
+                cat = add_category(db, cat_name)
+                categories_by_name[match_key(cat_name)] = cat
             cat_id = cat.id
+
+        try:
+            brand = resolve_brand(
+                db,
+                brand_text=r.get("brand"),
+                can_create=can_create_brand,
+                actor_id=actor_id,
+            )
+        except AppError as exc:
+            exc.message = f"Row {idx}: {exc.message}"
+            raise
 
         unit = (
             r.get("unit_of_measure", "").strip().lower()
@@ -232,13 +277,13 @@ def import_products_csv(
             add_allowed_unit(db, unit=unit, actor_id=actor_id)
             allowed_units.add(unit)
 
-        min_thresh = _parse_decimal(
+        min_thresh = _parse_price(
             r.get("min_stock_threshold", ""),
             field="min_stock_threshold",
             row_num=idx,
             default=Decimal("0"),
         )
-        unit_cost = _parse_decimal(
+        unit_cost = _parse_price(
             r.get("unit_cost", ""),
             field="unit_cost",
             row_num=idx,
@@ -246,7 +291,7 @@ def import_products_csv(
         )
         selling_raw = r.get("selling_price", "").strip()
         selling_price = (
-            _parse_decimal(selling_raw, field="selling_price", row_num=idx)
+            _parse_price(selling_raw, field="selling_price", row_num=idx)
             if selling_raw
             else None
         )
@@ -262,13 +307,13 @@ def import_products_csv(
             name=name,
             item_type=parsed_type.value,
             category_id=cat_id,
-            brand=r.get("brand") or None,
+            brand_id=brand.id if brand is not None else None,
             supplier=r.get("supplier") or None,
             part_number=r.get("part_number") or None,
             unit_of_measure=unit,
             min_stock_threshold=min_thresh,
-            unit_cost=quantize_cost(unit_cost),
-            selling_price=quantize_cost(selling_price) if selling_price is not None else None,
+            unit_cost=unit_cost,
+            selling_price=selling_price,
             is_serialized=is_serialized,
             description=r.get("description") or None,
             notes=r.get("notes") or None,

@@ -31,11 +31,11 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
+import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
   Account,
   AuditLog,
-  Category,
   Location,
   LocationType,
   Role,
@@ -50,15 +50,12 @@ export function SettingsPage() {
   const canManageUsers = hasPermission("users:manage");
   const canManageSettings = hasPermission("settings:manage");
   const canWriteLocations = hasPermission("locations:write");
-  const canWriteCategories = hasPermission("categories:write");
   const canReadAudit = hasPermission("audit:read");
 
   // Forms state
   const [locCode, setLocCode] = useState("");
   const [locName, setLocName] = useState("");
   const [locType, setLocType] = useState<LocationType>("rack");
-
-  const [catName, setCatName] = useState("");
 
   const [newUsername, setNewUsername] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -86,18 +83,10 @@ export function SettingsPage() {
   const [deleteLocTarget, setDeleteLocTarget] = useState<Location | null>(null);
   const [deleteLocErr, setDeleteLocErr] = useState<string | null>(null);
   const [deleteLocCanDeactivate, setDeleteLocCanDeactivate] = useState(false);
-  const [deleteCatTarget, setDeleteCatTarget] = useState<Category | null>(null);
-  const [deleteCatErr, setDeleteCatErr] = useState<string | null>(null);
-  const [deleteCatCanDeactivate, setDeleteCatCanDeactivate] = useState(false);
 
   const locationsQuery = useQuery({
     queryKey: ["locations", "all"],
     queryFn: () => apiRequest<Location[]>("/locations?include_inactive=true"),
-  });
-
-  const categoriesQuery = useQuery({
-    queryKey: ["categories", "all"],
-    queryFn: () => apiRequest<Category[]>("/categories?include_inactive=true"),
   });
 
   const usersQuery = useQuery({
@@ -192,47 +181,6 @@ export function SettingsPage() {
     onError: (err) => {
       setDeleteLocErr(err.message);
       if (err.status === 409) setDeleteLocCanDeactivate(true);
-    },
-  });
-
-  const createCategoryMut = useMutation<Category, ApiError>({
-    mutationFn: () =>
-      apiRequest<Category>("/categories", {
-        method: "POST",
-        body: JSON.stringify({ name: catName.trim() }),
-      }),
-    onSuccess: () => {
-      setCatName("");
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-  });
-
-  const toggleCategoryMut = useMutation<Category, ApiError, { id: string; is_active: boolean }>({
-    mutationFn: ({ id, is_active }) =>
-      apiRequest<Category>(`/categories/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_active }),
-      }),
-    onSuccess: () => {
-      setDeleteCatTarget(null);
-      setDeleteCatErr(null);
-      setDeleteCatCanDeactivate(false);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-    onError: (err) => setDeleteCatErr(err.message),
-  });
-
-  const deleteCategoryMut = useMutation<void, ApiError, string>({
-    mutationFn: (id) => apiRequest(`/categories/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      setDeleteCatTarget(null);
-      setDeleteCatErr(null);
-      setDeleteCatCanDeactivate(false);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-    onError: (err) => {
-      setDeleteCatErr(err.message);
-      if (err.status === 409) setDeleteCatCanDeactivate(true);
     },
   });
 
@@ -357,6 +305,7 @@ export function SettingsPage() {
         <TabsList>
           <TabsTrigger value="locations">Locations</TabsTrigger>
           <TabsTrigger value="categories">Categories</TabsTrigger>
+          <TabsTrigger value="brands">Brands</TabsTrigger>
           {canManageUsers && <TabsTrigger value="users">Users &amp; Roles</TabsTrigger>}
           <TabsTrigger value="system">System Prefixes</TabsTrigger>
           {canReadAudit && <TabsTrigger value="audit">Audit Log</TabsTrigger>}
@@ -490,91 +439,12 @@ export function SettingsPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="categories" className="space-y-4">
-          {canWriteCategories && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Add Category</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {createCategoryMut.isError && (
-                  <Alert variant="destructive">{createCategoryMut.error.message}</Alert>
-                )}
-                <div className="flex max-w-md gap-2">
-                  <Input
-                    placeholder="Enter category name"
-                    value={catName}
-                    onChange={(e) => setCatName(e.target.value)}
-                  />
-                  <Button
-                    disabled={!catName.trim() || createCategoryMut.isPending}
-                    onClick={() => createCategoryMut.mutate()}
-                  >
-                    Add
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+        <TabsContent value="categories">
+          <CategoriesTab />
+        </TabsContent>
 
-          <Card>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Slug</TableHead>
-                    <TableHead>Status</TableHead>
-                    {canWriteCategories && <TableHead className="text-right">Actions</TableHead>}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(categoriesQuery.data ?? []).map((cat) => (
-                    <TableRow key={cat.id}>
-                      <TableCell className="font-medium">{cat.name}</TableCell>
-                      <TableCell className="font-mono text-xs">{cat.slug}</TableCell>
-                      <TableCell>
-                        <Badge variant={cat.is_active ? "success" : "secondary"}>
-                          {cat.is_active ? "Active" : "Inactive"}
-                        </Badge>
-                      </TableCell>
-                      {canWriteCategories && (
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() =>
-                                toggleCategoryMut.mutate({
-                                  id: cat.id,
-                                  is_active: !cat.is_active,
-                                })
-                              }
-                            >
-                              {cat.is_active ? "Deactivate" : "Activate"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="text-destructive hover:text-destructive"
-                              onClick={() => {
-                                setDeleteCatErr(null);
-                                setDeleteCatCanDeactivate(false);
-                                setDeleteCatTarget(cat);
-                              }}
-                              title="Delete unused category"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+        <TabsContent value="brands">
+          <BrandsTab />
         </TabsContent>
 
         {canManageUsers && (
@@ -1024,26 +894,6 @@ export function SettingsPage() {
                 isPending: toggleLocationMut.isPending,
                 onClick: () =>
                   toggleLocationMut.mutate({ id: deleteLocTarget.id, is_active: false }),
-              }
-            : undefined
-        }
-      />
-
-      <ConfirmDeleteDialog
-        open={Boolean(deleteCatTarget)}
-        onOpenChange={(o) => !o && setDeleteCatTarget(null)}
-        title={`Delete Category — ${deleteCatTarget?.name ?? ""}`}
-        description="Delete this category permanently? Categories referenced by items must be deactivated instead."
-        error={deleteCatErr}
-        isDeleting={deleteCategoryMut.isPending}
-        onConfirm={() => deleteCatTarget && deleteCategoryMut.mutate(deleteCatTarget.id)}
-        fallbackAction={
-          deleteCatCanDeactivate && deleteCatTarget
-            ? {
-                label: "Deactivate Instead",
-                isPending: toggleCategoryMut.isPending,
-                onClick: () =>
-                  toggleCategoryMut.mutate({ id: deleteCatTarget.id, is_active: false }),
               }
             : undefined
         }

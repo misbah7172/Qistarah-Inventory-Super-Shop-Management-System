@@ -15,7 +15,14 @@ from app.models.banking import BankReconciliation, BankReconciliationLine, BankT
 from app.models.barcode import Barcode
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.branch import Branch, UserBranch
-from app.models.catalogue import Category, InventoryItem, Location
+from app.models.catalogue import (
+    Brand,
+    Category,
+    InventoryItem,
+    ItemImage,
+    ItemVariantGroup,
+    Location,
+)
 from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
 from app.models.fixed_assets import DepreciationEntry, DepreciationRun, FixedAsset
 from app.models.inventory import InventoryBalance, StockMovement
@@ -97,6 +104,7 @@ __all__ = [
     "BomHeader",
     "BomLine",
     "Branch",
+    "Brand",
     "Category",
     "CustomerPayment",
     "CustomerPaymentAllocation",
@@ -109,6 +117,8 @@ __all__ = [
     "IdempotencyKey",
     "InventoryBalance",
     "InventoryItem",
+    "ItemImage",
+    "ItemVariantGroup",
     "JournalEntry",
     "JournalLine",
     "Location",

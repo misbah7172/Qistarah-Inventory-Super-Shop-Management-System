@@ -117,8 +117,8 @@ export function SerialDetailPage() {
   const flatChildren = flattenChildNodes(su.child_tree, `${su.serial_number} (${su.item_sku})`);
   const parentChain = su.parent_chain ?? [];
   const backLink =
-    su.item_type === "component"
-      ? { to: "/components", label: "Back to Components" }
+    su.item_type === "goods" || su.item_type === "component"
+      ? { to: "/inventory", label: "Back to Inventory" }
       : su.item_type === "finished_device"
         ? { to: "/devices", label: "Back to Machines" }
         : { to: "/modules", label: "Back to Modules & Serials" };
@@ -250,7 +250,7 @@ export function SerialDetailPage() {
         <CardContent className="space-y-4">
           {su.child_tree.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              {su.item_type === "component" || su.item_type === "factory_module"
+              {["goods", "component", "factory_module"].includes(su.item_type)
                 ? "Standalone received unit (no child parts built in-house)."
                 : "No child components recorded."}
             </p>

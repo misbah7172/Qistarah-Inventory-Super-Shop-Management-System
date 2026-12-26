@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Copy,
+  Layers,
   Pencil,
   Printer,
   QrCode,
@@ -12,6 +13,7 @@ import {
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { categoryPath, ItemThumb, VariantChips } from "@/components/common/CatalogueBits";
 import {
   formatCurrency,
   formatItemType,
@@ -38,6 +40,10 @@ import {
   StockActionModal,
   type StockActionMode,
 } from "@/features/items/StockActionModal";
+import {
+  canHaveVariants,
+  VariantGeneratorDialog,
+} from "@/features/items/VariantGeneratorDialog";
 import { LabelPrintDialog } from "@/features/scanner/LabelPrintDialog";
 import {
   formatRenewalStatus,
@@ -62,6 +68,7 @@ import type {
   SerialUnit,
   ServiceSubscription,
   StockMovement,
+  VariantGroup,
 } from "@/types/api";
 
 export function ItemDetailPage() {
@@ -74,6 +81,7 @@ export function ItemDetailPage() {
   const [printBarcode, setPrintBarcode] = useState<string | null>(null);
   const [barcodeDialogOpen, setBarcodeDialogOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [variantsOpen, setVariantsOpen] = useState(false);
   const [formModalState, setFormModalState] = useState<{
     open: boolean;
     mode: "edit" | "clone";
@@ -83,6 +91,7 @@ export function ItemDetailPage() {
     sku: string;
     name: string;
     isNew: boolean;
+    photoError?: string;
   } | null>(null);
   const [stockModal, setStockModal] = useState<{
     open: boolean;
@@ -104,6 +113,13 @@ export function ItemDetailPage() {
     queryKey: ["item", itemId],
     queryFn: () => apiRequest<ItemWithStock>(`/items/${itemId}`),
     enabled: Boolean(itemId),
+  });
+
+  const variantGroupId = itemQuery.data?.variant_group_id;
+  const variantGroupQuery = useQuery({
+    queryKey: ["variant-groups", variantGroupId],
+    queryFn: () => apiRequest<VariantGroup>(`/variant-groups/${variantGroupId}`),
+    enabled: Boolean(variantGroupId),
   });
 
   const balancesQuery = useQuery({
@@ -173,7 +189,14 @@ export function ItemDetailPage() {
               </Badge>
             )}
             <StockStatusBadge status={item.stock_status} />
+            {item.status === "discontinued" && <Badge variant="warning">Discontinued</Badge>}
+            <VariantChips item={item} />
           </div>
+          {item.name_bn && (
+            <p lang="bn" className="text-sm">
+              {item.name_bn}
+            </p>
+          )}
           {item.description && (
             <p className="text-sm text-muted-foreground">{item.description}</p>
           )}
@@ -220,6 +243,12 @@ export function ItemDetailPage() {
           )}
           {hasPermission("items:write") && (
             <>
+              {canHaveVariants(item) && (
+                <Button variant="outline" size="sm" onClick={() => setVariantsOpen(true)}>
+                  <Layers className="h-3.5 w-3.5" />
+                  Make variants
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -251,11 +280,15 @@ export function ItemDetailPage() {
       </div>
 
       {savedBanner && (
-        <Alert variant="success" className="flex flex-wrap items-center justify-between gap-2">
+        <Alert
+          variant={savedBanner.photoError ? "warning" : "success"}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
           <span>
             {savedBanner.isNew
               ? `Created cloned item ${savedBanner.sku} (${savedBanner.name}).`
               : `Updated item ${savedBanner.sku}.`}
+            {savedBanner.photoError && ` Photo not saved: ${savedBanner.photoError}`}
           </span>
           {savedBanner.isNew && savedBanner.id && (
             <Link
@@ -360,15 +393,64 @@ export function ItemDetailPage() {
         </div>
       )}
 
+      {variantGroupId && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Variants{variantGroupQuery.data ? ` — ${variantGroupQuery.data.name}` : ""}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {variantGroupQuery.isError && (
+              <Alert variant="destructive">{variantGroupQuery.error.message}</Alert>
+            )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {variantGroupQuery.data?.members.map((member) => (
+                <Link
+                  key={member.id}
+                  to={`/inventory/${member.id}`}
+                  aria-current={member.id === item.id ? "page" : undefined}
+                  className={`flex items-center gap-2.5 rounded-md border p-2 hover:bg-muted/50 ${
+                    member.id === item.id ? "border-primary bg-primary/5" : ""
+                  }`}
+                >
+                  <ItemThumb item={member} />
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap gap-1">
+                      <VariantChips item={member} />
+                    </span>
+                    <span className="block truncate font-mono text-xs text-muted-foreground">
+                      {member.sku}
+                      {member.selling_price &&
+                        ` • ${formatCurrency(member.selling_price, symbol)}`}
+                      {member.status !== "active" && ` • ${member.status}`}
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader>
             <CardTitle>Item Specifications</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
+            {item.image_url && (
+              <a href={item.image_url} target="_blank" rel="noopener noreferrer">
+                <img
+                  src={item.image_url}
+                  alt={item.name}
+                  className="mb-3 max-h-64 w-full rounded border bg-background object-contain"
+                />
+              </a>
+            )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Category</span>
-              <span>{item.category_name ?? "—"}</span>
+              <span>{categoryPath(item)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Brand</span>
@@ -387,6 +469,16 @@ export function ItemDetailPage() {
               <span className="font-mono">
                 {item.selling_price ? formatCurrency(item.selling_price, symbol) : "—"}
               </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">VAT %</span>
+              <span className="font-mono" title="Saved for later. Not added to bills yet.">
+                {formatNumber(item.vat_rate)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">HS code</span>
+              <span className="font-mono">{item.hs_code ?? "—"}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">
@@ -701,6 +793,11 @@ export function ItemDetailPage() {
         </CardContent>
       </Card>
 
+      <VariantGeneratorDialog
+        item={variantsOpen ? item : null}
+        onOpenChange={setVariantsOpen}
+      />
+
       <StockActionModal
         open={stockModal.open}
         onOpenChange={(open) => setStockModal((prev) => ({ ...prev, open }))}
@@ -750,6 +847,7 @@ export function ItemDetailPage() {
             sku: info.item.sku,
             name: info.item.name,
             isNew: info.isNew,
+            photoError: info.photoError,
           })
         }
       />

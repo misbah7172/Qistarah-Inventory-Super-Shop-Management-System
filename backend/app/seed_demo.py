@@ -325,7 +325,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
 
     items_by_sku = {}
     for spec in item_specs:
-        created = create_item(db, spec, actor_id=actor_id)
+        created = create_item(db, spec, actor_id=actor_id, can_create_brand=True)
         items_by_sku[spec.sku] = created
         generate_item_barcode(db, created.id, actor_id=actor_id)
 

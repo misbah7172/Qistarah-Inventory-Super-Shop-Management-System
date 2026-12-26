@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
+from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.schemas.accounting import (
     CsvTextImportRequest,
@@ -58,7 +59,11 @@ def import_products_csv_endpoint(
 ) -> OpeningImportBatchOut:
     require_costs_permission(current_user, "import item costs and opening stock")
     return import_products_csv(
-        db, payload, actor_id=current_user.id, idempotency_key=idempotency_key
+        db,
+        payload,
+        actor_id=current_user.id,
+        idempotency_key=idempotency_key,
+        can_create_brand=has_permission(current_user, "categories:write"),
     )
 
 
