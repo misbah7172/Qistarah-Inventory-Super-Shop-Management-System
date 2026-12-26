@@ -33,7 +33,7 @@ from app.schemas.catalogue import (
     VariantRowInput,
 )
 from app.services.audit_service import record_audit
-from app.services.catalogue_service import lock_skus, to_item_out
+from app.services.catalogue_service import assert_skus_not_barcodes, lock_skus, to_item_out
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -274,8 +274,8 @@ def _clone_item(
 ) -> InventoryItem:
     """New item copied from ``source``. Later slices add their copied fields here.
 
-    Not copied: part number, barcodes, stock, serials, BOM, status and the unit cost (starts at
-    0 unless given: a copied cost would look right without being right).
+    Not copied: part number, barcodes, scale code, stock, serials, BOM, status and the unit cost
+    (starts at 0 unless given: a copied cost would look right without being right).
     """
     axis_specs = set().union(*(SPEC_KEYS[axis] for axis in attributes))
     return InventoryItem(
@@ -335,6 +335,7 @@ def _assert_skus_free(db: Session, rows: Sequence[VariantRowInput]) -> None:
     )
     if taken is not None:
         raise ConflictError(f"Item SKU '{taken}' already exists")
+    assert_skus_not_barcodes(db, [row.sku for row in rows])
 
 
 def generate_variants(

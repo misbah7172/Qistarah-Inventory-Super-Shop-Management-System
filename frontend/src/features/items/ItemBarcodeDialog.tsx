@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Printer, QrCode, Trash2 } from "lucide-react";
+import { Plus, Printer, QrCode, Star, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { Code128Svg, QrCodeSvg } from "@/components/common/BarcodeGraphic";
-import { formatItemType } from "@/components/common/StockStatusBadge";
+import { BarcodeSvg } from "@/components/common/BarcodeGraphic";
+import { formatNumber } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,14 @@ import {
 } from "@/features/scanner/LabelPrintDialog";
 import { ApiError, apiRequest } from "@/lib/api";
 import { buildItemQrPayload } from "@/lib/qrItemParser";
-import type { BarcodeRecord, InventoryItem } from "@/types/api";
+import { detectSymbology, SYMBOLOGY_LABELS } from "@/lib/scan";
+import type { BarcodeKind, BarcodeRecord, InventoryItem } from "@/types/api";
+
+const KIND_LABELS: Record<BarcodeKind, string> = {
+  manufacturer: "Manufacturer",
+  internal: "Internal",
+  legacy: "Old code",
+};
 
 interface ItemBarcodeDialogProps {
   open: boolean;
@@ -35,18 +42,13 @@ interface ItemBarcodeDialogProps {
 export function ItemBarcodeDialog({ open, onOpenChange, item }: ItemBarcodeDialogProps) {
   const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
-  const canWriteBarcodes = hasPermission("barcodes:write");
+  const canWrite = hasPermission("barcodes:write");
 
-  const [customValue, setCustomValue] = useState("");
-  const [symbology, setSymbology] = useState<"CODE128" | "QR" | "EAN13" | "OTHER">("QR");
-  const [qrMode, setQrMode] = useState<"compact" | "full">("compact");
+  const [code, setCode] = useState("");
+  /** Pack unit the new code is on; "" = the base unit. */
+  const [unitId, setUnitId] = useState("");
+  const [keepWrongDigit, setKeepWrongDigit] = useState(false);
   const [printLabels, setPrintLabels] = useState<PrintableLabelItem[] | null>(null);
-  const [createNotice, setCreateNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    setCustomValue("");
-    setCreateNotice(null);
-  }, [open, item?.id]);
 
   const barcodesQuery = useQuery({
     queryKey: ["barcodes", { itemId: item?.id }],
@@ -54,66 +56,108 @@ export function ItemBarcodeDialog({ open, onOpenChange, item }: ItemBarcodeDialo
     enabled: open && Boolean(item),
   });
 
-  const makePrintable = (bc: BarcodeRecord): PrintableLabelItem => ({
-    title: item!.name,
-    subtitle: [formatItemType(item!.item_type), item!.brand, item!.part_number]
-      .filter(Boolean)
-      .join(" • "),
-    code: bc.barcode_value,
-    qrValue: bc.qr_payload ?? buildItemQrPayload(item!, bc.barcode_value),
-    sku: item!.sku,
-  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["barcodes"] });
 
-  const generateDefaultMut = useMutation<BarcodeRecord, ApiError, boolean>({
-    mutationFn: () =>
-      apiRequest<BarcodeRecord>(`/barcodes/items/${item!.id}/generate`, {
-        method: "POST",
-      }),
-    onSuccess: (bc, shouldPrint) => {
-      queryClient.invalidateQueries({ queryKey: ["barcodes"] });
-      if (shouldPrint) {
-        setPrintLabels([makePrintable(bc)]);
-      }
-    },
-  });
-
-  const createCustomMut = useMutation<BarcodeRecord, ApiError, boolean>({
+  const addMut = useMutation<BarcodeRecord, ApiError>({
     mutationFn: () =>
       apiRequest<BarcodeRecord>("/barcodes", {
         method: "POST",
         body: JSON.stringify({
-          barcode_value: customValue.trim(),
-          symbology,
+          barcode_value: code.trim(),
           entity_type: "item",
           item_id: item!.id,
+          item_unit_id: unitId || null,
+          ...(keepWrongDigit ? { kind: "legacy" } : {}),
         }),
       }),
-    onSuccess: (bc, shouldPrint) => {
-      setCustomValue("");
-      setCreateNotice(
-        shouldPrint
-          ? null
-          : `Barcode '${bc.barcode_value}' created and ready to scan or print.`
-      );
-      queryClient.invalidateQueries({ queryKey: ["barcodes"] });
-      if (shouldPrint) {
-        setPrintLabels([makePrintable(bc)]);
-      }
+    onSuccess: () => {
+      setCode("");
+      setKeepWrongDigit(false);
+      void refresh();
     },
   });
 
-  const deleteBarcodeMut = useMutation<void, ApiError, string>({
-    mutationFn: (barcodeId) =>
-      apiRequest(`/barcodes/${barcodeId}`, {
-        method: "DELETE",
+  const generateMut = useMutation<
+    BarcodeRecord,
+    ApiError,
+    { item_unit_id: string | null; force_new: boolean }
+  >({
+    mutationFn: (body) =>
+      apiRequest<BarcodeRecord>(`/barcodes/items/${item!.id}/generate`, {
+        method: "POST",
+        body: JSON.stringify(body),
       }),
-    onSuccess: () => {
-      setCreateNotice(null);
-      queryClient.invalidateQueries({ queryKey: ["barcodes"] });
-    },
+    onSuccess: refresh,
   });
+
+  const primaryMut = useMutation<BarcodeRecord, ApiError, string>({
+    mutationFn: (id) =>
+      apiRequest<BarcodeRecord>(`/barcodes/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_primary: true }),
+      }),
+    onSuccess: refresh,
+  });
+
+  const deleteMut = useMutation<void, ApiError, string>({
+    mutationFn: (id) => apiRequest(`/barcodes/${id}`, { method: "DELETE" }),
+    onSuccess: refresh,
+  });
+
+  const mutations = [addMut, generateMut, primaryMut, deleteMut];
+  const pending = mutations.some((m) => m.isPending);
+  const error = mutations.find((m) => m.isError)?.error;
+  /** Shows the message of the last action only. */
+  const start = (run: () => void) => {
+    addMut.reset();
+    generateMut.reset();
+    primaryMut.reset();
+    deleteMut.reset();
+    run();
+  };
+
+  const itemId = item?.id;
+  const { reset: resetAdd } = addMut;
+  const { reset: resetGenerate } = generateMut;
+  const { reset: resetPrimary } = primaryMut;
+  const { reset: resetDelete } = deleteMut;
+  useEffect(() => {
+    setCode("");
+    setUnitId("");
+    setKeepWrongDigit(false);
+    resetAdd();
+    resetGenerate();
+    resetPrimary();
+    resetDelete();
+  }, [open, itemId, resetAdd, resetGenerate, resetPrimary, resetDelete]);
 
   const barcodes = barcodesQuery.data ?? [];
+  const typed = code.trim();
+  const detected = detectSymbology(typed);
+  const canAdd = typed.length >= 2 && (!detected.badCheckDigit || keepWrongDigit) && !pending;
+  // Switched-off packs are listed only while they still have a code.
+  const groups = item
+    ? [
+        { id: null, name: item.unit_of_measure, isActive: true },
+        ...item.units.map((u) => ({
+          id: u.id,
+          name: `${u.unit_code} (${formatNumber(u.factor_to_base)} ${item.unit_of_measure})`,
+          isActive: u.is_active,
+        })),
+      ]
+        .map((g) => ({ ...g, codes: barcodes.filter((b) => b.item_unit_id === g.id) }))
+        .filter((g) => g.isActive || g.codes.length > 0)
+    : [];
+
+  const labelFor = (bc: BarcodeRecord): PrintableLabelItem => ({
+    title: item!.name,
+    code: bc.barcode_value,
+    qrValue: bc.qr_payload ?? buildItemQrPayload(item!, bc.barcode_value),
+    sku: item!.sku,
+    itemId: item!.id,
+    itemUnitId: bc.item_unit_id,
+  });
+  const primaries = barcodes.filter((b) => b.is_primary);
 
   return (
     <>
@@ -122,190 +166,191 @@ export function ItemBarcodeDialog({ open, onOpenChange, item }: ItemBarcodeDialo
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <QrCode className="h-4 w-4" />
-              Item Barcodes &amp; Print — {item?.sku}
+              Barcodes: {item?.sku}
             </DialogTitle>
             <DialogDescription>
-              Create barcodes for <strong>{item?.name}</strong>. Printed QR codes embed full item information (SKU, name, type, brand, part number, and specs) for instant recognition.
+              {item?.name}. The primary code of each unit is printed on its label; every code can
+              be scanned.
             </DialogDescription>
           </DialogHeader>
 
           {item && (
             <div className="space-y-4">
-              {(generateDefaultMut.isError || createCustomMut.isError || deleteBarcodeMut.isError) && (
-                <Alert variant="destructive">
-                  {generateDefaultMut.error?.message ||
-                    createCustomMut.error?.message ||
-                    deleteBarcodeMut.error?.message}
-                </Alert>
+              {error && <Alert variant="destructive">{error.message}</Alert>}
+              {barcodesQuery.isError && (
+                <Alert variant="destructive">{barcodesQuery.error.message}</Alert>
               )}
-              {createNotice && <Alert variant="success">{createNotice}</Alert>}
 
-              {canWriteBarcodes && (
-                <div className="space-y-3 rounded-md border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-sm font-medium">Create Custom Item Barcode</div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={generateDefaultMut.isPending}
-                      onClick={() => generateDefaultMut.mutate(true)}
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      {barcodes.length === 0
-                        ? "Auto Default & Print"
-                        : "Print Latest Label"}
-                    </Button>
-                  </div>
-
-                  <form
-                    className="flex flex-wrap items-end gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (customValue.trim().length >= 2 && !createCustomMut.isPending) {
-                        createCustomMut.mutate(false);
-                      }
-                    }}
-                  >
+              {canWrite && (
+                <form
+                  className="space-y-2 rounded-md border p-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (canAdd) start(() => addMut.mutate());
+                  }}
+                >
+                  <div className="flex flex-wrap items-end gap-2">
                     <div className="min-w-[180px] flex-1 space-y-1">
-                      <Label htmlFor="custom_barcode_val" className="text-xs">
-                        Barcode Code / ID
-                      </Label>
+                      <Label htmlFor="new_barcode">Scan or type a barcode</Label>
                       <Input
-                        id="custom_barcode_val"
+                        id="new_barcode"
+                        autoComplete="off"
                         className="font-mono text-xs"
-                        placeholder={`e.g. ABC001 or QST-ITM-${item.sku}-ALT`}
-                        value={customValue}
+                        maxLength={128}
+                        value={code}
                         onChange={(e) => {
-                          setCustomValue(e.target.value);
-                          setCreateNotice(null);
+                          setCode(e.target.value);
+                          setKeepWrongDigit(false);
                         }}
                       />
                     </div>
-                    <div className="w-28 space-y-1">
-                      <Label htmlFor="custom_barcode_sym" className="text-xs">
-                        Type
-                      </Label>
+                    <div className="w-44 space-y-1">
+                      <Label htmlFor="new_barcode_unit">It is on a</Label>
                       <Select
-                        id="custom_barcode_sym"
+                        id="new_barcode_unit"
                         className="text-xs"
-                        value={symbology}
-                        onChange={(e) =>
-                          setSymbology(e.target.value as "CODE128" | "QR" | "EAN13" | "OTHER")
-                        }
+                        value={unitId}
+                        onChange={(e) => setUnitId(e.target.value)}
                       >
-                        <option value="QR">QR</option>
-                        <option value="CODE128">CODE128</option>
-                        <option value="EAN13">EAN13</option>
-                        <option value="OTHER">OTHER</option>
+                        {groups
+                          .filter((g) => g.isActive)
+                          .map((g) => (
+                            <option key={g.id ?? ""} value={g.id ?? ""}>
+                              {g.name}
+                            </option>
+                          ))}
                       </Select>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={customValue.trim().length < 2 || createCustomMut.isPending}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Create
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={customValue.trim().length < 2 || createCustomMut.isPending}
-                        onClick={() => createCustomMut.mutate(true)}
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        Create &amp; Print
-                      </Button>
-                    </div>
-                  </form>
-                </div>
+                    <Button type="submit" size="sm" disabled={!canAdd}>
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </Button>
+                  </div>
+                  {typed.length >= 2 && !detected.badCheckDigit && (
+                    <p className="text-xs text-muted-foreground">
+                      Prints as {SYMBOLOGY_LABELS[detected.symbology]}
+                    </p>
+                  )}
+                  {detected.badCheckDigit && (
+                    <label className="flex items-center gap-2 text-xs text-destructive">
+                      <input
+                        type="checkbox"
+                        className="h-3.5 w-3.5 rounded border-input"
+                        checked={keepWrongDigit}
+                        onChange={(e) => setKeepWrongDigit(e.target.checked)}
+                      />
+                      The last digit does not fit, so this may be a typing error. Add it anyway (old
+                      code).
+                    </label>
+                  )}
+                </form>
               )}
 
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-medium">
-                    Registered Barcodes ({barcodes.length})
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">QR Data:</span>
-                    <Select
-                      className="h-7 w-44 text-xs"
-                      value={qrMode}
-                      onChange={(e) => setQrMode(e.target.value as "compact" | "full")}
-                    >
-                      <option value="compact">Short ID (Small &amp; Easy Scan)</option>
-                      <option value="full">Embedded Item Info</option>
-                    </Select>
-                  </div>
-                </div>
-                {barcodesQuery.isLoading ? (
-                  <p className="text-xs text-muted-foreground">Loading barcodes...</p>
-                ) : barcodes.length === 0 ? (
-                  <p className="rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
-                    No barcode created yet for this item. Click <strong>Auto Default &amp; Print</strong> above or add a custom barcode.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {barcodes.map((bc) => {
-                      const fullQrPayload =
-                        bc.qr_payload ?? buildItemQrPayload(item, bc.barcode_value);
-                      const displayedQr =
-                        qrMode === "compact" ? bc.barcode_value : fullQrPayload;
-                      return (
-                        <div
-                          key={bc.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-xs font-semibold">
-                                {bc.barcode_value}
-                              </span>
-                              <Badge variant="outline" className="text-[10px]">
-                                {bc.symbology}
-                              </Badge>
-                            </div>
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">
-                              {qrMode === "compact"
-                                ? `Clean QR (${bc.barcode_value})`
-                                : `Embedded QR Info: ${fullQrPayload}`}
-                            </div>
-                          </div>
+              <div className="flex justify-end">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={primaries.length === 0}
+                  onClick={() => setPrintLabels(primaries.map(labelFor))}
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print labels
+                </Button>
+              </div>
 
-                          <div className="flex items-center gap-3">
-                            <div className="hidden sm:block">
-                              <Code128Svg value={bc.barcode_value} height={24} width={1.0} displayValue={false} />
-                            </div>
-                            <QrCodeSvg value={displayedQr} size={76} />
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setPrintLabels([makePrintable(bc)])}
-                            >
-                              <Printer className="h-3.5 w-3.5" />
-                              Print
-                            </Button>
-                            {canWriteBarcodes && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="text-destructive hover:text-destructive"
-                                disabled={deleteBarcodeMut.isPending}
-                                onClick={() => deleteBarcodeMut.mutate(bc.id)}
-                                title="Delete barcode"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            )}
+              {barcodesQuery.isLoading ? (
+                <p className="text-xs text-muted-foreground">Loading barcodes...</p>
+              ) : (
+                groups.map((group) => (
+                  <div key={group.id ?? "base"} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-medium">
+                        <span className="capitalize">{group.name}</span>
+                        {!group.isActive && <Badge variant="secondary">Switched off</Badge>}
+                      </div>
+                      {canWrite && group.isActive && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={pending}
+                          onClick={() =>
+                            start(() =>
+                              generateMut.mutate({
+                                item_unit_id: group.id,
+                                force_new: group.codes.length > 0,
+                              })
+                            )
+                          }
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Generate internal code
+                        </Button>
+                      )}
+                    </div>
+                    {group.codes.length === 0 && (
+                      <p className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
+                        No barcode yet.
+                      </p>
+                    )}
+                    {group.codes.map((bc) => (
+                      <div
+                        key={bc.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="break-all font-mono text-xs font-semibold">
+                            {bc.barcode_value}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {bc.is_primary && <Badge variant="success">Primary</Badge>}
+                            {bc.kind && <Badge variant="secondary">{KIND_LABELS[bc.kind]}</Badge>}
+                            <Badge variant="outline">
+                              {SYMBOLOGY_LABELS[bc.symbology] ?? bc.symbology}
+                            </Badge>
                           </div>
                         </div>
-                      );
-                    })}
+                        <div className="hidden bg-white p-1 sm:block">
+                          <BarcodeSvg value={bc.barcode_value} maxWidthMm={38} heightMm={8} />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {canWrite && !bc.is_primary && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={pending}
+                              onClick={() => start(() => primaryMut.mutate(bc.id))}
+                            >
+                              <Star className="h-3.5 w-3.5" />
+                              Set primary
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setPrintLabels([labelFor(bc)])}
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            Print
+                          </Button>
+                          {canWrite && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:text-destructive"
+                              disabled={pending}
+                              onClick={() => start(() => deleteMut.mutate(bc.id))}
+                              title="Delete barcode"
+                              aria-label={`Delete barcode ${bc.barcode_value}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                )}
-              </div>
+                ))
+              )}
             </div>
           )}
         </DialogContent>
@@ -315,7 +360,6 @@ export function ItemBarcodeDialog({ open, onOpenChange, item }: ItemBarcodeDialo
         open={Boolean(printLabels)}
         onOpenChange={(o) => !o && setPrintLabels(null)}
         labels={printLabels ?? []}
-        defaultQrContent={qrMode}
       />
     </>
   );

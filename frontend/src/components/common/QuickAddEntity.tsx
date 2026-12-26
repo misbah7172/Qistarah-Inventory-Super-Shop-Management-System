@@ -699,8 +699,6 @@ export function LocationQuickAddSelect({
         <Field label="Type">
           <Select value={locType} onChange={(e) => setLocType(e.target.value as LocationType)}>
             <option value="warehouse">Warehouse</option>
-            <option value="rack">Rack</option>
-            <option value="shelf">Shelf</option>
             <option value="box">Box</option>
           </Select>
         </Field>

@@ -10,7 +10,7 @@ master data used by every branch.
 """
 
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -118,9 +118,12 @@ def create_quick_sale(
     tendered = (
         quantize_money(payload.amount_tendered) if payload.amount_tendered is not None else None
     )
-    if tendered is not None and tendered < total:
+    # Weighed goods give totals like 41.0410. The customer pays what the screen shows (2 places);
+    # the payment settles the full total.
+    to_pay = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if tendered is not None and tendered < to_pay:
         raise ValidationDomainError(
-            f"Amount tendered {tendered} is less than the sale total {total}; "
+            f"Amount tendered {tendered} is less than the sale total {to_pay}; "
             "use a regular invoice for part payments"
         )
 
@@ -146,7 +149,11 @@ def create_quick_sale(
         invoice=get_sales_invoice_detail(db, invoice.id),
         payment=payment,
         amount_tendered=tendered,
-        change_due=quantize_money(tendered - total) if tendered is not None else Decimal("0"),
+        change_due=(
+            quantize_money(max(Decimal("0"), tendered - to_pay))
+            if tendered is not None
+            else Decimal("0")
+        ),
     )
     if idempotency_key:
         store_idempotency_result(

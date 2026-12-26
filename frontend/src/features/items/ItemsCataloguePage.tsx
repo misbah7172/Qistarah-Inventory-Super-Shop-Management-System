@@ -641,9 +641,9 @@ export function ItemsCataloguePage({
           if (info.bomLineCount && info.bomLineCount > 0) {
             parts.push(`BOM saved (${info.bomLineCount} items)`);
           }
-          if (info.barcodeLinked) parts.push(`QR linked (${info.barcodeLinked})`);
+          if (info.barcodeLinked) parts.push(`barcode ${info.barcodeLinked}`);
           if (info.receivedQuantity) parts.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
-          if (info.barcodeError) parts.push(`QR note: ${info.barcodeError}`);
+          if (info.barcodeError) parts.push(`Barcode not saved: ${info.barcodeError}`);
           if (info.receiveError) parts.push(`Stock note: ${info.receiveError}`);
           if (info.photoError) parts.push(`Photo not saved: ${info.photoError}`);
           if (info.packUnitsError) parts.push(`Pack units not saved: ${info.packUnitsError}`);

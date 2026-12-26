@@ -599,6 +599,7 @@ def receive_purchase_order_items(
                 item=po_item.item,
                 quantity=entered.quantity,
                 serial_numbers=req_line.serial_numbers,
+                actor_id=actor_id,
             )
         validated_lines.append((po_item, entered, cleaned_serials))
 

@@ -29,7 +29,7 @@ Source of truth: `D:/Qistarah_Cox/docs/SRS_Features_and_Functionality.md` (SRS d
 - Columns: `id uuid`, `code varchar(16) unique`, `name varchar(128)`, `name_bn varchar(128)`, `address text`, `phone varchar(48)`, `logo_attachment_id` (FK `document_attachments`, nullable), `invoice_prefix varchar(16) unique`, `vat_bin varchar(32)`, `opening_hours jsonb`, `price_lock bool default false`, `is_head_office bool`, `is_active`, `created_at`, `updated_at`.
 - Partial unique index: at most one `is_head_office`.
 
-**Locations and warehouses.** The existing `locations` tree (`LocationType` warehouse/rack/shelf/box, `models/catalogue.py`) stays the physical model.
+**Locations and warehouses.** The existing `locations` tree (`LocationType` warehouse/rack/shelf/box, `models/catalogue.py`) stays the physical model. **Owner decision (2026-12-26): no bin, rack or shelf location per product. Do not build it, in goods receiving, item forms, picking lists or reports.**
 - Add `locations.branch_id uuid NOT NULL FK branches`. The service enforces that a child's branch equals its parent's. The column is denormalized onto every level so filters need one join.
 - Add warehouse-only fields:
   - `warehouse_kind varchar(24)`: `central | branch_store | sales_floor | transit | quarantine`
@@ -325,12 +325,12 @@ General rules for every work item:
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.
    - Low-stock report and dashboard count per branch.
    - Purchase suggestions are computed: `reorder_qty` when `on_hand + open PO ≤ reorder_level`.
-6. **Barcodes** (`models/barcode.py`, `barcode_service.py`).
-   - Add `barcodes.item_unit_id NULL` (a carton barcode sells `factor` pieces), `barcode_kind` (`manufacturer|internal|carton|legacy`) and `is_primary`.
-   - Duplicate rejection names the owner: 409 "Barcode 8901234567890 already belongs to SKU KW-PAN-24 (Non-stick pan 24cm)". The unique index already exists on `barcode_value`.
-   - "Scan to set primary" in the item form.
-   - Weight-embedded barcodes: `system_settings.scale_barcode_prefixes jsonb` (e.g. `["20","21"]`), item code digits, weight/price digits and divisor. Parsing happens in `barcode_service.resolve_scan(value)`, which returns item, unit and quantity, and the result is used by POS.
-   - Label printing reuses `lib/printHtml.ts`.
+6. **Barcodes.** Done (phase 35, migrations `b9d4f7a1c286` and `c3e8a1f5d702`). Differences from the first plan:
+   - `barcode_kind` is `manufacturer|internal|legacy`. Carton is not a kind: it means `barcodes.item_unit_id` is set.
+   - Scale labels: one list `system_settings.scale_barcode_formats` (prefix, digits, weight or price, divisor) and `inventory_items.scale_code`, instead of `scale_barcode_prefixes`.
+   - `barcode_service.find_scan` is the light lookup for POS; `resolve_barcode` adds the details for screens.
+   - Owner decision: cashiers scan and print, but do not add, change or delete product barcodes.
+   - Barcode CSV import and export moved to item 11 (opening stock import).
 7. **Batch/expiry** (1.5): migration `phase2x_batches` including the balance unique-key change, FEFO allocator, batch and expiry report.
 8. **Negative stock.** `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
 9. **Adjustment reasons.** Extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
@@ -353,7 +353,7 @@ General rules for every work item:
       - `POST .../approve` (`stock:count_approve`, idempotent)
       - `POST .../cancel`
     - UI `features/stock-counts/` (count sheet print, scan-to-count, variance report).
-11. **Opening stock import.** Extend `opening_import_service` with branch, batch, expiry and unit columns, and a row-level validation report (CSV download of errors).
+11. **Opening stock import.** Extend `opening_import_service` with branch, batch, expiry and unit columns, and a row-level validation report (CSV download of errors). Include barcodes (item, unit, code) in the import and export; deferred from item 6.
 
 **Postings**
 - Count shortage of 3 pcs @ WAC 450 = 1,350: Dr Inventory Adjustment (shrinkage) 1,350 / Cr Inventory 1,350.
@@ -364,7 +364,7 @@ General rules for every work item:
 - Unit conversion: buy 2 cartons × 12 gives +24 base, and WAC per base piece is correct.
 - A carton barcode sells 12.
 - A duplicate barcode message contains the SKU.
-- Weight barcode `2012345012508` resolves to 1.250 kg.
+- Weight barcode `2012345012509` resolves to 1.250 kg.
 - FEFO picks the earliest expiry, splits across batches and skips expired stock.
 - Stock count with a concurrent sale between snapshot and post gives a correct final balance.
 - Blind count hides `system_qty`.
@@ -472,7 +472,7 @@ General rules for every work item:
    - Approval threshold `system_settings.po_approval_threshold`.
    - Last-3-rates panel: `GET /api/purchase-orders/rate-history?item_id&vendor_id` (`purchasing:read`, `costs:read`).
 3. **GRN.**
-   - Extend `purchase_order_receipt_lines` with batch/expiry/unit, `short_qty`, `excess_qty`, `damaged_qty`, `variance_reason`, and bin location.
+   - Extend `purchase_order_receipt_lines` with batch/expiry/unit, `short_qty`, `excess_qty`, `damaged_qty`, and `variance_reason`.
    - Damaged quantity goes to quarantine.
    - Rate/quantity variance beyond tolerance (`system_settings.grn_variance_pct`) puts the GRN in `pending_variance_approval`. `over_received_approved_by` exists and is generalized.
 4. **Landed cost.**
@@ -578,7 +578,7 @@ General rules for every work item:
 1. **Branch requisition → transfer.**
    - `stock_requests` (request → approve → issue) creates a `stock_transfers` row (existing draft → in_transit → received in `transfer_service`).
    - Challan print and receipt acknowledgement.
-   - Picking list sorted by bin (`locations` tree).
+   - Picking list sorted by category, then item name (no bin/rack/shelf locations, see 1.1).
    - Inter-branch reconciliation report extends `reconcile_transfers`.
 2. **Inter-branch GL.** Transfer lines carry source/destination branch on `journal_lines.branch_id`: Dr In-Transit (dest) / Cr Inventory (src), then on receipt Dr Inventory (dest) / Cr In-Transit (dest). Branch balance sheets are out of v1 (Q7).
 3. **Quarantine:** move damaged/expired batches to the quarantine location, with release or write-off through an adjustment.

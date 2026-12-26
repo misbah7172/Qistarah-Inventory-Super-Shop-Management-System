@@ -82,6 +82,7 @@ export function QuotationsPage() {
 
   const [statusFilter, setStatusFilter] = useState("");
   const [formOpen, setFormOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
   const [editing, setEditing] = useState<QuotationOut | null>(null);
   const [convertTarget, setConvertTarget] = useState<QuotationOut | null>(null);
   const [postOnConvert, setPostOnConvert] = useState(false);
@@ -134,7 +135,7 @@ export function QuotationsPage() {
     setValidUntil("");
     setTerms("");
     setNotes("");
-    setLines([newSalesLine(`q-${Date.now()}`, allItems[0])]);
+    setLines([newSalesLine(`q-${Date.now()}`, undefined)]);
     setFormOpen(true);
   };
 
@@ -375,7 +376,11 @@ export function QuotationsPage() {
               Build a quote with +/- item quantities and line discounts. Does not deduct stock.
             </DialogDescription>
           </DialogHeader>
-          <SaleError error={saveMut.error} pending={saveMut.isPending} onApprove={saveMut.mutate} />
+          <SaleError
+            error={saveMut.error}
+            pending={saveMut.isPending || scanBusy}
+            onApprove={saveMut.mutate}
+          />
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <div className="space-y-1 sm:col-span-2">
@@ -407,7 +412,14 @@ export function QuotationsPage() {
               </div>
             </div>
 
-            <SalesLineEditor lines={lines} prices={prices} items={allItems} onChange={setLines} />
+            <SalesLineEditor
+              lines={lines}
+              prices={prices}
+              items={allItems}
+              onChange={setLines}
+              onBusyChange={setScanBusy}
+              saving={saveMut.isPending}
+            />
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -440,6 +452,7 @@ export function QuotationsPage() {
                 lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
                 prices.pending ||
                 hasMissingPrice(pricedLines) ||
+                scanBusy ||
                 saveMut.isPending
               }
               onClick={() => saveMut.mutate(undefined)}

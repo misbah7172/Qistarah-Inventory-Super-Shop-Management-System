@@ -2,7 +2,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Printer } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { Code128Svg, QrCodeSvg } from "@/components/common/BarcodeGraphic";
+import { BarcodeSvg, QrCodeSvg, layoutBarcode } from "@/components/common/BarcodeGraphic";
+import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,15 +19,22 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
 import { apiRequest } from "@/lib/api";
+import { ALL_BRANCHES, getActiveBranch } from "@/lib/branch";
+import { useCurrency } from "@/lib/currency";
 import { printElementInIframe } from "@/lib/printHtml";
-import type { SystemSetting } from "@/types/api";
+import type { LabelData, SystemSetting } from "@/types/api";
 
 export interface PrintableLabelItem {
   title: string;
   subtitle?: string;
+  /** Barcode text. Empty for an item label: its primary barcode, else the SKU. */
   code: string;
   qrValue?: string;
   sku?: string;
+  /** Item labels show today's price. */
+  itemId?: string;
+  /** Pack unit of the label; left out = one base unit. */
+  itemUnitId?: string | null;
 }
 
 interface LabelPrintDialogProps {
@@ -33,118 +42,137 @@ interface LabelPrintDialogProps {
   onOpenChange: (open: boolean) => void;
   labels: PrintableLabelItem[];
   isReprint?: boolean;
-  defaultQrContent?: "compact" | "full";
 }
 
-interface LabelSizeSpec {
+type LabelMode = "barcode" | "both" | "qr";
+
+interface LabelSize {
   widthMm: number;
   heightMm: number;
-  cardClass: string;
-  qrSize: number;
-  qrOnlySize: number;
-  barcodeHeight: number;
-  barcodeWidth: number;
+  text: string;
+  paddingMm: number;
+  barsMm: number;
+  qrPx: number;
+  qrOnlyPx: number;
 }
 
-const SIZE_SPECS: Record<string, LabelSizeSpec> = {
-  "40x25mm": {
-    widthMm: 40,
-    heightMm: 25,
-    cardClass: "w-[40mm] min-h-[25mm] p-[2mm] text-[7.5px] leading-tight",
-    qrSize: 48,
-    qrOnlySize: 64,
-    barcodeHeight: 20,
-    barcodeWidth: 0.9,
-  },
-  "50x30mm": {
-    widthMm: 50,
-    heightMm: 30,
-    cardClass: "w-[50mm] min-h-[30mm] p-[2.2mm] text-[8.5px] leading-tight",
-    qrSize: 58,
-    qrOnlySize: 78,
-    barcodeHeight: 24,
-    barcodeWidth: 1.0,
-  },
-  "70x40mm": {
-    widthMm: 70,
-    heightMm: 40,
-    cardClass: "w-[70mm] min-h-[40mm] p-[3.5mm] text-[10px] leading-snug",
-    qrSize: 70,
-    qrOnlySize: 104,
-    barcodeHeight: 30,
-    barcodeWidth: 1.2,
-  },
-  "100x50mm": {
-    widthMm: 100,
-    heightMm: 50,
-    cardClass: "w-[100mm] min-h-[50mm] p-[4mm] text-[11px] leading-snug",
-    qrSize: 84,
-    qrOnlySize: 128,
-    barcodeHeight: 38,
-    barcodeWidth: 1.5,
-  },
+const MM = 96 / 25.4;
+const SIZES: Record<string, LabelSize> = {
+  "38x25mm": { widthMm: 38, heightMm: 25, text: "text-[7px]", paddingMm: 1, barsMm: 7, qrPx: 40, qrOnlyPx: 48 },
+  "40x25mm": { widthMm: 40, heightMm: 25, text: "text-[7px]", paddingMm: 1, barsMm: 7, qrPx: 42, qrOnlyPx: 48 },
+  "50x30mm": { widthMm: 50, heightMm: 30, text: "text-[8.5px]", paddingMm: 1.5, barsMm: 9, qrPx: 52, qrOnlyPx: 54 },
+  "70x40mm": { widthMm: 70, heightMm: 40, text: "text-[11px]", paddingMm: 2.5, barsMm: 13, qrPx: 70, qrOnlyPx: 72 },
+  "100x50mm": { widthMm: 100, heightMm: 50, text: "text-[13px]", paddingMm: 3.5, barsMm: 18, qrPx: 90, qrOnlyPx: 90 },
 };
+const FALLBACK_SIZE = "50x30mm";
+const MAX_LABELS = 500;
+
+const targetKey = (itemId: string | undefined, unitId: string | null | undefined) =>
+  `${itemId}|${unitId ?? ""}`;
+
+function copiesOf(text: string | undefined): number {
+  return Math.min(MAX_LABELS, Math.max(0, Math.floor(Number(text ?? "1") || 0)));
+}
 
 export function LabelPrintDialog({
   open,
   onOpenChange,
   labels,
   isReprint = false,
-  defaultQrContent = "compact",
 }: LabelPrintDialogProps) {
   const { hasPermission } = useAuth();
+  const { symbol } = useCurrency();
   const sheetRef = useRef<HTMLDivElement | null>(null);
-  const [labelSize, setLabelSize] = useState("50x30mm");
-  const [mode, setMode] = useState<"both" | "code128" | "qr">("both");
-  const [qrContent, setQrContent] = useState<"compact" | "full">(defaultQrContent);
+  const isItemLabels = labels.some((l) => l.itemId);
+  const [chosenSize, setChosenSize] = useState<string | null>(null);
+  const [chosenMode, setChosenMode] = useState<LabelMode | null>(null);
+  const [showPrice, setShowPrice] = useState(true);
+  const [fullQr, setFullQr] = useState(false);
   const [pageMode, setPageMode] = useState<"sheet" | "thermal">("sheet");
-  const [copies, setCopies] = useState("1");
+  const [copies, setCopies] = useState<string[]>([]);
 
   useEffect(() => {
     if (open) {
-      setCopies("1");
-      setQrContent(defaultQrContent);
+      setCopies([]);
+      setShowPrice(true);
+      setFullQr(false);
     }
-  }, [open, defaultQrContent]);
-
-  const parsedCopies = Math.min(50, Math.max(1, Math.floor(Number(copies) || 1)));
-  const expandedLabels = labels.flatMap((lbl) =>
-    Array.from({ length: parsedCopies }, () => lbl)
-  );
-  const spec = SIZE_SPECS[labelSize] ?? SIZE_SPECS["50x30mm"];
+  }, [open]);
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
     queryFn: () => apiRequest<SystemSetting>("/settings"),
     enabled: open,
   });
+  const targets = labels
+    .filter((l) => l.itemId)
+    .map((l) => ({ item_id: l.itemId, item_unit_id: l.itemUnitId ?? null }));
+  const dataQuery = useQuery({
+    queryKey: ["barcodes", "labels", targets],
+    queryFn: () =>
+      apiRequest<LabelData[]>("/barcodes/labels", {
+        method: "POST",
+        body: JSON.stringify({ items: targets }),
+      }),
+    enabled: open && targets.length > 0,
+    // A price label must not show yesterday's price.
+    staleTime: 0,
+  });
+  const dataByTarget = new Map(
+    (dataQuery.data ?? []).map((d) => [targetKey(d.item_id, d.item_unit_id), d])
+  );
 
-  const reprintMut = useMutation({
+  const savedSize = settingsQuery.data?.default_label_size ?? "";
+  const labelSize = chosenSize ?? (savedSize in SIZES ? savedSize : FALLBACK_SIZE);
+  const size = SIZES[labelSize];
+  const mode = chosenMode ?? (isItemLabels ? "barcode" : "both");
+  const priced = isItemLabels && showPrice;
+  const companyName = settingsQuery.data?.company_name ?? "Qistarah Inventory";
+  const innerMm = size.widthMm - 2 * size.paddingMm;
+  const barsWidthMm = mode === "both" ? innerMm - size.qrPx / MM - 1 : innerMm;
+
+  const rows = labels.map((label, idx) => {
+    const data = label.itemId
+      ? dataByTarget.get(targetKey(label.itemId, label.itemUnitId))
+      : undefined;
+    const code = label.code || data?.barcode_value || label.sku || "";
+    const layout = mode === "qr" ? null : layoutBarcode(code, barsWidthMm);
+    return {
+      label,
+      data,
+      code,
+      count: copiesOf(copies[idx]),
+      hard: mode !== "qr" && (!layout || layout.tooDense),
+    };
+  });
+  const total = rows.reduce((sum, r) => sum + r.count, 0);
+  const printed = total <= MAX_LABELS ? rows.flatMap((r) => Array<typeof r>(r.count).fill(r)) : [];
+  const names = (list: typeof rows) =>
+    [...new Set(list.map((r) => r.label.sku ?? r.code))].slice(0, 10).join(", ");
+  const unpriced = priced ? rows.filter((r) => r.data && r.data.price === null) : [];
+  const hard = rows.filter((r) => r.hard && r.code);
+
+  const canLog = isReprint && hasPermission("labels:reprint");
+  const logMut = useMutation({
     mutationFn: async () => {
-      if (!isReprint || !hasPermission("labels:reprint")) return;
-      for (const lbl of labels) {
+      for (const row of rows.filter((r) => r.count > 0)) {
         await apiRequest("/barcodes/reprint-log", {
           method: "POST",
           body: JSON.stringify({
-            barcode_value: lbl.code,
+            barcode_value: row.code,
             label_size: labelSize,
-            copies: parsedCopies,
+            copies: row.count,
           }),
         });
       }
     },
   });
 
-  const companyName = settingsQuery.data?.company_name ?? "Qistarah Inventory";
-
   const handlePrint = async () => {
-    if (isReprint && hasPermission("labels:reprint")) {
-      await reprintMut.mutateAsync().catch(() => undefined);
-    }
+    if (canLog) await logMut.mutateAsync().catch(() => undefined);
     printElementInIframe(sheetRef.current, {
       title: `${companyName} Labels (${labelSize})`,
-      pageSizeCss:
-        pageMode === "thermal" ? `${spec.widthMm}mm ${spec.heightMm}mm` : "auto",
+      pageSizeCss: pageMode === "thermal" ? `${size.widthMm}mm ${size.heightMm}mm` : "auto",
       pageMarginMm: pageMode === "thermal" ? 0 : 5,
     });
   };
@@ -153,126 +181,183 @@ export function LabelPrintDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto p-5">
         <DialogHeader>
-          <DialogTitle>Print Thermal Labels ({expandedLabels.length})</DialogTitle>
+          <DialogTitle>Print Labels ({total})</DialogTitle>
           <DialogDescription>
-            Sized in real millimeters ({labelSize}). Choose Paper Sheet for A4/PDF or Thermal Roll for dedicated sticker printers.
+            Printed in real size. Choose Paper Sheet for A4 or PDF, or Thermal Roll for a label
+            printer. Print at 100% scale.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="space-y-1">
-            <Label>Label Dimensions</Label>
-            <Select value={labelSize} onChange={(e) => setLabelSize(e.target.value)}>
-              <option value="40x25mm">40 × 25 mm (Mini)</option>
-              <option value="50x30mm">50 × 30 mm (Compact)</option>
-              <option value="70x40mm">70 × 40 mm (Standard)</option>
-              <option value="100x50mm">100 × 50 mm (Wide)</option>
+            <Label htmlFor="label_size">Label size</Label>
+            <Select
+              id="label_size"
+              value={labelSize}
+              onChange={(e) => setChosenSize(e.target.value)}
+            >
+              {Object.entries(SIZES).map(([key, s]) => (
+                <option key={key} value={key}>
+                  {s.widthMm} × {s.heightMm} mm
+                </option>
+              ))}
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>Barcode Format</Label>
+            <Label htmlFor="label_mode">Code</Label>
             <Select
+              id="label_mode"
               value={mode}
-              onChange={(e) => setMode(e.target.value as "both" | "code128" | "qr")}
+              onChange={(e) => setChosenMode(e.target.value as LabelMode)}
             >
-              <option value="both">Code 128 + QR Code</option>
-              <option value="code128">Code 128 Only</option>
-              <option value="qr">QR Code Only</option>
+              <option value="barcode">Barcode</option>
+              <option value="both">Barcode + QR</option>
+              <option value="qr">QR</option>
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>QR Content</Label>
+            <Label htmlFor="label_paper">Printer paper</Label>
             <Select
-              value={qrContent}
-              disabled={mode === "code128"}
-              onChange={(e) => setQrContent(e.target.value as "compact" | "full")}
-            >
-              <option value="compact">Short ID (Easy Small Scan)</option>
-              <option value="full">Embedded Item Info</option>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label>Printer Paper</Label>
-            <Select
+              id="label_paper"
               value={pageMode}
               onChange={(e) => setPageMode(e.target.value as "sheet" | "thermal")}
             >
-              <option value="sheet">A4 / Letter / PDF Sheet</option>
+              <option value="sheet">A4 / PDF Sheet</option>
               <option value="thermal">Thermal Roll ({labelSize})</option>
             </Select>
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="label_copies">Copies</Label>
-            <Input
-              id="label_copies"
-              type="number"
-              min={1}
-              max={50}
-              value={copies}
-              onChange={(e) => setCopies(e.target.value)}
-            />
-          </div>
         </div>
+
+        <div className="flex flex-wrap gap-4 text-sm">
+          {isItemLabels && (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-input"
+                checked={showPrice}
+                onChange={(e) => setShowPrice(e.target.checked)}
+              />
+              Show price
+            </label>
+          )}
+          {/* The full QR text names the supplier: never on a label customers see the price on. */}
+          {!priced && mode !== "barcode" && labels.some((l) => l.qrValue) && (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-input"
+                checked={fullQr}
+                onChange={(e) => setFullQr(e.target.checked)}
+              />
+              Item details in the QR (internal use, includes the supplier)
+            </label>
+          )}
+        </div>
+
+        <div className="max-h-40 space-y-1.5 overflow-y-auto">
+          {rows.map((row, idx) => (
+            <div key={`${row.code}-${idx}`} className="flex items-center justify-between gap-3">
+              <span className="min-w-0 truncate text-sm">
+                {row.label.title}{" "}
+                <span className="font-mono text-xs text-muted-foreground">
+                  {row.code}
+                  {row.label.itemUnitId && row.data && ` (${row.data.unit_code})`}
+                </span>
+              </span>
+              <Input
+                type="number"
+                min={0}
+                max={MAX_LABELS}
+                className="h-8 w-20 shrink-0 text-right"
+                aria-label={`Number of labels for ${row.code || row.label.title}`}
+                value={copies[idx] ?? "1"}
+                onChange={(e) =>
+                  setCopies(rows.map((_, i) => (i === idx ? e.target.value : (copies[i] ?? "1"))))
+                }
+              />
+            </div>
+          ))}
+        </div>
+
+        {total > MAX_LABELS && (
+          <Alert variant="destructive">Print at most {MAX_LABELS} labels at once.</Alert>
+        )}
+        {dataQuery.isError && (
+          <Alert variant="destructive">Prices could not be loaded: {dataQuery.error.message}</Alert>
+        )}
+        {priced && getActiveBranch() === ALL_BRANCHES && (
+          <Alert>
+            All branches is selected, so the labels show head-office prices. Choose a branch first
+            to print its own prices.
+          </Alert>
+        )}
+        {unpriced.length > 0 && (
+          <Alert variant="warning">No selling price, so no price is printed: {names(unpriced)}</Alert>
+        )}
+        {hard.length > 0 && (
+          <Alert variant="warning">
+            Too long to scan well at this size: {names(hard)}. Use a wider label or a QR.
+          </Alert>
+        )}
 
         <div
           ref={sheetRef}
-          className="flex flex-wrap gap-3 rounded-md border bg-muted/30 p-4"
+          className="flex max-h-[50vh] flex-wrap gap-3 overflow-y-auto rounded-md border bg-muted/30 p-4"
         >
-          {expandedLabels.map((lbl, idx) => {
-            const resolvedQrValue =
-              qrContent === "full" && lbl.qrValue ? lbl.qrValue : lbl.code;
-            if (mode === "qr") {
-              return (
-                <div
-                  key={`${lbl.code}-${idx}`}
-                  style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
-                  className={`box-border flex items-center justify-between gap-2 overflow-hidden rounded border border-black/50 bg-white text-black ${spec.cardClass}`}
-                >
-                  <div className="flex min-w-0 flex-1 flex-col justify-between self-stretch">
-                    <div className="border-b border-black/20 pb-0.5">
-                      <div className="truncate font-bold uppercase tracking-wider">
-                        {companyName}
-                      </div>
-                      {lbl.sku && <div className="truncate font-mono">{lbl.sku}</div>}
-                    </div>
-                    <div className="mt-0.5 line-clamp-2 font-semibold">{lbl.title}</div>
-                    {lbl.subtitle && (
-                      <div className="truncate text-[7.5px] text-neutral-600">{lbl.subtitle}</div>
-                    )}
-                    <div className="mt-0.5 truncate font-mono font-semibold">{lbl.code}</div>
-                  </div>
-                  <div className="shrink-0">
-                    <QrCodeSvg value={resolvedQrValue} size={spec.qrOnlySize} />
-                  </div>
-                </div>
-              );
-            }
-
+          {printed.map((row, idx) => {
+            const { label, data, code } = row;
+            const isPack = Boolean(label.itemUnitId && data);
+            const price = priced ? data?.price : null;
+            const qr = !priced && fullQr && label.qrValue ? label.qrValue : code;
             return (
               <div
-                key={`${lbl.code}-${idx}`}
-                style={{ breakInside: "avoid", pageBreakInside: "avoid" }}
-                className={`box-border overflow-hidden rounded border border-black/50 bg-white text-black ${spec.cardClass}`}
+                key={idx}
+                style={{
+                  width: `${size.widthMm}mm`,
+                  height: `${size.heightMm}mm`,
+                  padding: `${size.paddingMm}mm`,
+                  breakInside: "avoid",
+                  pageBreakInside: "avoid",
+                }}
+                className={`box-border flex shrink-0 flex-col justify-between overflow-hidden bg-white leading-tight text-black ${size.text} ${
+                  pageMode === "sheet" ? "rounded border border-black/50" : ""
+                }`}
               >
-                <div className="flex items-center justify-between gap-1 border-b border-black/20 pb-0.5 font-bold uppercase tracking-wider">
-                  <span className="truncate">{companyName}</span>
-                  {lbl.sku && <span className="shrink-0 font-mono">{lbl.sku}</span>}
+                <div>
+                  <div className="truncate text-center font-bold">{companyName}</div>
+                  <div className="truncate text-center font-semibold">{label.title}</div>
+                  {!label.itemId && label.subtitle && (
+                    <div className="truncate text-center">{label.subtitle}</div>
+                  )}
                 </div>
-                <div className="mt-0.5 truncate font-semibold">{lbl.title}</div>
-                {lbl.subtitle && (
-                  <div className="truncate text-[7.5px] text-neutral-600">{lbl.subtitle}</div>
-                )}
-                <div className="mt-1 flex items-center justify-between gap-1.5">
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <Code128Svg
-                      value={lbl.code}
-                      height={spec.barcodeHeight}
-                      width={spec.barcodeWidth}
-                    />
+                <div className="flex items-center justify-center gap-[1mm]">
+                  {mode !== "qr" && (
+                    <div className="min-w-0">
+                      <BarcodeSvg value={code} maxWidthMm={barsWidthMm} heightMm={size.barsMm} />
+                      <div className="truncate text-center font-mono">{code}</div>
+                    </div>
+                  )}
+                  {mode !== "barcode" && (
+                    <QrCodeSvg value={qr} size={mode === "qr" ? size.qrOnlyPx : size.qrPx} />
+                  )}
+                </div>
+                <div>
+                  <div className="flex justify-between gap-1">
+                    <span className="truncate font-mono">{label.sku}</span>
+                    {isPack && data && (
+                      <span className="shrink-0 font-semibold">
+                        <span className="capitalize">{data.unit_code}</span> ={" "}
+                        {formatNumber(data.unit_factor)} {data.base_unit}
+                      </span>
+                    )}
                   </div>
-                  {mode === "both" && (
-                    <div className="shrink-0">
-                      <QrCodeSvg value={resolvedQrValue} size={spec.qrSize} />
+                  {price && (
+                    <div className="truncate text-center font-bold" style={{ fontSize: "1.35em" }}>
+                      {formatCurrency(price, symbol)}{" "}
+                      <span style={{ fontSize: "0.7em" }}>
+                        {!isPack && data && !data.whole_units_only && `/ ${data.base_unit} `}
+                        incl. VAT
+                      </span>
                     </div>
                   )}
                 </div>
@@ -285,9 +370,16 @@ export function LabelPrintDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close
           </Button>
-          <Button onClick={() => void handlePrint()} disabled={expandedLabels.length === 0}>
+          <Button
+            onClick={() => void handlePrint()}
+            disabled={
+              printed.length === 0 ||
+              (priced && !dataQuery.isError && (!dataQuery.data || dataQuery.isFetching)) ||
+              logMut.isPending
+            }
+          >
             <Printer className="h-4 w-4" />
-            Print Label{expandedLabels.length > 1 ? "s" : ""}
+            Print {total === 1 ? "Label" : `${total} Labels`}
           </Button>
         </DialogFooter>
       </DialogContent>

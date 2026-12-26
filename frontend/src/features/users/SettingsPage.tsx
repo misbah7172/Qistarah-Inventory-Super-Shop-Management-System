@@ -32,6 +32,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
 import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
+import { ScaleFormatsCard } from "@/features/users/ScaleFormatsCard";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
   Account,
@@ -55,7 +56,7 @@ export function SettingsPage() {
   // Forms state
   const [locCode, setLocCode] = useState("");
   const [locName, setLocName] = useState("");
-  const [locType, setLocType] = useState<LocationType>("rack");
+  const [locType, setLocType] = useState<LocationType>("warehouse");
 
   const [newUsername, setNewUsername] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -307,7 +308,7 @@ export function SettingsPage() {
           <TabsTrigger value="categories">Categories</TabsTrigger>
           <TabsTrigger value="brands">Brands</TabsTrigger>
           {canManageUsers && <TabsTrigger value="users">Users &amp; Roles</TabsTrigger>}
-          <TabsTrigger value="system">System Prefixes</TabsTrigger>
+          <TabsTrigger value="system">System &amp; Scale</TabsTrigger>
           {canReadAudit && <TabsTrigger value="audit">Audit Log</TabsTrigger>}
         </TabsList>
 
@@ -323,7 +324,7 @@ export function SettingsPage() {
                 )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                   <Input
-                    placeholder="Location code (e.g. LOC-A1)"
+                    placeholder="Location code (e.g. WH-2)"
                     value={locCode}
                     onChange={(e) => setLocCode(e.target.value)}
                   />
@@ -333,12 +334,11 @@ export function SettingsPage() {
                     onChange={(e) => setLocName(e.target.value)}
                   />
                   <Select
+                    aria-label="Location type"
                     value={locType}
                     onChange={(e) => setLocType(e.target.value as LocationType)}
                   >
                     <option value="warehouse">Warehouse</option>
-                    <option value="rack">Rack</option>
-                    <option value="shelf">Shelf</option>
                     <option value="box">Box</option>
                   </Select>
                   <Button
@@ -424,6 +424,7 @@ export function SettingsPage() {
                                   setDeleteLocTarget(loc);
                                 }}
                                 title="Delete unused location"
+                                aria-label={`Delete location ${loc.code}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -597,6 +598,12 @@ export function SettingsPage() {
         )}
 
         <TabsContent value="system" className="space-y-4">
+          {settingsQuery.data && (
+            <ScaleFormatsCard
+              saved={settingsQuery.data.scale_barcode_formats}
+              canEdit={canManageSettings}
+            />
+          )}
           <Card>
             <CardHeader>
               <CardTitle>Company &amp; Serial Prefixes</CardTitle>

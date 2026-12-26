@@ -1,8 +1,7 @@
-import { QrCode, Search } from "lucide-react";
+import { QrCode } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import {
   Dialog,
   DialogContent,
@@ -10,9 +9,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { CameraScannerView } from "@/features/scanner/CameraScannerView";
-import { apiRequest } from "@/lib/api";
+import { useScan } from "@/lib/scan";
 import type { BarcodeResolveResponse } from "@/types/api";
 
 interface QrScanModalProps {
@@ -23,40 +21,29 @@ interface QrScanModalProps {
 
 export function QrScanModal({ open, onOpenChange, onResolved }: QrScanModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [codeInput, setCodeInput] = useState("");
   const [cameraActive, setCameraActive] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [resolving, setResolving] = useState(false);
+
+  const scan = useScan({
+    onScan: (res, code) => {
+      // A scale label that cannot be read is not a new item: say why and stay open.
+      if (res.status === "invalid") {
+        return { kind: "destructive", text: res.message ?? `${code} cannot be used` };
+      }
+      setCameraActive(false);
+      onOpenChange(false);
+      onResolved(code, res);
+    },
+  });
+  const { reset } = scan;
 
   useEffect(() => {
     if (open) {
-      setCodeInput("");
-      setError(null);
+      reset();
       setTimeout(() => inputRef.current?.focus(), 50);
     } else {
       setCameraActive(false);
     }
-  }, [open]);
-
-  const handleScan = async (rawValue: string) => {
-    const clean = rawValue.trim();
-    if (!clean) return;
-    setError(null);
-    setResolving(true);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code: clean }),
-      });
-      setCameraActive(false);
-      onOpenChange(false);
-      onResolved(clean, res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to inspect QR code");
-    } finally {
-      setResolving(false);
-    }
-  };
+  }, [open, reset]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -72,41 +59,19 @@ export function QrScanModal({ open, onOpenChange, onResolved }: QrScanModalProps
         </DialogHeader>
 
         <div className="space-y-4">
-          {error && <Alert variant="destructive">{error}</Alert>}
-
-          <div className="flex gap-2">
-            <Input
-              ref={inputRef}
-              value={codeInput}
-              disabled={resolving}
-              onChange={(e) => setCodeInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void handleScan(codeInput);
-                }
-              }}
-              placeholder="Scan QR / barcode here (ends with Enter)..."
-              className="font-mono"
-            />
-            <Button
-              type="button"
-              disabled={!codeInput.trim() || resolving}
-              onClick={() => void handleScan(codeInput)}
-            >
-              <Search className="h-4 w-4" />
-              {resolving ? "Checking..." : "Next"}
-            </Button>
-          </div>
+          <ScanNotice scan={scan} />
+          <ScanBox
+            scan={scan}
+            inputRef={inputRef}
+            label="Scan a QR code or barcode"
+            buttonText="Next"
+          />
 
           <CameraScannerView
             compact
             active={cameraActive}
             onActiveChange={setCameraActive}
-            onDecode={(text) => {
-              setCodeInput(text);
-              void handleScan(text);
-            }}
+            onDecode={scan.submit}
           />
         </div>
       </DialogContent>

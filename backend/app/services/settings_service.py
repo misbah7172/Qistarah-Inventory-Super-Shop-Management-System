@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationDomainError
 from app.domain.permissions import has_permission
 from app.models.auth import User
+from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.settings import AuditLog, SystemSetting
-from app.schemas.settings import AuditLogOut, SystemSettingUpdateRequest
+from app.schemas.settings import AuditLogOut, ScaleBarcodeFormat, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
 
 SECURITY_SETTING_FIELDS = ("idle_timeout_minutes", "single_active_session")
@@ -25,6 +26,43 @@ def get_system_settings(db: Session) -> SystemSetting:
         db.commit()
         db.refresh(settings)
     return settings
+
+
+def _set_scale_formats(
+    db: Session, formats: list[ScaleBarcodeFormat]
+) -> dict[str, object] | None:
+    """Replace the scale formats; returns the change for the audit log. The row lock keeps new
+    barcodes (which hold it shared) out of a prefix while it is being checked."""
+    settings = db.scalar(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert settings is not None
+    old = settings.scale_barcode_formats
+    new = [row.model_dump(mode="json") for row in formats]
+    if new == old:
+        return None
+    known = {row["prefix"] for row in old}
+    for prefix in (row.prefix for row in formats if row.prefix not in known):
+        used = db.execute(
+            select(Barcode.barcode_value, InventoryItem.sku)
+            .join(InventoryItem, InventoryItem.id == Barcode.item_id)
+            .where(
+                Barcode.is_active, Barcode.scan_key.regexp_match(f"^{prefix}[0-9]{{11}}$")
+            )
+            .order_by(Barcode.scan_key)
+            .limit(3)
+        ).all()
+        if used:
+            examples = ", ".join(f"{row.barcode_value} ({row.sku})" for row in used)
+            raise ConflictError(
+                f"Prefix {prefix} is already used by item barcodes: {examples}. "
+                "Use another prefix in the scale, or remove these barcodes"
+            )
+    settings.scale_barcode_formats = new
+    return {"from": old, "to": new}
 
 
 def update_system_settings(
@@ -44,6 +82,12 @@ def update_system_settings(
 
     settings = get_system_settings(db)
     changes: dict[str, object] = {}
+
+    # First: it reads the settings row again.
+    if payload.scale_barcode_formats is not None:
+        scale_change = _set_scale_formats(db, payload.scale_barcode_formats)
+        if scale_change is not None:
+            changes["scale_barcode_formats"] = scale_change
 
     for field, new_value in security.items():
         old_value = getattr(settings, field)

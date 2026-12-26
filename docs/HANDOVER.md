@@ -150,7 +150,29 @@ Last updated: 2026-12-26.
   - Shipments (hidden module) take the retail price when they are created. Subscriptions create no sales lines. `sales:price_override` is not enforced before Phase 3.
   - **Before deployment:** upgrade a restored copy of the real data and compare the number and sum of selling prices. The development data had none, so the move has only run on demo and test data. List the active items with an empty or zero price and give them one. Stop the application during the upgrade.
   - Tests: `test_prices.py`, `test_concurrent_prices.py` (two sessions), `test_price_review_fixes.py`.
-- Alembic head `a8c2e6f4b917` (phase 34, pack size of prices; previous `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 6 (barcodes, step 2c) is done** on branch `phase-2/barcodes`:
+  - Migration `b9d4f7a1c286` (phase 35): `barcodes.scan_key` (normalised lookup value, unique among active rows), `barcode_kind`, `item_unit_id` (code on a pack), `is_primary` (one per item and unit), `inventory_items.scale_code`, `system_settings.scale_barcode_formats`, indexes on lower(sku) and lower(serial_number). It stops when two active codes get the same key and lists them. The downgrade needs `alembic -x drop_barcodes=yes` when pack codes, scale codes or scale settings would be lost.
+  - Migration `c3e8a1f5d702`: **owner decision, cashiers may not add, change, generate or delete product barcodes**: `barcodes:write` is revoked from the system `cashier` role (audited; the downgrade restores it only if this migration removed it). Custom roles are not touched. Scanning, printing and receiving with serials still work. The reprint log needs `labels:reprint`, which cashiers never had.
+  - Rules: `domain/barcodes.py` (pure). `barcode_service.find_scan` is one indexed query for a normal code and is meant for the Phase 3 POS. Scale labels are read only when nothing else matches; a price label uses today's retail price of the active branch, never the cost.
+  - The size of a pack cannot change, and the pack cannot be deleted, while it has a barcode (409). Internal codes are EAN-13 starting with 29.
+  - Frontend: `lib/scan.ts` (scan queue, exact quantities), `components/common/ScanBox.tsx`, labels in `LabelPrintDialog.tsx`, scale settings in `ScaleFormatsCard.tsx`. New locations no longer offer rack or shelf; existing ones are unchanged.
+  - **Before deployment:** upgrade a restored copy of the real data first; the development data had no barcodes, so the backfill has only run on test rows. Print a label of each size on the real printer and scan it.
+  - **Known limits:** nothing was tried with a real scanner, printer or scale. UPC-E is not expanded (set scanners to send UPC-A). Totals of weighed goods can have more than 2 decimals until cash rounding (Phase 3).
+  - Review fixes (same branch, no schema change): received serials cannot be a SKU, a scale label or, without `barcodes:write`, a valid product number; an exact SKU of another item wins over a serial; scans are at most 1,024 characters and QR texts give at most 10 lookups; a QR text with an unknown barcode does not fall back to its SKU; scans show no shipments without `shipments:read` and no stock or supplier without `items:read`; shipment codes are deleted by the head office only; the base unit is fixed while there is a barcode; Quick Sale compares cash with the total rounded to 2 decimals (the payment settles the full total); forms wait for open scans; refused scans stay visible. The settings tab is now "System & Scale".
+  - Recorded, not changed:
+    - Swapping a barcode writes a `barcode.delete` and a `barcode.create` audit row without a link between them.
+    - The downgrade of `c3e8a1f5d702` can give cashiers back a permission that an admin removed again later.
+    - The backend container runs `alembic upgrade head` on start, so upgrade a restored copy by hand before deploying. The upgrade lists custom roles that still hold `barcodes:write`; read its output.
+    - Printed labels keep their old price after a price change, and always show the retail price: customers of another price group pay a different one at the till.
+    - The screens send no Idempotency-Key for invoice create and purchase order receive (the API accepts one), so a request that is sent twice can post twice.
+    - A scale prefix that is switched on later is checked against item barcodes, not against 13-digit serials received before; such a serial still wins over the label with the same number.
+    - Approving a stock adjustment checks product-number serials against the approver's `barcodes:write`; check the requester's instead (only matters for custom approver roles).
+    - Quick Sale accepts 0 cash for a total under 0.005 (rounds to 0.00); refuse it with the Phase 3 cash rounding.
+    - Quick Sale after a lost reply (older than this branch): the key changes only after a success. Retrying the same cart is safe, but a changed cart gets 409 until the page is reloaded, and an identical next sale returns the first invoice. Phase 3 POS: keep the cart locked with "Try again" and "Check the last sale".
+    - Without `items:read`, resolve still fills `parent_item_*`, `root_machine_*` and `parent_serial_number`, and `/shipments/scan` returns `available_quantity` (custom roles only).
+    - About 1 in 10 all-digit serials of 8, 12, 13 or 14 digits is a valid product number by chance; a cashier then needs a manager to receive it (15-digit IMEIs are not affected).
+  - Tests: `test_barcode_rules.py`, `test_phase2_barcodes.py`, `test_barcode_review_fixes.py`, `test_concurrent_barcodes.py` (two sessions).
+- Alembic head `c3e8a1f5d702` (phase 35, cashier barcodes; previous `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -158,12 +180,14 @@ Last updated: 2026-12-26.
 - D1 Single company, multi-branch via `branch_id`; no tenancy.
 - D2 Posted invoices are never edited or deleted, even by Super Admin (cancel/reverse instead).
 - D3 Sales masking is deferred until the PM gives a business and legal reason.
+- No bin, rack or shelf location per product (owner decision, 2026-12-26; removed from SRS and ROADMAP). New locations no longer offer rack or shelf.
+- Cashiers do not add, change, generate or delete product barcodes (owner decision, 2026-12-26).
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) are done; next is part 5, reorder levels per branch (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) and part 6 (barcodes) are done; next is part 5, reorder levels per branch (`docs/ROADMAP.md` → "Phase 2").
 
 From Phase 1:
 
@@ -181,13 +205,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-26, Phase 2 parts 1-4)
+## Verification baseline (2026-12-26, Phase 2 parts 1-4 and 6)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 162 source files |
-| `uv run python tests/run_parallel.py` | 421 passed, collected = executed = 421 |
+| `uv run mypy app` | Success, 163 source files |
+| `uv run python tests/run_parallel.py` | 533 passed, collected = executed = 533 |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

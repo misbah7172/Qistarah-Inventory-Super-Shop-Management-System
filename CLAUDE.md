@@ -11,6 +11,7 @@ Qistarah Inventory & Super Shop Management System — a **single-company, multi-
 - Branch scope: `get_branch_scope` (`app/api/deps.py`) resolves the `X-Branch-Id` header into a `BranchScope` (`app/domain/branch_scope.py`: `filter`, `require_write_branch`, `assert_visible` → 404 outside scope). Services take `scope` as an argument; out-of-scope ids must 404, not 403. Every document header, `journal_entries`/`journal_lines` and `stock_movements` carry `branch_id`; `create_and_post_journal_entry(..., branch_id=...)` is required. Inter-branch transfer receipts post through account 1495 Inter-branch Clearing so each branch balances; transit shortfall is charged to the source branch. All visible modules and every report are branch-aware (reports filter journal lines / documents / stock by branch and send `X-Branch-Scope`; the balance sheet is consolidated: "All branches" only, or a single-branch company). The hidden modules (shipments, manufacturing, disassembly) stay head-office only via `branch_guard.assert_location_in_document_branch`. Every journal balances per branch; cross-branch manual journals get auto 1495 clearing lines; bank reconciliation is company-wide (branches:all).
 - Posted documents (invoices included) are **never edited or deleted, even by Super Admin**; corrections are cancellations/reversals/returns.
 - **Sales masking (SRS §4) is deferred** pending the PM's business/legal justification. Do not build it or reserve schema for it.
+- **No bin / rack / shelf location per product** (owner decision, 2026-12-26). Do not build it anywhere.
 - Out-of-scope modules (manufacturing, BOM, disassembly, custom modules, finished goods, shipments, recipients) are **hidden in the UI only** via `frontend/src/lib/modules.ts`; their backend code, tables and tests stay and must keep passing.
 - VAT fields are captured only; no statutory filing. Bank feeds/bKash API, SMS and offline POS come in later roadmap phases.
 
@@ -38,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        34 migrations (through phase 34, prices);
-                           head = a8c2e6f4b917.
-  tests/                   45 pytest files, 421 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        36 migrations (through phase 35, barcodes);
+                           head = c3e8a1f5d702.
+  tests/                   49 pytest files, 533 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -119,6 +120,12 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Lock order for price writes: idempotency, then the price list advisory lock (`lock_price_list`), then `hold_items`, then branch rows `FOR SHARE`. An item update takes the price list lock before the item row. `tests/test_concurrent_prices.py` tests the races.
 - **Unbilled Clearing:** per PO item it is `prebilled_by_po_item`; reversing a bill stores what it took out in `vendor_bill_lines.clearing_released_value`. `reconcile_payables` checks it.
 - **Line money:** use the stored `line_total` / `line_subtotal`. **Never rebuild it from base quantity x base price** (1,000.00 / 12 = 83.3333); part of a line = `value_of_part`, credits of returns = `return_credit` (the last part takes exactly what is left). Stock, GRNI and COGS stay base quantity x base cost, and the bill posts the difference to PPV. In the frontend use `lib/units.ts` (`lineFields`, `priceInUnit`, `formatQuantity`) and `components/common/UnitPicker.tsx`; edit forms load `entry` when present.
+- **Barcodes (phase 35, `barcode_service.py`, `domain/barcodes.py`):** `barcodes.scan_key` is the normalised lookup value, unique among active rows; compare codes by `scan_key`, never by the raw text. Query it with plain `Barcode.is_active` (`.is_(True)` cannot use the partial index). `item_unit_id` = the code is on that pack (NULL = base unit), so "carton" is not a kind.
+  - Lookups go through `find_scan` (one query for a normal code; POS will use it) or `resolve_barcode` (with item detail). Order: barcode, serial, SKU, scale label, then QR text; a serial that is the SKU of another item gives the item. Serials outside the branch scope and shipments (also without `shipments:read`) read like unknown codes; without `items:read` the item is a short `ScanItemOut`. Scans are at most `MAX_SCAN_LENGTH`. A QR text with a barcode never falls back to its SKU.
+  - A scale price or quantity sent by the client gets no trust: it is a normal line (unit factor and minimum price checks apply).
+  - The factor of a pack cannot change, and the pack cannot be deleted, while it has a barcode. The base unit of an item cannot change while it has a barcode. New codes are added under `lock_item`; incoming serials are checked against barcodes and the other way round. Typed serials always go through `validate_received_serials`: no SKU, no scale label, and a valid product number only with `barcodes:write`.
+  - `barcodes:write` is not in the seeded cashier role (owner decision). Do not guard a route cashiers need with it.
+  - Frontend: every scan box uses `useScan` + `ScanBox` (queue, Enter never submits); add quantities with `addScan` (exact), never clamp silently and never change the unit of a line that has a cost.
 - **Whole units:** test `item.whole_units_only`, not `unit_of_measure == "pcs"`.
 - **Brands (`brand_service.py`, `/api/brands`):** `inventory_items.brand_id` → `brands`; names are unique by `match_key` (`domain/text.py`: case and spacing ignored). Free text (import, seeds) goes through the brand resolver, never straight to a column. New names need `categories:write`; inactive brands cannot be chosen for new items.
 - **Variants (`variant_service.py`, `/api/variant-groups`):** each variant is its own item/SKU in an `item_variant_groups` row (axes size, colour, material); stock, cost and barcodes are per item. New variants start with cost 0 and no stock.

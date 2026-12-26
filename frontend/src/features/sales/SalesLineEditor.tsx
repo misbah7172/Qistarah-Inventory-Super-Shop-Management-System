@@ -1,7 +1,9 @@
 import { Minus, Plus, Trash2 } from "lucide-react";
+import { useEffect } from "react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { ItemQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { UnitPicker } from "@/components/common/UnitPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,15 +18,27 @@ import {
 } from "@/components/ui/table";
 import { useCurrency } from "@/lib/currency";
 import {
+  addScan,
+  lineScanProblem,
+  scannedQuantity,
+  scanText,
+  useScan,
+  useWithScannedItems,
+  type ScanMessage,
+} from "@/lib/scan";
+import {
   defaultUnit,
   entryUnit,
   lineFields,
   priceInUnit,
+  stepQuantity,
   typedPrice,
+  unitKey,
   type LineUnit,
 } from "@/lib/units";
 import { partPackMinimum, trimDecimal, type ListPrices } from "@/lib/prices";
 import type {
+  BarcodeResolveResponse,
   InventoryItem,
   ItemWithStock,
   QuotationLineOut,
@@ -42,7 +56,11 @@ export interface SalesDraftLine {
   unit: LineUnit;
   discount_percent: string;
   serials_csv: string;
+  /** From a scale label: always its own line. */
+  isLabel?: boolean;
 }
+
+const splitSerials = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
 
 type SaleItem = Pick<InventoryItem, "id" | "sku" | "name" | "units">;
 
@@ -111,6 +129,10 @@ interface SalesLineEditorProps {
   items: ItemWithStock[];
   showSerials?: boolean;
   onChange: (next: SalesDraftLine[]) => void;
+  /** A scan is still being looked up: saving now would leave its item out. Pass a state setter. */
+  onBusyChange: (busy: boolean) => void;
+  /** Scans are refused while the document is being saved. */
+  saving: boolean;
 }
 
 export function computeDraftLineTotals(ln: SalesDraftLine) {
@@ -167,26 +189,88 @@ export function ListPriceHint({
 export function SalesLineEditor({
   lines: draftLines,
   prices,
-  items,
+  items: listedItems,
   showSerials = false,
   onChange,
+  onBusyChange,
+  saving,
 }: SalesLineEditorProps) {
   const { symbol } = useCurrency();
   const lines = withListPrices(draftLines, prices);
+  const { items, remember } = useWithScannedItems(listedItems);
 
   const updateLine = (idx: number, patch: Partial<SalesDraftLine>) => {
     onChange(draftLines.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)));
   };
 
-  const stepQty = (idx: number, delta: number) => {
-    const cur = Number(lines[idx]?.quantity) || 0;
-    const next = Math.max(1, cur + delta);
-    updateLine(idx, { quantity: String(next) });
+  const stepQty = (idx: number, step: 1n | -1n) => {
+    const next = stepQuantity(lines[idx].quantity, step);
+    if (next) updateLine(idx, { quantity: next });
   };
 
+  const newKey = () => `line-${Date.now()}-${lines.length}`;
+
   const addLine = () => {
-    onChange([...draftLines, newSalesLine(`line-${Date.now()}-${lines.length}`, items[0])]);
+    onChange([...draftLines, newSalesLine(newKey(), undefined)]);
   };
+
+  const onScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = lineScanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    const scanned = scannedQuantity(res);
+    // A SKU says nothing about the unit, so it adds the unit the item is usually sold in.
+    if (res.source === "sku") scanned.unit = defaultUnit(item.units, "sell");
+    const serial = showSerials ? res.serial?.serial_number : undefined;
+    if (serial && res.serial?.status !== "in_stock") {
+      return { kind: "destructive", text: `Serial ${serial} is not in stock` };
+    }
+    if (serial && draftLines.some((ln) => splitSerials(ln.serials_csv).includes(serial))) {
+      return { kind: "destructive", text: `Serial ${serial} is already on this document` };
+    }
+    remember(item);
+
+    const isLabel = res.source === "scale";
+    const same = isLabel
+      ? -1
+      : draftLines.findIndex(
+          (ln) =>
+            ln.item_id === item.id && !ln.isLabel && unitKey(ln.unit) === unitKey(scanned.unit)
+        );
+    const text = `${item.sku}: ${scanText(scanned, item)}`;
+    if (same >= 0) {
+      const line = draftLines[same];
+      const serials = splitSerials(line.serials_csv);
+      const sum = addScan(line, scanned, true);
+      if (!sum) return { kind: "destructive", text: `Check the quantity of ${item.sku} first` };
+      // The line may already count units whose serials are not entered yet.
+      const covered = serial && serials.length + 1 <= (Number(line.quantity) || 0);
+      updateLine(same, {
+        ...(covered ? {} : { quantity: sum.quantity }),
+        ...(serial ? { serials_csv: [...serials, serial].join(", ") } : {}),
+      });
+      return { kind: "success", text };
+    }
+    const line: SalesDraftLine = {
+      ...newSalesLine(newKey(), item),
+      ...scanned,
+      unit_price: trimDecimal(res.unit_price) || null,
+      serials_csv: serial ?? "",
+      isLabel,
+    };
+    const empty = draftLines.findIndex((ln) => !ln.item_id);
+    onChange(
+      empty >= 0
+        ? draftLines.map((ln, i) => (i === empty ? { ...line, key: ln.key } : ln))
+        : [...draftLines, line]
+    );
+    return { kind: "success", text };
+  };
+  const scan = useScan({ onScan, isSaving: () => saving });
+  useEffect(() => {
+    onBusyChange(scan.busy);
+    return () => onBusyChange(false);
+  }, [scan.busy, onBusyChange]);
 
   const removeLine = (idx: number) => {
     if (lines.length <= 1) return;
@@ -207,12 +291,19 @@ export function SalesLineEditor({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex max-w-md flex-1">
+          <ScanBox
+            scan={scan}
+            label={showSerials ? "Scan a barcode or serial number" : "Scan a barcode"}
+          />
+        </div>
         <Button type="button" size="sm" variant="outline" onClick={addLine}>
           <Plus className="h-3.5 w-3.5" />
           Add Line
         </Button>
       </div>
+      <ScanNotice scan={scan} />
 
       <Table>
         <TableHeader>
@@ -251,7 +342,9 @@ export function SalesLineEditor({
                         {it.sku} — {it.name}
                         {it.item_type === "service"
                           ? " [Service]"
-                          : ` (Avail: ${Number(it.total_available)})`}
+                          : it.total_available === undefined
+                            ? ""
+                            : ` (Avail: ${Number(it.total_available)})`}
                       </option>
                     ))}
                   </ItemQuickAddSelect>
@@ -282,8 +375,9 @@ export function SalesLineEditor({
                       size="sm"
                       variant="outline"
                       className="h-8 w-8 px-0"
-                      onClick={() => stepQty(idx, -1)}
+                      onClick={() => stepQty(idx, -1n)}
                       title="Decrease quantity"
+                      aria-label="Decrease quantity"
                     >
                       <Minus className="h-3.5 w-3.5" />
                     </Button>
@@ -300,8 +394,9 @@ export function SalesLineEditor({
                       size="sm"
                       variant="outline"
                       className="h-8 w-8 px-0"
-                      onClick={() => stepQty(idx, 1)}
+                      onClick={() => stepQty(idx, 1n)}
                       title="Increase quantity"
+                      aria-label="Increase quantity"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </Button>
@@ -360,6 +455,7 @@ export function SalesLineEditor({
                     disabled={lines.length <= 1}
                     onClick={() => removeLine(idx)}
                     title="Remove line"
+                    aria-label="Remove line"
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
                   </Button>

@@ -41,7 +41,12 @@ from app.services.audit_service import record_audit
 from app.services.branch_guard import can_access_branch, default_location_for_branch
 from app.services.branch_service import default_branch_id
 from app.services.brand_service import lock_brands, resolve_brand
-from app.services.catalogue_service import add_category, lock_categories, lock_skus
+from app.services.catalogue_service import (
+    add_category,
+    assert_skus_not_barcodes,
+    lock_categories,
+    lock_skus,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -323,6 +328,7 @@ def import_products_csv(
         created_items.append(item)
         selling_prices.append(selling_price)
 
+    assert_skus_not_barcodes(db, seen_skus)
     batch_code = next_sequence_codes(db, prefix="IMP-PROD", count=1, width=5)[0]
     actor = db.get(User, actor_id)
     batch = OpeningImportBatch(
@@ -460,7 +466,7 @@ def import_opening_stock_csv(
             if s.strip()
         ] if serial_raw else []
         cleaned_serials = validate_received_serials(
-            db, item=item, quantity=qty, serial_numbers=serials
+            db, item=item, quantity=qty, serial_numbers=serials, actor_id=actor_id
         )
         parsed_lines.append(
             (item, loc, qty, quantize_cost(cost), cleaned_serials, r.get("notes") or None)

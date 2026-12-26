@@ -6,7 +6,6 @@ import {
   Minus,
   PackageCheck,
   Plus,
-  QrCode,
   Repeat,
   Send,
   Trash2,
@@ -17,6 +16,7 @@ import { useMemo, useState } from "react";
 
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -55,13 +55,28 @@ import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import {
+  addScan,
+  exactBase,
+  exceeds,
+  lineScanProblem,
+  scannedQuantity,
+  scanProblem,
+  scanText,
+  useScan,
+  useWithScannedItems,
+  type ScanMessage,
+  type ScannedQuantity,
+} from "@/lib/scan";
+import {
   baseQuantity,
   entryUnit,
   formatQuantity,
   lineFields,
   maxInUnit,
   quantityInUnit,
+  stepQuantity,
   type LineUnit,
+  unitKey,
 } from "@/lib/units";
 import type {
   Balance,
@@ -138,8 +153,6 @@ export function StockTransfersPage() {
   const [dispatchNow, setDispatchNow] = useState(false);
   const [draftLines, setDraftLines] = useState<DraftTransferLine[]>([]);
   const [pickerItemId, setPickerItemId] = useState("");
-  const [createScanInput, setCreateScanInput] = useState("");
-  const [createScanMsg, setCreateScanMsg] = useState<string | null>(null);
 
   // Receive modal state
   const [receiveTarget, setReceiveTarget] = useState<StockTransferOut | null>(null);
@@ -148,8 +161,6 @@ export function StockTransfersPage() {
   );
   const [receiveNotes, setReceiveNotes] = useState("");
   const [receiveLines, setReceiveLines] = useState<ReceiveLineState[]>([]);
-  const [receiveScanInput, setReceiveScanInput] = useState("");
-  const [receiveScanMsg, setReceiveScanMsg] = useState<string | null>(null);
 
   // Shortfall & Cancel modals
   const [shortfallTarget, setShortfallTarget] = useState<StockTransferOut | null>(null);
@@ -214,13 +225,14 @@ export function StockTransfersPage() {
     enabled: createOpen,
   });
 
-  const physicalItems = useMemo(
+  const listedItems = useMemo(
     () =>
       (itemsQuery.data?.items ?? []).filter(
         (i) => i.item_type !== "service" && !i.is_archived
       ),
     [itemsQuery.data?.items]
   );
+  const { items: physicalItems, remember } = useWithScannedItems(listedItems);
   const itemById = useMemo(
     () => new Map(physicalItems.map((i) => [i.id, i])),
     [physicalItems]
@@ -262,80 +274,74 @@ export function StockTransfersPage() {
     queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
   };
 
-  const addDraftLine = (itemId: string, scannedSerial?: string) => {
-    const item = itemById.get(itemId);
-    const bal = srcBalanceByItem.get(itemId);
-    const avail = Number(bal?.quantity_available ?? "0");
-    if (!item || avail <= 0) {
-      setCreateScanMsg("Item has no available stock at the selected source warehouse.");
-      return;
+  const addDraftLine = (
+    item: ItemWithStock,
+    scanned: ScannedQuantity,
+    scannedSerial?: string
+  ): ScanMessage => {
+    const itemId = item.id;
+    if (item.item_type === "service") {
+      return { kind: "destructive", text: `${item.sku} is a service and has no stock.` };
     }
-
-    setDraftLines((prev) => {
-      const existing = prev.find((l) => l.item_id === itemId);
-      if (existing) {
-        if (scannedSerial) {
-          if (existing.serial_numbers.includes(scannedSerial)) return prev;
-          const nextSerials = [...existing.serial_numbers, scannedSerial];
-          const nextQty = Math.min(
-            avail,
-            Math.max(baseQuantity(existing.quantity, existing.unit), nextSerials.length)
-          );
-          return prev.map((l) =>
-            l.item_id === itemId
-              ? { ...l, quantity: String(nextQty), unit: null, serial_numbers: nextSerials }
-              : l
-          );
-        }
-        const nextQty = Math.min(avail, baseQuantity(existing.quantity, existing.unit) + 1);
-        return prev.map((l) =>
-          l.item_id === itemId ? { ...l, quantity: String(nextQty), unit: null } : l
-        );
-      }
-      return [
-        ...prev,
-        {
-          item_id: itemId,
-          quantity: "1",
-          unit: null,
-          serial_numbers: scannedSerial ? [scannedSerial] : [],
-        },
-      ];
-    });
+    if (!srcBalancesQuery.data) {
+      return { kind: "destructive", text: `${item.sku}: stock is still loading, scan again.` };
+    }
+    const avail = srcBalanceByItem.get(itemId)?.quantity_available ?? "0";
+    if (Number(avail) <= 0) {
+      return {
+        kind: "destructive",
+        text: `${item.sku} has no available stock at the source warehouse.`,
+      };
+    }
+    const existing = draftLines.find((l) => l.item_id === itemId);
+    if (scannedSerial && existing?.serial_numbers.includes(scannedSerial)) {
+      return { kind: "destructive", text: `Serial ${scannedSerial} is already on this transfer.` };
+    }
+    const serials = [...(existing?.serial_numbers ?? []), ...(scannedSerial ? [scannedSerial] : [])];
+    const current = { quantity: existing?.quantity ?? "0", unit: existing?.unit ?? null };
+    let next: ScannedQuantity | null = existing ? addScan(current, scanned) : scanned;
+    if (scannedSerial) {
+      // The line may already count units whose serials are not chosen yet.
+      const counted = baseQuantity(current.quantity, current.unit);
+      next = { quantity: String(Math.max(counted, serials.length)), unit: null };
+    }
+    if (!next) {
+      return { kind: "destructive", text: `Check the quantity of ${item.sku} first.` };
+    }
+    if (exceeds(next, avail)) {
+      return {
+        kind: "destructive",
+        text: `${item.sku}: not added. Only ${formatNumber(avail)} ${item.unit_of_measure} available at the source.`,
+      };
+    }
+    const line = { item_id: itemId, ...next, serial_numbers: serials };
+    setDraftLines((prev) =>
+      existing ? prev.map((l) => (l.item_id === itemId ? line : l)) : [...prev, line]
+    );
+    return {
+      kind: "success",
+      text: `${item.sku}: ${scannedSerial ? `serial ${scannedSerial}` : scanText(scanned, item)}`,
+    };
   };
 
-  const handleCreateScan = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setCreateScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setCreateScanMsg(`Barcode '${code}' was not found.`);
-        return;
-      }
-      if (res.entity_type === "serial_unit" && res.serial) {
-        if (
-          res.serial.status !== "in_stock" ||
-          res.serial.current_location_id !== effectiveSourceLocId
-        ) {
-          setCreateScanMsg(
-            `Serial ${res.serial.serial_number} is not available at the source warehouse.`
-          );
-          return;
-        }
-        addDraftLine(res.item.id, res.serial.serial_number);
-      } else {
-        addDraftLine(res.item.id);
-      }
-      setCreateScanInput("");
-    } catch (err) {
-      setCreateScanMsg(err instanceof Error ? err.message : "Scan failed");
+  const onCreateScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = lineScanProblem(res, code);
+    if (problem || !res.item) {
+      return { kind: "destructive", text: problem ?? `${code} is not an item` };
     }
+    if (
+      res.serial &&
+      (res.serial.status !== "in_stock" || res.serial.current_location_id !== effectiveSourceLocId)
+    ) {
+      return {
+        kind: "destructive",
+        text: `Serial ${res.serial.serial_number} is not available at the source warehouse.`,
+      };
+    }
+    remember(res.item);
+    return addDraftLine(res.item, scannedQuantity(res), res.serial?.serial_number);
   };
+  const createScan = useScan({ onScan: onCreateScan, isSaving: () => createMut.isPending });
 
   const createMut = useMutation<StockTransferOut, ApiError>({
     mutationFn: () =>
@@ -383,8 +389,7 @@ export function StockTransfersPage() {
 
   const openReceiveModal = (tr: StockTransferOut) => {
     setModalError(null);
-    setReceiveScanInput("");
-    setReceiveScanMsg(null);
+    receiveScan.reset();
     setReceiveNotes("");
     setReceiveDate(new Date().toISOString().slice(0, 10));
     setReceiveTarget(tr);
@@ -399,67 +404,65 @@ export function StockTransfersPage() {
     );
   };
 
-  const handleReceiveScan = async (raw: string) => {
-    const code = raw.trim();
-    if (!code || !receiveTarget) return;
-    setReceiveScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setReceiveScanMsg(`Barcode '${code}' was not found.`);
-        return;
-      }
-      const trLine = receiveTarget.lines.find((l) => l.item_id === res.item?.id);
-      if (!trLine || Number(trLine.quantity_remaining) <= 0) {
-        setReceiveScanMsg(`Item '${res.item.sku}' has no remaining units on this transfer.`);
-        return;
-      }
-      const maxRem = Number(trLine.quantity_remaining);
-
-      if (res.entity_type === "serial_unit" && res.serial) {
-        const sn = res.serial.serial_number;
-        const alreadyDone = new Set([
-          ...trLine.received_serials,
-          ...trLine.shortfall_serials,
-        ]);
-        if (!trLine.dispatched_serials.includes(sn) || alreadyDone.has(sn)) {
-          setReceiveScanMsg(`Serial '${sn}' is not waiting for receipt on this transfer.`);
-          return;
-        }
-        setReceiveLines((prev) =>
-          prev.map((rl) => {
-            if (rl.transfer_line_id !== trLine.id || rl.serial_numbers.includes(sn)) {
-              return rl;
-            }
-            const nextSerials = [...rl.serial_numbers, sn];
-            return {
-              ...rl,
-              serial_numbers: nextSerials,
-              unit: null,
-              quantity_received: String(Math.min(maxRem, nextSerials.length)),
-            };
-          })
-        );
-        setReceiveScanMsg(`Scanned in-transit serial ${sn} ready to receive.`);
-      } else {
-        setReceiveLines((prev) =>
-          prev.map((rl) => {
-            if (rl.transfer_line_id !== trLine.id) return rl;
-            const curr = baseQuantity(rl.quantity_received, rl.unit);
-            if (curr >= maxRem) return rl;
-            return { ...rl, unit: null, quantity_received: String(Math.min(maxRem, curr + 1)) };
-          })
-        );
-        setReceiveScanMsg(`Incremented receipt quantity for ${res.item.sku} (+1).`);
-      }
-      setReceiveScanInput("");
-    } catch (err) {
-      setReceiveScanMsg(err instanceof Error ? err.message : "Scan failed");
+  const onReceiveScan = (res: BarcodeResolveResponse, code: string): ScanMessage | void => {
+    if (!receiveTarget) return;
+    const problem = scanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    const trLine = receiveTarget.lines.find((l) => l.item_id === item.id);
+    const row = receiveLines.find((l) => l.transfer_line_id === trLine?.id);
+    if (!trLine || !row) {
+      return { kind: "destructive", text: `${item.sku} has nothing left to receive on this transfer.` };
     }
+    const update = (next: ScannedQuantity, serials = row.serial_numbers) =>
+      setReceiveLines((prev) =>
+        prev.map((rl) =>
+          rl.transfer_line_id === trLine.id
+            ? { ...rl, quantity_received: next.quantity, unit: next.unit, serial_numbers: serials }
+            : rl
+        )
+      );
+
+    if (res.serial) {
+      const sn = res.serial.serial_number;
+      const done = [...trLine.received_serials, ...trLine.shortfall_serials, ...row.serial_numbers];
+      if (!trLine.dispatched_serials.includes(sn) || done.includes(sn)) {
+        return {
+          kind: "destructive",
+          text: `Serial ${sn} is not waiting for receipt on this transfer.`,
+        };
+      }
+      const serials = [...row.serial_numbers, sn];
+      update({ quantity: String(serials.length), unit: null }, serials);
+      return { kind: "success", text: `${item.sku}: serial ${sn}` };
+    }
+
+    const scanned = scannedQuantity(res);
+    const sentUnit = entryUnit(trLine.entry);
+    if (res.unit && !res.unit.is_active && unitKey(sentUnit) !== unitKey(scanned.unit)) {
+      return { kind: "destructive", text: res.message ?? "This unit is switched off" };
+    }
+    const next = addScan({ quantity: row.quantity_received, unit: row.unit }, scanned);
+    if (!next) return { kind: "destructive", text: `Check the quantity of ${item.sku} first.` };
+    const base = trLine.unit_of_measure;
+    if (exceeds(next, trLine.quantity_remaining)) {
+      return {
+        kind: "destructive",
+        text: `${item.sku}: not added. ${formatNumber(trLine.quantity_remaining)} ${base} are on the way, ${baseQuantity(
+          row.quantity_received,
+          row.unit
+        )} ${base} are entered. Set the quantity to 0 to count by scanning.`,
+      };
+    }
+    update(next);
+    return {
+      kind: "success",
+      text: `${item.sku}: ${scanText(scanned, item)}. Receiving ${
+        exactBase(next) ?? next.quantity
+      } of ${formatNumber(trLine.quantity_remaining)} ${base}.`,
+    };
   };
+  const receiveScan = useScan({ onScan: onReceiveScan, isSaving: () => receiveMut.isPending });
 
   const receiveMut = useMutation<StockTransferOut, ApiError>({
     mutationFn: () => {
@@ -603,7 +606,7 @@ export function StockTransfersPage() {
           <Button
             onClick={() => {
               setModalError(null);
-              setCreateScanMsg(null);
+              createScan.reset();
               setDraftLines([]);
               setTransferNotes("");
               setDispatchNow(false);
@@ -984,30 +987,7 @@ export function StockTransfersPage() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <div className="flex flex-1 min-w-[230px] gap-2">
-                <div className="relative flex-1">
-                  <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    className="pl-8 font-mono text-xs"
-                    placeholder="Scan item barcode or source serial..."
-                    value={createScanInput}
-                    onChange={(e) => setCreateScanInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void handleCreateScan(createScanInput);
-                      }
-                    }}
-                  />
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleCreateScan(createScanInput)}
-                >
-                  Scan Add
-                </Button>
-              </div>
+              <ScanBox scan={createScan} label="Scan an item barcode or a serial at the source" />
 
               <div className="flex flex-1 min-w-[260px] gap-2">
                 <Select
@@ -1029,8 +1009,9 @@ export function StockTransfersPage() {
                   variant="outline"
                   disabled={!pickerItemId}
                   onClick={() => {
-                    if (!pickerItemId) return;
-                    addDraftLine(pickerItemId);
+                    const picked = itemById.get(pickerItemId);
+                    if (!picked) return;
+                    createScan.notify(addDraftLine(picked, { quantity: "1", unit: null }));
                     setPickerItemId("");
                   }}
                 >
@@ -1040,7 +1021,7 @@ export function StockTransfersPage() {
               </div>
             </div>
 
-            {createScanMsg && <Alert variant="destructive">{createScanMsg}</Alert>}
+            <ScanNotice scan={createScan} />
 
             <div className="overflow-x-auto rounded-md border">
               <Table>
@@ -1096,14 +1077,18 @@ export function StockTransfersPage() {
                                 size="icon"
                                 className="h-8 w-8"
                                 onClick={() => {
-                                  const next = Math.max(1, qtyNum - 1);
+                                  const next = stepQuantity(line.quantity, -1n);
+                                  if (!next) return;
                                   setDraftLines((prev) =>
                                     prev.map((l) =>
                                       l.item_id === line.item_id
                                         ? {
                                             ...l,
-                                            quantity: String(next),
-                                            serial_numbers: l.serial_numbers.slice(0, next),
+                                            quantity: next,
+                                            serial_numbers: l.serial_numbers.slice(
+                                              0,
+                                              Number(next)
+                                            ),
                                           }
                                         : l
                                     )
@@ -1270,6 +1255,7 @@ export function StockTransfersPage() {
                 !effectiveDestLocId ||
                 effectiveSourceLocId === effectiveDestLocId ||
                 draftLines.length === 0 ||
+                createScan.busy ||
                 createMut.isPending
               }
               onClick={() => createMut.mutate()}
@@ -1313,33 +1299,10 @@ export function StockTransfersPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Scan Arriving Barcode / Serial</Label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                      <Input
-                        className="pl-8 font-mono text-xs"
-                        placeholder="Scan arriving SKU or serial..."
-                        value={receiveScanInput}
-                        onChange={(e) => setReceiveScanInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleReceiveScan(receiveScanInput);
-                          }
-                        }}
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => void handleReceiveScan(receiveScanInput)}
-                    >
-                      Scan
-                    </Button>
-                  </div>
+                  <ScanBox scan={receiveScan} label="Scan an arriving barcode or serial" />
                 </div>
               </div>
-              {receiveScanMsg && <Alert variant="default">{receiveScanMsg}</Alert>}
+              <ScanNotice scan={receiveScan} />
 
               <div className="overflow-x-auto rounded-md border">
                 <Table>
@@ -1557,7 +1520,7 @@ export function StockTransfersPage() {
               Cancel
             </Button>
             <Button
-              disabled={receiveMut.isPending}
+              disabled={receiveScan.busy || receiveMut.isPending}
               onClick={() => receiveMut.mutate()}
             >
               <CheckCircle2 className="h-4 w-4" />

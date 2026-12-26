@@ -392,7 +392,7 @@ export function LocationSelectField({
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
-  const [locType, setLocType] = useState<LocationType>("rack");
+  const [locType, setLocType] = useState<LocationType>("warehouse");
   const canAdd = hasPermission("locations:write");
 
   const createMut = useMutation<Location, ApiError>({
@@ -441,7 +441,7 @@ export function LocationSelectField({
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
             <Input
               className="h-8 bg-background font-mono text-xs"
-              placeholder="Code (e.g. RACK-B1)"
+              placeholder="Code (e.g. WH-2)"
               value={code}
               onChange={(e) => setCode(e.target.value)}
             />
@@ -460,13 +460,12 @@ export function LocationSelectField({
             />
             <div className="flex gap-1.5">
               <Select
+                aria-label="Location type"
                 className="h-8 bg-background text-xs"
                 value={locType}
                 onChange={(e) => setLocType(e.target.value as LocationType)}
               >
                 <option value="warehouse">Warehouse</option>
-                <option value="rack">Rack</option>
-                <option value="shelf">Shelf</option>
                 <option value="box">Box</option>
               </Select>
               <Button

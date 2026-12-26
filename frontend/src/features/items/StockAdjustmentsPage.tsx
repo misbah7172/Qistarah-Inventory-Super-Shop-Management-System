@@ -5,7 +5,6 @@ import {
   Clock,
   Minus,
   Plus,
-  QrCode,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
@@ -16,6 +15,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { SerialInputList } from "@/components/common/SerialInputList";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import {
@@ -52,6 +52,7 @@ import { useAuth } from "@/features/auth/useAuth";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { scannedQuantity, scanProblem, useScan, useWithScannedItems, type ScanMessage } from "@/lib/scan";
 import type {
   Account,
   Balance,
@@ -120,11 +121,6 @@ export function StockAdjustmentsPage() {
   const [reasonNotes, setReasonNotes] = useState("");
   const [lines, setLines] = useState<DraftAdjustmentLine[]>([]);
   const [pickerItemId, setPickerItemId] = useState("");
-  const [scanInput, setScanInput] = useState("");
-  const [scanMsg, setScanMsg] = useState<{
-    kind: "success" | "destructive";
-    text: string;
-  } | null>(null);
   const [formBanner, setFormBanner] = useState<{
     kind: "success" | "destructive";
     text: string;
@@ -203,13 +199,14 @@ export function StockAdjustmentsPage() {
 
   const effectiveOffsetAccountId = offsetAccountId || defaultAdjAccountId;
 
-  const physicalItems = useMemo(
+  const listedItems = useMemo(
     () =>
       (itemsQuery.data?.items ?? []).filter(
         (i) => i.item_type !== "service" && !i.is_archived
       ),
     [itemsQuery.data?.items]
   );
+  const { items: physicalItems, remember } = useWithScannedItems(listedItems);
 
   const itemById = useMemo(
     () => new Map(physicalItems.map((i) => [i.id, i])),
@@ -236,8 +233,6 @@ export function StockAdjustmentsPage() {
   }, [serialsQuery.data, effectiveLocationId]);
 
   const addItemToWorksheet = (itemId: string, scannedSerial?: string) => {
-    const item = itemById.get(itemId);
-    if (!item) return;
     const bal = balanceByItem.get(itemId);
     const onHand = Number(bal?.quantity_on_hand ?? "0");
 
@@ -277,57 +272,43 @@ export function StockAdjustmentsPage() {
     });
   };
 
-  const handleScanAdd = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setScanMsg({ kind: "destructive", text: `Code '${code}' not found in inventory.` });
-        return;
-      }
-      if (res.item.item_type === "service" || res.item.is_archived) {
-        setScanMsg({
-          kind: "destructive",
-          text: `'${res.item.sku}' is a service or archived item and cannot be stock-adjusted.`,
-        });
-        return;
-      }
-      if (res.entity_type === "serial_unit" && res.serial) {
-        if (
-          res.serial.status !== "in_stock" ||
-          (effectiveLocationId && res.serial.current_location_id !== effectiveLocationId)
-        ) {
-          setScanMsg({
-            kind: "destructive",
-            text: `Serial ${res.serial.serial_number} is not in stock at the selected location.`,
-          });
-          return;
-        }
-        addItemToWorksheet(res.item.id, res.serial.serial_number);
-        setScanMsg({
-          kind: "success",
-          text: `Added serial ${res.serial.serial_number} (${res.item.sku}) to worksheet.`,
-        });
-      } else {
-        addItemToWorksheet(res.item.id);
-        setScanMsg({
-          kind: "success",
-          text: `Added ${res.item.sku} (${res.item.name}) to worksheet.`,
-        });
-      }
-      setScanInput("");
-    } catch (err) {
-      setScanMsg({
+  const onScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = scanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    if (item.item_type === "service" || item.is_archived) {
+      return {
         kind: "destructive",
-        text: err instanceof Error ? err.message : "Could not scan code",
-      });
+        text: `'${item.sku}' is a service or archived item and cannot be stock-adjusted.`,
+      };
     }
+    if (!balancesQuery.data) {
+      return { kind: "destructive", text: `${item.sku}: stock is still loading, scan again.` };
+    }
+    remember(item);
+    if (res.serial) {
+      const serial = res.serial.serial_number;
+      if (
+        res.serial.status !== "in_stock" ||
+        (effectiveLocationId && res.serial.current_location_id !== effectiveLocationId)
+      ) {
+        return {
+          kind: "destructive",
+          text: `Serial ${serial} is not in stock at the selected location.`,
+        };
+      }
+      addItemToWorksheet(item.id, serial);
+      return { kind: "success", text: `Added serial ${serial} (${item.sku}) to worksheet.` };
+    }
+    addItemToWorksheet(item.id);
+    // A scan never counts here: the counted quantity is typed.
+    const { unit } = scannedQuantity(res);
+    const pack = unit
+      ? ` 1 ${unit.unit_code} = ${formatNumber(unit.unit_factor)} ${item.unit_of_measure}, enter the counted ${item.unit_of_measure}.`
+      : "";
+    return { kind: "success", text: `Added ${item.sku} (${item.name}) to worksheet.${pack}` };
   };
+  const scan = useScan({ onScan, isSaving: () => submitRequestMut.isPending });
 
   const submitRequestMut = useMutation<StockAdjustment, ApiError>({
     mutationFn: () => {
@@ -699,30 +680,7 @@ export function StockAdjustmentsPage() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex flex-wrap gap-2">
-                <div className="flex flex-1 gap-2 min-w-[240px]">
-                  <div className="relative flex-1">
-                    <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      className="pl-8 font-mono text-xs"
-                      placeholder="Scan item barcode, SKU, or serial number..."
-                      value={scanInput}
-                      onChange={(e) => setScanInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void handleScanAdd(scanInput);
-                        }
-                      }}
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void handleScanAdd(scanInput)}
-                  >
-                    Scan Add
-                  </Button>
-                </div>
+                <ScanBox scan={scan} label="Scan an item barcode, SKU or serial number" />
 
                 <div className="flex flex-1 gap-2 min-w-[280px]">
                   <ItemQuickAddSelect
@@ -756,7 +714,7 @@ export function StockAdjustmentsPage() {
                 </div>
               </div>
 
-              {scanMsg && <Alert variant={scanMsg.kind}>{scanMsg.text}</Alert>}
+              <ScanNotice scan={scan} />
 
               <div className="overflow-x-auto rounded-md border">
                 <Table>
@@ -1107,6 +1065,7 @@ export function StockAdjustmentsPage() {
                   disabled={
                     worksheetSummary.changedLines === 0 ||
                     reasonNotes.trim().length < 5 ||
+                    scan.busy ||
                     submitRequestMut.isPending
                   }
                   onClick={() => submitRequestMut.mutate()}

@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from collections.abc import Collection
 from decimal import Decimal
 
 from sqlalchemy import case, delete, func, or_, select, text, update
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session, aliased, contains_eager, joinedload, selecti
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.barcodes import UNITS_PER_KG, scan_key
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     SIMPLE_PRODUCT_TYPES,
@@ -19,8 +21,9 @@ from app.domain.enums import (
 )
 from app.domain.permissions import PermissionHolder
 from app.domain.text import clean_text, match_key
+from app.models.barcode import Barcode
 from app.models.branch import Branch
-from app.models.catalogue import Brand, Category, InventoryItem, Location
+from app.models.catalogue import Brand, Category, InventoryItem, ItemUnit, Location
 from app.models.inventory import InventoryBalance
 from app.models.purchasing import (
     PurchaseOrder,
@@ -66,6 +69,73 @@ def _slugify(value: str) -> str:
 def lock_skus(db: Session) -> None:
     """Serialize item creation: SKUs are unique ignoring case, the unique index is not."""
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_item_skus'))"))
+
+
+def assert_skus_not_barcodes(db: Session, skus: Collection[str]) -> None:
+    """A new SKU may not be another item's barcode, nor a serial number: a scan would not find
+    the new item."""
+    from app.models.manufacturing import SerialUnit
+
+    keys = {scan_key(sku): sku for sku in skus}
+    taken = db.execute(
+        select(Barcode.scan_key, Barcode.item_id)
+        .where(Barcode.scan_key.in_(keys), Barcode.is_active)
+        .order_by(Barcode.item_id.is_(None), Barcode.scan_key)
+        .limit(1)
+    ).first()
+    if taken is not None and taken.item_id is not None:
+        raise ConflictError(f"'{keys[taken.scan_key]}' is already the barcode of another item")
+    used = None if taken is None else keys[taken.scan_key]
+    if used is None:
+        used = db.scalar(
+            select(SerialUnit.serial_number)
+            .where(func.lower(SerialUnit.serial_number).in_({sku.lower() for sku in skus}))
+            .limit(1)
+        )
+    if used is not None:
+        raise ConflictError(f"'{used}' is already a serial number or another barcode")
+
+
+def _assert_scale_code(db: Session, item: InventoryItem) -> None:
+    """The scale code of a new or changed item (the caller holds ``lock_skus`` when it is new)."""
+    if item.scale_code is None:
+        return
+    if (
+        item.unit_of_measure.lower() not in UNITS_PER_KG
+        or item.whole_units_only
+        or item.is_serialized
+    ):
+        raise ValidationDomainError(
+            "Only an item counted in kg or g, not in whole units, can have a scale code"
+        )
+    with db.no_autoflush:
+        other = db.scalar(
+            select(InventoryItem.sku).where(
+                InventoryItem.scale_code == item.scale_code, InventoryItem.sku != item.sku
+            )
+        )
+    if other is not None:
+        raise ConflictError(f"Scale code {item.scale_code} already belongs to SKU {other}")
+
+
+def _remove_item_barcodes(db: Session, item: InventoryItem) -> list[dict[str, str | None]]:
+    """Delete the codes of an item that is being deleted (the caller locked it); returns them
+    for the audit log."""
+    rows = db.execute(
+        select(Barcode.barcode_value, Barcode.barcode_kind, ItemUnit.unit_code)
+        .outerjoin(ItemUnit, ItemUnit.id == Barcode.item_unit_id)
+        .where(Barcode.item_id == item.id)
+        .order_by(Barcode.barcode_value)
+    ).all()
+    db.execute(delete(Barcode).where(Barcode.item_id == item.id))
+    return [
+        {
+            "barcode_value": row.barcode_value,
+            "kind": row.barcode_kind,
+            "unit": row.unit_code or item.unit_of_measure,
+        }
+        for row in rows
+    ]
 
 
 def compute_stock_status(
@@ -425,6 +495,7 @@ def create_item(
     )
     if existing is not None:
         raise ConflictError(f"Item SKU '{sku}' already exists")
+    assert_skus_not_barcodes(db, [sku])
 
     if payload.category_id is not None and db.get(Category, payload.category_id) is None:
         raise NotFoundError("Category not found")
@@ -475,6 +546,7 @@ def create_item(
             if payload.whole_units_only is not None
             else is_serialized or base_unit == "pcs"
         ),
+        scale_code=payload.scale_code,
         min_stock_threshold=payload.min_stock_threshold,
         unit_cost=payload.unit_cost,
         hs_code=payload.hs_code,
@@ -485,6 +557,7 @@ def create_item(
         attributes=payload.attributes,
         notes=payload.notes,
     )
+    _assert_scale_code(db, item)
 
     validated_bom_lines: list[tuple[InventoryItem, Decimal, str | None]] = []
     if payload.bom_lines:
@@ -594,7 +667,8 @@ def create_item(
         action="item.create",
         entity_type="inventory_item",
         entity_id=str(item.id),
-        details={"sku": item.sku, "item_type": item.item_type},
+        details={"sku": item.sku, "item_type": item.item_type}
+        | ({"scale_code": item.scale_code} if item.scale_code is not None else {}),
     )
     db.commit()
     db.refresh(item)
@@ -628,6 +702,7 @@ def _audited_item_fields(item: InventoryItem, brand_name: str | None) -> dict[st
         "vat_rate": format(item.vat_rate.normalize(), "f"),
         "unit_of_measure": item.unit_of_measure,
         "whole_units_only": str(item.whole_units_only).lower(),
+        "scale_code": None if item.scale_code is None else str(item.scale_code),
     }
 
 
@@ -642,6 +717,8 @@ def update_item(
 ) -> ItemOut:
     """Change a catalogue item. Its ``selling_price`` is the head-office retail price: another
     value needs ``prices:manage`` and applies from today."""
+    if payload.scale_code is not None:
+        lock_skus(db)  # scale codes are checked and taken one at a time
     item = db.scalar(
         select(InventoryItem)
         .options(joinedload(InventoryItem.category))
@@ -762,6 +839,9 @@ def update_item(
                 "stock balances or serial units."
             )
         item.is_serialized = payload.is_serialized
+    if "scale_code" in payload.model_fields_set:
+        item.scale_code = payload.scale_code
+    _assert_scale_code(db, item)
     if item.item_type == ItemType.SERVICE.value:
         if payload.is_recurring is not None:
             item.is_recurring = payload.is_recurring
@@ -981,7 +1061,14 @@ def list_items_with_stock(
                         parent_category.name,
                         parent_category.name_bn,
                     )
-                )
+                ),
+                InventoryItem.id.in_(
+                    select(Barcode.item_id).where(
+                        Barcode.scan_key == scan_key(search),
+                        Barcode.is_active,
+                        Barcode.item_id.is_not(None),
+                    )
+                ),
             )
         )
     if location_id is not None:
@@ -1106,6 +1193,7 @@ def to_item_out(item: InventoryItem) -> ItemOut:
         part_number=item.part_number,
         unit_of_measure=item.unit_of_measure,
         whole_units_only=item.whole_units_only,
+        scale_code=item.scale_code,
         units=[ItemUnitOut.model_validate(unit) for unit in item.units],
         min_stock_threshold=item.min_stock_threshold,
         unit_cost=item.unit_cost,
@@ -1275,7 +1363,6 @@ def delete_item(
 ) -> None:
     """Hard-delete an unreferenced item, or (when force=True) purge non-active history."""
     from app.models.accounting import JournalLine
-    from app.models.barcode import Barcode
     from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
     from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
     from app.models.inventory import StockMovement
@@ -1368,6 +1455,7 @@ def delete_item(
         sku = item.sku
         db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
         removed_prices = remove_item_prices(db, item, actor_role=actor_role)
+        removed_barcodes = _remove_item_barcodes(db, item)
         db.delete(item)
         record_audit(
             db,
@@ -1375,7 +1463,7 @@ def delete_item(
             action="item.delete",
             entity_type="inventory_item",
             entity_id=str(item_id),
-            details={"sku": sku, "prices": removed_prices},
+            details={"sku": sku, "prices": removed_prices, "barcodes": removed_barcodes},
         )
         db.commit()
         return
@@ -1471,10 +1559,9 @@ def delete_item(
             gen_conds.append(SerialGenealogy.batch_id.in_(own_batch_ids))
         db.execute(delete(SerialGenealogy).where(or_(*gen_conds)))
 
-    bc_conds = [Barcode.item_id == item_id]
+    removed_barcodes = _remove_item_barcodes(db, item)
     if serial_ids:
-        bc_conds.append(Barcode.serial_unit_id.in_(serial_ids))
-    db.execute(delete(Barcode).where(or_(*bc_conds)))
+        db.execute(delete(Barcode).where(Barcode.serial_unit_id.in_(serial_ids)))
 
     rec_conds = [DisassemblyRecovery.recovered_item_id == item_id]
     if serial_ids:
@@ -1554,7 +1641,7 @@ def delete_item(
         action="item.force_delete",
         entity_type="inventory_item",
         entity_id=str(item_id),
-        details={"sku": sku, "prices": removed_prices},
+        details={"sku": sku, "prices": removed_prices, "barcodes": removed_barcodes},
     )
     db.commit()
 

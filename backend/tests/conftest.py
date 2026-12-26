@@ -133,7 +133,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_ppv_account_id = NULL, default_unbilled_clearing_account_id = NULL, "
                 "default_sni_account_id = NULL, default_sales_returns_account_id = NULL, "
                 "default_interbranch_clearing_account_id = NULL, "
-                "accounting_go_live_date = NULL"
+                "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
         )
         session.execute(text("UPDATE locations SET inventory_account_id = NULL"))

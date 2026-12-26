@@ -29,6 +29,7 @@ from app.domain.enums import (
     VendorBillStatus,
 )
 from app.domain.pricing import business_today
+from app.models.barcode import Barcode
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.disassembly import DisassemblyRecovery
@@ -608,6 +609,22 @@ def _has_own_price(db: Session, unit_id: uuid.UUID) -> bool:
     )
 
 
+def _assert_no_barcode(db: Session, item: InventoryItem, unit: ItemUnit, instead: str) -> None:
+    """Packs with a printed code keep their size: a scan of the old carton must not mean another
+    number of pieces."""
+    codes = db.scalars(
+        select(Barcode.barcode_value)
+        .where(Barcode.item_unit_id == unit.id)
+        .order_by(Barcode.barcode_value)
+    ).all()
+    if codes:
+        more = f" and {len(codes) - 5} more" if len(codes) > 5 else ""
+        raise ConflictError(
+            f"{unit.unit_code.capitalize()} of '{item.sku}' has barcodes "
+            f"({', '.join(codes[:5])}{more}). {instead}"
+        )
+
+
 def update_item_unit(
     db: Session,
     item_id: uuid.UUID,
@@ -633,6 +650,10 @@ def update_item_unit(
             raise ConflictError(
                 f"{unit.unit_code.capitalize()} has its own price. End that price first, then "
                 "change the pack size."
+            )
+        if payload.factor_to_base != unit.factor_to_base:
+            _assert_no_barcode(
+                db, item, unit, "Add the new size as a new unit with its own barcode"
             )
         unit.factor_to_base = payload.factor_to_base
     if payload.is_active is not None:
@@ -698,6 +719,7 @@ def delete_item_unit(
             f"Unit '{unit.unit_code}' of '{item.sku}' is used on documents; "
             "switch it off instead"
         )
+    _assert_no_barcode(db, item, unit, "Delete them first, or switch the unit off")
     details = _unit_details(item, unit)
     db.delete(unit)
     record_audit(
@@ -746,6 +768,8 @@ def assert_base_unit_can_change(db: Session, item: InventoryItem) -> None:
         ),
         ("pack units", ItemUnit, ItemUnit.item_id == item.id),
         ("prices", ItemPrice, ItemPrice.item_id == item.id),
+        # The code on the product keeps meaning one of what it was put on.
+        ("a barcode", Barcode, Barcode.item_id == item.id),
     ]
     for label, model, condition in checks:
         if db.scalar(select(cast(model.id, String)).where(condition).limit(1)) is not None:

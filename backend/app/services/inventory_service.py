@@ -4,11 +4,25 @@ import uuid
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.barcodes import (
+    clean_scan,
+    is_gtin,
+    same_code_texts,
+    scale_format_of,
+    scale_formats,
+    scan_key,
+)
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
@@ -18,6 +32,7 @@ from app.domain.enums import (
     MovementType,
     SerialStatus,
 )
+from app.domain.permissions import has_permission
 from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
@@ -285,6 +300,7 @@ def validate_received_serials(
     item: InventoryItem,
     quantity: Decimal,
     serial_numbers: list[str],
+    actor_id: uuid.UUID,
 ) -> list[str]:
     """Validate incoming serial numbers without mutating balances or sequence counters."""
     cleaned = normalize_serial_list(serial_numbers)
@@ -308,6 +324,10 @@ def validate_received_serials(
             f"Expected {expected_count} serial number(s) for '{item.sku}', got {len(cleaned)}"
         )
 
+    keys = [scan_key(s) for s in cleaned]
+    if len(set(keys)) != len(keys):
+        double = next(s for s, key in zip(cleaned, keys, strict=True) if keys.count(key) > 1)
+        raise ValidationDomainError(f"Duplicate serial number '{double}' in submission")
     lower_values = [s.lower() for s in cleaned]
     existing_su = db.scalar(
         select(SerialUnit.serial_number)
@@ -318,12 +338,49 @@ def validate_received_serials(
         raise ConflictError(f"Serial number '{existing_su}' is already registered")
     existing_bc = db.scalar(
         select(Barcode.barcode_value)
-        .where(func.lower(Barcode.barcode_value).in_(lower_values))
+        .where(
+            or_(
+                and_(Barcode.scan_key.in_(keys), Barcode.is_active),
+                Barcode.barcode_value.in_(cleaned),
+            )
+        )
         .limit(1)
     )
     if existing_bc is not None:
         raise ConflictError(f"Barcode / serial '{existing_bc}' is already registered")
+    _assert_not_product_codes(db, cleaned, actor_id=actor_id)
     return cleaned
+
+
+def _assert_not_product_codes(
+    db: Session, serials: list[str], *, actor_id: uuid.UUID
+) -> None:
+    """A received serial may not take over a code that means a product: scanning the product
+    would then find the serial. Real serials can look like a product number, so those are left to
+    users who may add barcodes."""
+    owner_of = {text: s for s in serials for text in same_code_texts(s)}
+    sku = db.scalar(
+        select(func.lower(InventoryItem.sku))
+        .where(func.lower(InventoryItem.sku).in_(owner_of))
+        .limit(1)
+    )
+    if sku is not None:
+        raise ConflictError(f"Serial number '{owner_of[sku]}' is the SKU of an item")
+    formats = scale_formats(get_system_settings(db).scale_barcode_formats)
+    numbers = []
+    for serial in serials:
+        if scale_format_of(scan_key(serial), formats) is not None:
+            raise ValidationDomainError(
+                f"Serial number '{serial}' is a label of the weighing scale"
+            )
+        if is_gtin(clean_scan(serial)):
+            numbers.append(serial)
+    if numbers and not has_permission(db.get(User, actor_id), "barcodes:write"):
+        raise ForbiddenError(
+            f"Serial number '{numbers[0]}' is also a valid product barcode number. Check that you "
+            "scanned the serial number; if it is right, ask a user who may add barcodes to "
+            "receive it"
+        )
 
 
 def create_received_serial_units(
@@ -338,7 +395,7 @@ def create_received_serial_units(
 ) -> list[SerialUnit]:
     """Create SerialUnit + Barcode rows for incoming serialized stock (scanned or auto)."""
     cleaned = validate_received_serials(
-        db, item=item, quantity=quantity, serial_numbers=serial_numbers
+        db, item=item, quantity=quantity, serial_numbers=serial_numbers, actor_id=actor_id
     )
     if not item.is_serialized:
         return []
@@ -373,6 +430,11 @@ def create_received_serial_units(
                 created_by=actor_id,
             )
         )
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        # Somebody registered one of them as a barcode since the check above.
+        raise ConflictError("A serial number was just registered as a barcode") from exc
     return created
 
 
@@ -608,7 +670,11 @@ def receive_stock(
     ensure_stock_tracked_item(item, "stock receiving")
     validate_quantity_for_item(item, payload.quantity)
     cleaned_serials = validate_received_serials(
-        db, item=item, quantity=payload.quantity, serial_numbers=payload.serial_numbers
+        db,
+        item=item,
+        quantity=payload.quantity,
+        serial_numbers=payload.serial_numbers,
+        actor_id=actor_id,
     )
 
     ref_type = (
@@ -729,7 +795,7 @@ def post_adjustment_line_with_serials(
     cleaned_increase_serials: list[str] = []
     if direction == "increase" and item.is_serialized:
         cleaned_increase_serials = validate_received_serials(
-            db, item=item, quantity=quantity, serial_numbers=serial_numbers
+            db, item=item, quantity=quantity, serial_numbers=serial_numbers, actor_id=actor_id
         )
     elif direction != "increase" and item.is_serialized:
         affected_serials = pick_in_stock_serials_for_location(

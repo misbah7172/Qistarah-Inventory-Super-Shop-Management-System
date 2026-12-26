@@ -92,6 +92,7 @@ export function ItemDetailPage() {
     name: string;
     isNew: boolean;
     photoError?: string;
+    barcodeError?: string;
     packUnitsError?: string;
   } | null>(null);
   const [stockModal, setStockModal] = useState<{
@@ -283,7 +284,9 @@ export function ItemDetailPage() {
       {savedBanner && (
         <Alert
           variant={
-            savedBanner.photoError || savedBanner.packUnitsError ? "warning" : "success"
+            savedBanner.photoError || savedBanner.barcodeError || savedBanner.packUnitsError
+              ? "warning"
+              : "success"
           }
           className="flex flex-wrap items-center justify-between gap-2"
         >
@@ -292,6 +295,7 @@ export function ItemDetailPage() {
               ? `Created cloned item ${savedBanner.sku} (${savedBanner.name}).`
               : `Updated item ${savedBanner.sku}.`}
             {savedBanner.photoError && ` Photo not saved: ${savedBanner.photoError}`}
+            {savedBanner.barcodeError && ` Barcode not saved: ${savedBanner.barcodeError}`}
             {savedBanner.packUnitsError &&
               ` Pack units not saved: ${savedBanner.packUnitsError}`}
           </span>
@@ -832,6 +836,7 @@ export function ItemDetailPage() {
                   code: printBarcode,
                   qrValue: buildItemQrPayload(item, printBarcode),
                   sku: item.sku,
+                  itemId: item.id,
                 },
               ]
             : []
@@ -863,6 +868,7 @@ export function ItemDetailPage() {
             name: info.item.name,
             isNew: info.isNew,
             photoError: info.photoError,
+            barcodeError: info.barcodeError,
             packUnitsError: info.packUnitsError,
           })
         }

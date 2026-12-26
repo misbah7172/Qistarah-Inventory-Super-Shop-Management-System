@@ -50,6 +50,7 @@ import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { trimDecimal } from "@/lib/prices";
 import type { QrItemPrefill } from "@/lib/qrItemParser";
+import { detectSymbology, resolveScan, SYMBOLOGY_LABELS } from "@/lib/scan";
 import {
   PRODUCT_SPEC_PRESETS,
   SERVICE_SPEC_PRESETS,
@@ -60,6 +61,8 @@ import {
   normalizeSpecValueOnSave,
 } from "@/lib/specUtils";
 import type {
+  BarcodeRecord,
+  BarcodeResolveResponse,
   BomHeader,
   Brand,
   Category,
@@ -148,7 +151,12 @@ const itemSchema = z.object({
     ),
   description: z.string().optional(),
   notes: z.string().optional(),
-  qr_barcode_value: z.string().max(128, "Barcode max 128 chars").optional(),
+  barcode: z.string().max(128, "At most 128 characters").optional(),
+  scale_code: z
+    .string()
+    .trim()
+    .regex(/^([1-9]\d{0,5})?$/, "Enter 1 to 999999")
+    .optional(),
   initial_quantity: z
     .string()
     .optional()
@@ -160,6 +168,47 @@ const itemSchema = z.object({
 });
 
 type ItemFormValues = z.infer<typeof itemSchema>;
+
+interface BarcodeCheck {
+  code: string;
+  ok: boolean;
+  text: string;
+  /** The code as saved, when this item has it already. */
+  registered?: string;
+}
+
+function describeOwner(
+  code: string,
+  res: BarcodeResolveResponse,
+  itemId: string | undefined
+): BarcodeCheck {
+  if (res.status === "unknown") {
+    return { code, ok: true, text: `Free. Prints as ${SYMBOLOGY_LABELS[detectSymbology(code).symbology]}` };
+  }
+  if (res.source === "scale") {
+    return { code, ok: false, text: "This is a label of the weighing scale. Use the scale code." };
+  }
+  if (res.serial) return { code, ok: false, text: "Already in use as a serial number" };
+  if (!res.item) return { code, ok: false, text: "Already in use" };
+  const onPack = res.unit && Number(res.unit.unit_factor) !== 1;
+  if (res.item.id === itemId) {
+    return onPack
+      ? { code, ok: false, text: `Already on the ${res.unit?.unit_code} of this item` }
+      : {
+          code,
+          ok: true,
+          text: "Already on this item. Saving makes it the primary code.",
+          registered: res.source === "barcode" ? res.barcode_value : undefined,
+        };
+  }
+  const pack = onPack ? `, ${res.unit?.unit_code}` : "";
+  const archived = res.item.is_archived ? " (archived)" : "";
+  return {
+    code,
+    ok: false,
+    text: `Already belongs to SKU ${res.item.sku} (${res.item.name})${pack}${archived}`,
+  };
+}
 
 const SHOP_ITEM_TYPES: readonly ItemType[] = ["goods", "service"];
 
@@ -189,6 +238,7 @@ export function ItemFormModal({
   const [packUnits, setPackUnits] = useState<PackUnitDraft[]>([]);
   // null until the user decides; see wholeUnitsOnly.
   const [wholeUnits, setWholeUnits] = useState<boolean | null>(null);
+  const [barcodeCheck, setBarcodeCheck] = useState<BarcodeCheck | null>(null);
   const [similarAddedCount, setSimilarAddedCount] = useState(0);
   const [specRows, setSpecRows] = useState<Array<{ key: string; value: string }>>([]);
   const [withBom, setWithBom] = useState(false);
@@ -203,6 +253,7 @@ export function ItemFormModal({
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const canWriteBarcodes = hasPermission("barcodes:write");
+  const canScanBarcodes = hasPermission("barcodes:scan");
   const canReceiveStock = hasPermission("stock:receive");
   const canWriteBoms = hasPermission("boms:write");
   // Without costs:read the cost field is hidden and never sent (the API would answer 403).
@@ -298,7 +349,8 @@ export function ItemFormModal({
       is_serialized: defaultItemType === "custom_module" || defaultItemType === "finished_device",
       is_recurring: false,
       billing_period_months: "12",
-      qr_barcode_value: "",
+      barcode: "",
+      scale_code: "",
       initial_quantity: "0",
       initial_location_id: "",
     },
@@ -317,6 +369,11 @@ export function ItemFormModal({
         ? sourceItem.whole_units_only
         : currentUnit === "pcs"));
   const skuField = register("sku");
+  const barcodeField = register("barcode");
+  const canHaveScaleCode =
+    selectedType !== "service" &&
+    !wholeUnitsOnly &&
+    ["kg", "g", "gm", "gram"].includes(currentUnit.toLowerCase());
 
   useEffect(() => {
     if (existingItem) {
@@ -405,7 +462,8 @@ export function ItemFormModal({
           billing_period_months: String(existingItem.billing_period_months ?? 12),
           description: existingItem.description ?? "",
           notes: existingItem.notes ?? "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: existingItem.scale_code ? String(existingItem.scale_code) : "",
           initial_quantity: "0",
           initial_location_id: "",
         });
@@ -436,7 +494,8 @@ export function ItemFormModal({
           billing_period_months: String(cloneFromItem.billing_period_months ?? 12),
           description: cloneFromItem.description ?? "",
           notes: cloneFromItem.notes ?? "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: "",
           initial_quantity: "0",
           initial_location_id: "",
         });
@@ -470,7 +529,8 @@ export function ItemFormModal({
           billing_period_months: initialPrefill?.billing_period_months ?? "12",
           description: initialPrefill?.description ?? "",
           notes: initialPrefill?.notes ?? "",
-          qr_barcode_value: initialPrefill?.barcodeValue ?? "",
+          barcode: initialPrefill?.barcodeValue ?? "",
+          scale_code: "",
           initial_quantity: initialPrefill?.initial_quantity ?? "0",
           initial_location_id: "",
         });
@@ -497,6 +557,7 @@ export function ItemFormModal({
         packUnitDrafts(existingItem?.units ?? cloneFromItem?.units ?? [], !existingItem)
       );
       setWholeUnits(null);
+      setBarcodeCheck(null);
       setWithBom(false);
       setBomInStockOnly(false);
       setInitialSerials([]);
@@ -527,6 +588,77 @@ export function ItemFormModal({
     setPhotoPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [photoFile]);
+
+  /** Tells at once who has the scanned code. */
+  const checkBarcode = async (raw: string): Promise<BarcodeCheck | null> => {
+    const code = raw.trim();
+    if (!code) {
+      setBarcodeCheck(null);
+      return null;
+    }
+    if (barcodeCheck?.code === code) return barcodeCheck;
+    let check: BarcodeCheck;
+    const detected = detectSymbology(code);
+    if (code.length < 2) {
+      check = { code, ok: false, text: "Too short for a barcode" };
+    } else if (detected.badCheckDigit) {
+      check = {
+        code,
+        ok: false,
+        text: "The last digit does not fit, scan again. An old code can be added under Barcodes.",
+      };
+    } else if (!canScanBarcodes) {
+      return null; // The server checks it on saving.
+    } else {
+      try {
+        check = describeOwner(code, await resolveScan(code), existingItem?.id);
+      } catch {
+        return null;
+      }
+    }
+    // Skipped when another code was typed meanwhile.
+    if ((getValues("barcode") ?? "").trim() === code) setBarcodeCheck(check);
+    return check;
+  };
+
+  /** Links the code as the primary one of the base unit; it may be on the item already. */
+  const saveBarcode = async (itemId: string, code: string) => {
+    if (existingItem) {
+      const own = await apiRequest<BarcodeRecord[]>(`/barcodes?item_id=${itemId}`);
+      const wanted = barcodeCheck?.code === code ? barcodeCheck.registered : code;
+      const same = own.find((b) => !b.item_unit_id && b.barcode_value === wanted);
+      if (same) {
+        await apiRequest(`/barcodes/${same.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ is_primary: true }),
+        });
+        return;
+      }
+    }
+    await apiRequest("/barcodes", {
+      method: "POST",
+      body: JSON.stringify({
+        barcode_value: code,
+        // Longer texts (scanned QR data) do not fit in bars.
+        ...(code.length > 32 ? { symbology: "QR" } : {}),
+        entity_type: "item",
+        item_id: itemId,
+        is_primary: true,
+      }),
+    });
+  };
+
+  /** The item is already saved, so a failure is only reported. */
+  const trySaveBarcode = async (itemId: string, raw: string | undefined) => {
+    const code = raw?.trim();
+    if (!code || !canWriteBarcodes) return {};
+    try {
+      await saveBarcode(itemId, code);
+      return { barcodeLinked: code };
+    } catch (err) {
+      return { barcodeError: err instanceof Error ? err.message : "Could not save the barcode" };
+    }
+  };
 
   /** Saves the chosen photo. The item is already saved, so a failure is only reported. */
   const savePhoto = async (itemId: string): Promise<string | undefined> => {
@@ -611,6 +743,12 @@ export function ItemFormModal({
       setSimilarSavedNotice(null);
     },
     mutationFn: async ({ values, keepOpen }) => {
+      if (canWriteBarcodes && values.barcode?.trim()) {
+        const check = await checkBarcode(values.barcode);
+        if (check && !check.ok) throw new Error(`Barcode: ${check.text}`);
+      }
+      const scale_code =
+        canHaveScaleCode && values.scale_code ? Number(values.scale_code) : null;
       const attributes: Record<string, string> = {};
       for (const row of specRows) {
         const cleanKey = normalizeSpecKey(row.key);
@@ -635,6 +773,7 @@ export function ItemFormModal({
             part_number: values.part_number || null,
             unit_of_measure: values.unit_of_measure,
             whole_units_only: wholeUnitsOnly,
+            scale_code,
             min_stock_threshold: values.min_stock_threshold,
             ...(canSeeCosts
               ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
@@ -659,6 +798,7 @@ export function ItemFormModal({
           isNew: false,
           photoError: await savePhoto(updated.id),
           packUnitsError: await trySavePackUnits(updated.id),
+          ...(await trySaveBarcode(updated.id, values.barcode)),
         };
       }
 
@@ -695,6 +835,7 @@ export function ItemFormModal({
           part_number: values.part_number || null,
           unit_of_measure: values.unit_of_measure,
           whole_units_only: wholeUnitsOnly,
+          scale_code,
           min_stock_threshold: values.min_stock_threshold,
           ...(canSeeCosts
             ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
@@ -717,25 +858,7 @@ export function ItemFormModal({
       const photoError = await savePhoto(created.id);
       const packUnitsError = await trySavePackUnits(created.id);
 
-      let barcodeLinked: string | undefined;
-      let barcodeError: string | undefined;
-      const qrVal = values.qr_barcode_value?.trim();
-      if (qrVal && qrVal.length >= 2 && canWriteBarcodes) {
-        try {
-          await apiRequest("/barcodes", {
-            method: "POST",
-            body: JSON.stringify({
-              barcode_value: qrVal,
-              symbology: "QR",
-              entity_type: "item",
-              item_id: created.id,
-            }),
-          });
-          barcodeLinked = qrVal;
-        } catch (err) {
-          barcodeError = err instanceof Error ? err.message : "Could not link QR barcode";
-        }
-      }
+      const { barcodeLinked, barcodeError } = await trySaveBarcode(created.id, values.barcode);
 
       let receivedQuantity: string | undefined;
       let receiveError: string | undefined;
@@ -750,7 +873,7 @@ export function ItemFormModal({
               quantity: String(values.initial_quantity),
               unit_cost:
                 canSeeCosts && values.unit_cost?.trim() ? values.unit_cost.trim() : null,
-              scanned_barcode: barcodeLinked || qrVal || null,
+              scanned_barcode: barcodeLinked ?? null,
               serial_numbers: values.is_serialized ? initialSerials : [],
               reason: initialPrefill ? "Initial stock via QR item scan" : "Initial stock",
             }),
@@ -796,9 +919,11 @@ export function ItemFormModal({
           ...current,
           sku: "",
           part_number: "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: "",
           initial_quantity: "0",
         });
+        setBarcodeCheck(null);
         setInitialSerials([]);
         setPhotoFile(null);
         if (photoInputRef.current) photoInputRef.current.value = "";
@@ -806,7 +931,7 @@ export function ItemFormModal({
         const notes: string[] = [];
         if (info.bomLineCount) notes.push(`${info.bomLineCount} BOM line(s)`);
         if (info.receivedQuantity) notes.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
-        if (info.barcodeError) notes.push(`QR note: ${info.barcodeError}`);
+        if (info.barcodeError) notes.push(`Barcode not saved: ${info.barcodeError}`);
         if (info.receiveError) notes.push(`Stock note: ${info.receiveError}`);
         if (info.photoError) notes.push(`Photo not saved: ${info.photoError}`);
         if (info.packUnitsError) notes.push(`Pack units not saved: ${info.packUnitsError}`);
@@ -946,22 +1071,6 @@ export function ItemFormModal({
                   {initialPrefill.rawCode}
                 </Badge>
               </div>
-              {canWriteBarcodes && (
-                <div className="space-y-1">
-                  <Label htmlFor="qr_barcode_value" className="text-xs">
-                    QR / Barcode Value to Link (optional, editable)
-                  </Label>
-                  <Input
-                    id="qr_barcode_value"
-                    className="h-8 font-mono text-xs"
-                    placeholder="Leave blank to use SKU only, or keep code to auto-link QR"
-                    {...register("qr_barcode_value")}
-                  />
-                  {errors.qr_barcode_value && (
-                    <p className="text-xs text-destructive">{errors.qr_barcode_value.message}</p>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
@@ -1272,6 +1381,62 @@ export function ItemFormModal({
               </>
             )}
           </div>
+
+          {(canWriteBarcodes || canHaveScaleCode) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {canWriteBarcodes && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="barcode">Barcode (scan to set primary)</Label>
+                  <Input
+                    id="barcode"
+                    autoComplete="off"
+                    className="font-mono"
+                    {...barcodeField}
+                    onBlur={(e) => {
+                      void barcodeField.onBlur(e);
+                      void checkBarcode(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      // The scanner sends Enter: check the code, do not save the item.
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void checkBarcode(e.currentTarget.value);
+                      }
+                    }}
+                  />
+                  {errors.barcode ? (
+                    <p className="text-xs text-destructive">{errors.barcode.message}</p>
+                  ) : (
+                    barcodeCheck &&
+                    barcodeCheck.code === (watch("barcode") ?? "").trim() && (
+                      <p
+                        role="status"
+                        className={`text-xs ${
+                          barcodeCheck.ok ? "text-muted-foreground" : "text-destructive"
+                        }`}
+                      >
+                        {barcodeCheck.text}
+                      </p>
+                    )
+                  )}
+                </div>
+              )}
+              {canHaveScaleCode && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="scale_code">Scale code</Label>
+                  <Input
+                    id="scale_code"
+                    inputMode="numeric"
+                    placeholder="Number of this item on the scale"
+                    {...register("scale_code")}
+                  />
+                  {errors.scale_code && (
+                    <p className="text-xs text-destructive">{errors.scale_code.message}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {!isService && (
             <label className="flex items-center gap-2 text-sm font-medium">

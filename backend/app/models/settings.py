@@ -93,6 +93,10 @@ class SystemSetting(Base):
     currency_symbol: Mapped[str] = mapped_column(
         String(8), nullable=False, default="৳", server_default="৳"
     )
+    # [{"prefix": "20", "item_digits": 5, ...}]: app.domain.barcodes.ScaleFormat; [] = off.
+    scale_barcode_formats: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
     allowed_units: Mapped[list[str]] = mapped_column(
         JSONB,
         nullable=False,

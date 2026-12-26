@@ -314,6 +314,8 @@ class ShipmentScanResolveResponse(BaseModel):
     is_serialized: bool | None = None
     serial_number: str | None = None
     available_quantity: Decimal | None = None
+    # Base units one scan stands for: 12 for a carton of 12, the weight on a scale label.
+    quantity: Decimal | None = None
     shipment: ShipmentDetailOut | None = None
 
 

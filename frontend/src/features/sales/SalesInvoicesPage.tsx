@@ -107,6 +107,7 @@ export function SalesInvoicesPage() {
 
   const [statusFilter, setStatusFilter] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
   const [fromShipOpen, setFromShipOpen] = useState(false);
   const [detailInvId, setDetailInvId] = useState<string | null>(null);
   const [postTarget, setPostTarget] = useState<SalesInvoiceSummary | null>(null);
@@ -216,7 +217,7 @@ export function SalesInvoicesPage() {
     setPostImmediately(canPost);
     setAllowOverride(false);
     setOverrideReason("");
-    setLines([newSalesLine(`inv-${Date.now()}`, allItems[0])]);
+    setLines([newSalesLine(`inv-${Date.now()}`, undefined)]);
     setCreateOpen(true);
   };
 
@@ -703,7 +704,7 @@ export function SalesInvoicesPage() {
           </DialogHeader>
           <SaleError
             error={createInvMut.error}
-            pending={createInvMut.isPending}
+            pending={createInvMut.isPending || scanBusy}
             onApprove={createInvMut.mutate}
           />
           <div className="space-y-4">
@@ -743,7 +744,11 @@ export function SalesInvoicesPage() {
               showSerials
               lines={lines}
               prices={prices}
-              items={allItems} onChange={setLines} />
+              items={allItems}
+              onChange={setLines}
+              onBusyChange={setScanBusy}
+              saving={createInvMut.isPending}
+            />
 
             {canPost && (
               <div className="space-y-2 rounded-md border p-3 text-xs">
@@ -792,6 +797,7 @@ export function SalesInvoicesPage() {
                 lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
                 prices.pending ||
                 hasMissingPrice(pricedLines) ||
+                scanBusy ||
                 createInvMut.isPending
               }
               onClick={() => createInvMut.mutate(undefined)}

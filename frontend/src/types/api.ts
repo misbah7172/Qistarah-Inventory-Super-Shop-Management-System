@@ -209,6 +209,8 @@ export interface InventoryItem {
   unit_of_measure: string;
   whole_units_only: boolean;
   units: ItemUnit[];
+  /** Item number on the weighing scale; only for items sold by weight. */
+  scale_code: number | null;
   min_stock_threshold: string;
   unit_cost: string | null;
   /** Today's head-office retail price per base unit, VAT included. */
@@ -323,6 +325,7 @@ export interface SystemSetting {
   currency_code: string;
   currency_symbol: string;
   allowed_units: string[];
+  scale_barcode_formats: ScaleBarcodeFormat[];
   fiscal_year_start_month: number;
   idle_timeout_minutes: number;
   single_active_session: boolean;
@@ -728,6 +731,8 @@ export interface SerialDetail extends SerialUnit {
   shipment_history: Array<Record<string, unknown>>;
 }
 
+export type BarcodeKind = "manufacturer" | "internal" | "legacy";
+
 export interface BarcodeRecord {
   id: string;
   barcode_value: string;
@@ -735,19 +740,62 @@ export interface BarcodeRecord {
   entity_type: string;
   item_id: string | null;
   serial_unit_id: string | null;
+  kind: BarcodeKind | null;
+  /** Pack unit the code is on; null = one base unit. */
+  item_unit_id: string | null;
+  unit_code: string | null;
+  unit_factor: string | null;
+  is_primary: boolean;
   qr_payload?: string | null;
   is_active: boolean;
   created_at: string;
 }
 
 export interface BarcodeResolveResponse {
-  status: "matched" | "unknown";
+  /** "invalid": a scale label that cannot be used; `message` says why. */
+  status: "matched" | "unknown" | "invalid";
   barcode_value: string;
   entity_type: "item" | "serial_unit" | "shipment" | null;
   symbology: string | null;
+  /** Without items:read there is no stock, supplier or other detail. */
   item: ItemWithStock | null;
   serial: SerialDetail | null;
   shipment: Record<string, unknown> | null;
+  source: "barcode" | "serial" | "sku" | "scale" | null;
+  message: string | null;
+  /** Unit the code is on, and how many of it one scan means (the weight on a scale label). */
+  unit: { unit_code: string; unit_factor: string; is_active: boolean } | null;
+  quantity: string | null;
+  /** Only for scale labels that show a price. */
+  unit_price: string | null;
+  label_total: string | null;
+}
+
+/** Text of a price label. */
+export interface LabelData {
+  item_id: string;
+  item_unit_id: string | null;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  base_unit: string;
+  /** False: sold by weight or measure, the price is per base unit. */
+  whole_units_only: boolean;
+  unit_code: string;
+  unit_factor: string;
+  barcode_value: string | null;
+  symbology: string | null;
+  /** Today's retail price of one unit, incl. VAT. */
+  price: string | null;
+}
+
+export interface ScaleBarcodeFormat {
+  prefix: string;
+  item_digits: number;
+  value_type: "weight" | "price";
+  value_digits: number;
+  divisor: number;
+  verify_check_digit: boolean;
 }
 
 export type RecipientType = "vendor" | "customer" | "partner";
@@ -920,6 +968,8 @@ export interface ShipmentScanResolveResponse {
   is_serialized: boolean | null;
   serial_number: string | null;
   available_quantity: string | null;
+  /** Base units one scan means: 12 for a carton of 12. */
+  quantity: string | null;
   shipment: ShipmentDetail | null;
 }
 

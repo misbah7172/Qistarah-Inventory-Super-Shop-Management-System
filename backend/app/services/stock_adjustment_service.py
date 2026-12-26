@@ -280,7 +280,11 @@ def create_adjustment_request(
         if item.is_serialized:
             if direction == "increase":
                 cleaned_serials = validate_received_serials(
-                    db, item=item, quantity=quantity, serial_numbers=line_in.serial_numbers
+                    db,
+                    item=item,
+                    quantity=quantity,
+                    serial_numbers=line_in.serial_numbers,
+                    actor_id=actor_id,
                 )
             else:
                 picked = pick_in_stock_serials_for_location(

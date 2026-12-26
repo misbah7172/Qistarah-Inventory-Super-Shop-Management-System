@@ -2,9 +2,54 @@
 
 import uuid
 from datetime import date, datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+from app.domain.barcodes import MAX_SCALE_FORMATS, SCALE_DIVISORS, SCALE_PREFIXES
+
+
+class ScaleBarcodeFormat(BaseModel):
+    """How the weighing scale fills its 13 digits (see ``app.domain.barcodes.ScaleFormat``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prefix: StrictStr
+    # The scale code has at most 6 digits, the value at least 4.
+    item_digits: Annotated[StrictInt, Field(ge=4, le=6)]
+    value_type: Literal["weight", "price"]
+    value_digits: Annotated[StrictInt, Field(ge=4, le=6)]
+    divisor: StrictInt
+    verify_check_digit: StrictBool = True
+
+    @field_validator("prefix")
+    @classmethod
+    def _known_prefix(cls, value: str) -> str:
+        if value not in SCALE_PREFIXES:
+            raise ValueError("Use prefix 02 or 20 to 28 (29 is for our own barcodes)")
+        return value
+
+    @field_validator("divisor")
+    @classmethod
+    def _known_divisor(cls, value: int) -> int:
+        if value not in SCALE_DIVISORS:
+            raise ValueError("Use 1, 10, 100, 1000 or 10000")
+        return value
+
+    @model_validator(mode="after")
+    def _thirteen_digits(self) -> "ScaleBarcodeFormat":
+        if self.item_digits + self.value_digits != 10:
+            raise ValueError("Item digits and value digits must add up to 10")
+        return self
 
 
 class SystemSettingOut(BaseModel):
@@ -29,6 +74,8 @@ class SystemSettingOut(BaseModel):
     currency_code: str
     currency_symbol: str
     allowed_units: list[str]
+    # Empty: scale labels are not read.
+    scale_barcode_formats: list[ScaleBarcodeFormat] = Field(default_factory=list)
     fiscal_year_start_month: int = 1
     idle_timeout_minutes: int = 30
     single_active_session: bool = False
@@ -102,6 +149,9 @@ class SystemSettingUpdateRequest(BaseModel):
     )
     currency_symbol: str | None = Field(default=None, min_length=1, max_length=8)
     allowed_units: list[str] | None = None
+    scale_barcode_formats: (
+        Annotated[list[ScaleBarcodeFormat], Field(max_length=MAX_SCALE_FORMATS)] | None
+    ) = None
     fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
     # Security settings: also need users:manage (settings_service).
     idle_timeout_minutes: int | None = Field(default=None, ge=5, le=1440)
@@ -122,6 +172,17 @@ class SystemSettingUpdateRequest(BaseModel):
     default_unbilled_clearing_account_id: uuid.UUID | None = None
     default_sni_account_id: uuid.UUID | None = None
     default_sales_returns_account_id: uuid.UUID | None = None
+
+    @field_validator("scale_barcode_formats")
+    @classmethod
+    def _one_format_per_prefix(
+        cls, value: list[ScaleBarcodeFormat] | None
+    ) -> list[ScaleBarcodeFormat] | None:
+        prefixes = [row.prefix for row in value or ()]
+        double = next((p for p in prefixes if prefixes.count(p) > 1), None)
+        if double is not None:
+            raise ValueError(f"Prefix {double} is in the list twice")
+        return value
 
 
 class UnitAddRequest(BaseModel):

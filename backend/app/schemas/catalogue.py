@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.domain.barcodes import MAX_SCALE_CODE
 from app.domain.enums import ItemStatus, ItemType, LocationType, VariantAxis
 from app.domain.text import clean_name
 from app.schemas.units import ItemUnitOut
@@ -98,6 +99,7 @@ CategoryNameBn = Annotated[
 ]
 HsCode = Annotated[str | None, BeforeValidator(_clean_hs_code)]
 VatRate = Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)]
+ScaleCode = Annotated[int, Field(ge=1, le=MAX_SCALE_CODE)]
 Sku = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_clean_sku)]
 
 
@@ -205,6 +207,7 @@ class ItemCreateRequest(CatalogueRequest):
     unit_of_measure: str = Field(default="pcs", min_length=1, max_length=24)
     # Left out: true for pcs, false for other units.
     whole_units_only: bool | None = None
+    scale_code: ScaleCode | None = None
     min_stock_threshold: Price = Decimal("0")
     unit_cost: Price = Decimal("0")
     selling_price: Price | None = None
@@ -235,6 +238,8 @@ class ItemUpdateRequest(CatalogueRequest):
     part_number: str | None = Field(default=None, max_length=128)
     unit_of_measure: str | None = Field(default=None, min_length=1, max_length=24)
     whole_units_only: bool | None = None
+    # null clears it; leaving it out keeps it.
+    scale_code: ScaleCode | None = None
     min_stock_threshold: Price | None = None
     unit_cost: Price | None = None
     selling_price: Price | None = None
@@ -272,6 +277,8 @@ class ItemOut(BaseModel):
     part_number: str | None
     unit_of_measure: str
     whole_units_only: bool = True
+    # Number of the item in the weighing scale.
+    scale_code: int | None = None
     # Pack units (the base unit is not listed), including switched-off ones.
     units: list[ItemUnitOut] = Field(default_factory=list)
     min_stock_threshold: Decimal

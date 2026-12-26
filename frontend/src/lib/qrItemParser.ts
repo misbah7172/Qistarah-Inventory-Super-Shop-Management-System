@@ -4,6 +4,9 @@ function sanitizeQrField(value: string): string {
   return value.replace(/[\r\n"]+/g, " ").replace(/;/g, ",").trim();
 }
 
+/** Longest text the server looks up. */
+const MAX_SCAN_LENGTH = 1024;
+
 export function buildItemQrPayload(item: InventoryItem, barcodeValue?: string): string {
   const pairs: Array<[string, string]> = [
     ["barcode", barcodeValue?.trim() || item.sku],
@@ -31,10 +34,16 @@ export function buildItemQrPayload(item: InventoryItem, barcodeValue?: string): 
   if (item.description && item.description.trim()) {
     pairs.push(["description", item.description.trim().slice(0, 80)]);
   }
-  return pairs
-    .map(([k, v]) => `${k}=${sanitizeQrField(v)}`)
-    .filter((pair) => !pair.endsWith("="))
-    .join(";");
+  // Same limit as the server: the last details are left out of a long text.
+  let payload = "";
+  for (const [k, v] of pairs) {
+    const value = sanitizeQrField(v);
+    if (!value) continue;
+    const part = `${payload ? ";" : ""}${k}=${value}`;
+    if (payload.length + part.length > MAX_SCAN_LENGTH) break;
+    payload += part;
+  }
+  return payload;
 }
 
 export interface QrItemPrefill {

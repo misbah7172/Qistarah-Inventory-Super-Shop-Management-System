@@ -1282,30 +1282,48 @@ def release_returned_item(
 
 
 def scan_for_shipment(
-    db: Session, code: str, *, _depth: int = 0
+    db: Session, code: str, *, can_read_shipments: bool = True
 ) -> ShipmentScanResolveResponse:
-    """Resolve barcode for shipment preparation OR direct shipment barcode inspection."""
-    clean = code.strip()
-    bc = db.scalar(
-        select(Barcode).where(
-            func.lower(Barcode.barcode_value) == clean.lower(),
-            Barcode.is_active.is_(True),
-        )
+    """Resolve barcode for shipment preparation OR direct shipment barcode inspection. A shipment
+    the caller may not read is an unknown code."""
+    from app.services.barcode_service import extract_qr_lookup_candidates, find_scan
+
+    clean = code.replace("\x00", "").strip()
+    match = find_scan(db, clean)
+
+    unknown = ShipmentScanResolveResponse(
+        scan_kind="unknown",
+        barcode_value=clean,
+        eligible_for_shipment=False,
+        message=(
+            match.message
+            if match.status == "invalid" and match.message is not None
+            else f"Unknown barcode '{clean}'"
+        ),
     )
 
-    if bc is not None and bc.entity_type == "shipment" and bc.shipment_id is not None:
-        detail = get_shipment_detail(db, bc.shipment_id)
+    if match.shipment_id is not None:
+        if not can_read_shipments:
+            return unknown
+        detail = get_shipment_detail(db, match.shipment_id)
         return ShipmentScanResolveResponse(
             scan_kind="shipment",
-            barcode_value=bc.barcode_value,
+            barcode_value=match.code,
             eligible_for_shipment=False,
             message=f"Shipment {detail.shipment_code} ({detail.status})",
             shipment=detail,
         )
 
-    direct_shipment = db.scalar(
-        select(Shipment).where(func.lower(Shipment.shipment_code) == clean.lower())
-    )
+    # A shipment whose barcode was deleted is still found by its code, also inside a QR text.
+    direct_shipment = None
+    if match.item_id is None and can_read_shipments:
+        codes = {c.lower() for c in (clean, *extract_qr_lookup_candidates(clean))}
+        direct_shipment = db.scalar(
+            select(Shipment)
+            .where(func.lower(Shipment.shipment_code).in_(codes))
+            .order_by(Shipment.shipment_code)
+            .limit(1)
+        )
     if direct_shipment is not None:
         detail = get_shipment_detail(db, direct_shipment.id)
         return ShipmentScanResolveResponse(
@@ -1317,12 +1335,8 @@ def scan_for_shipment(
         )
 
     su: SerialUnit | None = None
-    if bc is not None and bc.entity_type == "serial_unit" and bc.serial_unit_id is not None:
-        su = db.get(SerialUnit, bc.serial_unit_id)
-    if su is None:
-        su = db.scalar(
-            select(SerialUnit).where(func.lower(SerialUnit.serial_number) == clean.lower())
-        )
+    if match.serial_unit_id is not None:
+        su = db.get(SerialUnit, match.serial_unit_id)
     if su is not None:
         item = db.get(InventoryItem, su.item_id)
         if item is None:
@@ -1348,15 +1362,12 @@ def scan_for_shipment(
             is_serialized=item.is_serialized,
             serial_number=su.serial_number,
             available_quantity=Decimal("1") if eligible else Decimal("0"),
+            quantity=Decimal("1"),
         )
 
     item_match: InventoryItem | None = None
-    if bc is not None and bc.entity_type == "item" and bc.item_id is not None:
-        item_match = db.get(InventoryItem, bc.item_id)
-    if item_match is None:
-        item_match = db.scalar(
-            select(InventoryItem).where(func.lower(InventoryItem.sku) == clean.lower())
-        )
+    if match.item_id is not None:
+        item_match = db.get(InventoryItem, match.item_id)
     if item_match is not None:
         avail_sum = db.scalar(
             select(
@@ -1393,22 +1404,10 @@ def scan_for_shipment(
             item_type=item_match.item_type,
             is_serialized=item_match.is_serialized,
             available_quantity=avail,
+            quantity=quantize_cost(match.quantity * match.unit_factor),
         )
 
-    if _depth == 0:
-        from app.services.barcode_service import extract_qr_lookup_candidates
-
-        for candidate in extract_qr_lookup_candidates(clean):
-            nested = scan_for_shipment(db, candidate, _depth=1)
-            if nested.scan_kind != "unknown":
-                return nested
-
-    return ShipmentScanResolveResponse(
-        scan_kind="unknown",
-        barcode_value=clean,
-        eligible_for_shipment=False,
-        message=f"Unknown barcode '{clean}'",
-    )
+    return unknown
 
 
 def list_shipments(

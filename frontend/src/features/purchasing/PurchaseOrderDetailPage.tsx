@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   FilePlus2,
   Printer,
-  QrCode,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -14,6 +13,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { SerialInputList } from "@/components/common/SerialInputList";
 import { formatCurrency, formatItemType, formatNumber } from "@/components/common/StockStatusBadge";
 import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
@@ -48,6 +48,16 @@ import { poStatusVariant } from "@/features/purchasing/PurchaseOrdersListPage";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import {
+  addScan,
+  exactBase,
+  exceeds,
+  scannedQuantity,
+  scanProblem,
+  scanText,
+  useScan,
+  type ScanMessage,
+} from "@/lib/scan";
+import {
   baseQuantity,
   entryUnit,
   formatQuantity,
@@ -56,6 +66,7 @@ import {
   quantityInUnit,
   typedPrice,
   type LineUnit,
+  unitKey,
 } from "@/lib/units";
 import type {
   BarcodeResolveResponse,
@@ -122,10 +133,6 @@ export function PurchaseOrderDetailPage() {
   const [allowOverReceive, setAllowOverReceive] = useState(false);
   const [overReceiveReason, setOverReceiveReason] = useState("");
   const [recvRows, setRecvRows] = useState<ReceiveRowState[]>([]);
-  const [scanInput, setScanInput] = useState("");
-  const [scanMsg, setScanMsg] = useState<{ kind: "success" | "destructive"; text: string } | null>(
-    null
-  );
 
   const poQuery = useQuery({
     queryKey: ["purchase-order", poId],
@@ -224,6 +231,52 @@ export function PurchaseOrderDetailPage() {
     },
   });
 
+  const onScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = scanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    const base = item.unit_of_measure;
+    const scanned = scannedQuantity(res);
+    // The same item can be ordered in pieces and in cartons: the row of the scanned unit first.
+    const inScanUnit = (r: ReceiveRowState) => unitKey(r.unit) === unitKey(scanned.unit);
+    const rows = recvRows
+      .filter((r) => r.item_id === item.id)
+      .sort((a, b) => Number(inScanUnit(b)) - Number(inScanUnit(a)));
+    if (rows.length === 0) {
+      return { kind: "destructive", text: `${item.sku} is not on this order` };
+    }
+    if (res.unit && !res.unit.is_active && !rows.some(inScanUnit)) {
+      return { kind: "destructive", text: res.message ?? "This unit is switched off" };
+    }
+    let refused = "";
+    for (const row of rows) {
+      const next = addScan({ quantity: row.qty, unit: row.unit }, scanned, Boolean(row.unit_cost));
+      if (!next) {
+        refused ||= `${item.sku}: ${scanText(scanned, item)} does not fit a line in ${
+          row.unit?.unit_code ?? base
+        }. Change the unit of the line first.`;
+      } else if (!allowOverReceive && exceeds(next, row.remaining)) {
+        refused ||= `${item.sku}: not added. Only ${formatNumber(row.remaining)} ${base} remain on the order, ${
+          exactBase({ quantity: row.qty, unit: row.unit }) ?? row.qty
+        } ${base} are entered.`;
+      } else {
+        setRecvRows((prev) =>
+          prev.map((r) =>
+            r.po_item_id === row.po_item_id ? { ...r, qty: next.quantity, unit: next.unit } : r
+          )
+        );
+        return {
+          kind: "success",
+          text: `${item.sku}: ${scanText(scanned, item)}. Receiving ${
+            exactBase(next) ?? next.quantity
+          } of ${formatNumber(row.remaining)} ${base}.`,
+        };
+      }
+    }
+    return { kind: "destructive", text: refused };
+  };
+  const scan = useScan({ onScan, isSaving: () => receiveMut.isPending });
+
   if (poQuery.isLoading) {
     return <div className="text-sm text-muted-foreground">Loading purchase order...</div>;
   }
@@ -249,8 +302,7 @@ export function PurchaseOrderDetailPage() {
     setRecvNotes("");
     setAllowOverReceive(false);
     setOverReceiveReason("");
-    setScanInput("");
-    setScanMsg(null);
+    scan.reset();
     setRecvRows(
       po.items.map((pi) => ({
         po_item_id: pi.id,
@@ -268,44 +320,6 @@ export function PurchaseOrderDetailPage() {
       }))
     );
     setReceiveOpen(true);
-  };
-
-  const handleBarcodeScan = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setScanMsg({ kind: "destructive", text: `No item matched barcode '${code}'.` });
-        return;
-      }
-      const match = recvRows.find((r) => r.item_id === res.item?.id);
-      if (!match) {
-        setScanMsg({
-          kind: "destructive",
-          text: `${res.item.sku} has no remaining quantity on ${po.po_number}.`,
-        });
-        return;
-      }
-      const nextQty = Math.min(match.remaining, baseQuantity(match.qty, match.unit) + 1);
-      setRecvRows((prev) =>
-        prev.map((r) => (r.po_item_id === match.po_item_id ? { ...inBaseUnit(r), qty: String(nextQty) } : r))
-      );
-      setScanMsg({
-        kind: "success",
-        text: `${match.sku}: receiving ${nextQty} / ${match.remaining}`,
-      });
-      setScanInput("");
-    } catch (err) {
-      setScanMsg({
-        kind: "destructive",
-        text: err instanceof Error ? err.message : "Scan failed",
-      });
-    }
   };
 
   return (
@@ -638,18 +652,10 @@ export function PurchaseOrderDetailPage() {
             )}
 
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-2.5">
-              <QrCode className="h-4 w-4 text-muted-foreground" />
-              <Input
-                className="flex-1 font-mono text-xs"
-                placeholder="Scan item barcode or SKU to increment received qty (+1)..."
-                value={scanInput}
-                onChange={(e) => setScanInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleBarcodeScan(scanInput);
-                  }
-                }}
+              <ScanBox
+                scan={scan}
+                label="Scan a barcode or SKU to receive it"
+                placeholder="Scan a piece (+1) or a carton (+1 carton)..."
               />
               <Button
                 type="button"
@@ -663,11 +669,7 @@ export function PurchaseOrderDetailPage() {
               </Button>
             </div>
 
-            {scanMsg && (
-              <Alert variant={scanMsg.kind === "success" ? "success" : "destructive"}>
-                {scanMsg.text}
-              </Alert>
-            )}
+            <ScanNotice scan={scan} />
 
             <Table>
               <TableHeader>
@@ -811,7 +813,9 @@ export function PurchaseOrderDetailPage() {
               Cancel
             </Button>
             <Button
-              disabled={recvRows.every((r) => Number(r.qty) <= 0) || receiveMut.isPending}
+              disabled={
+                recvRows.every((r) => Number(r.qty) <= 0) || scan.busy || receiveMut.isPending
+              }
               onClick={() => receiveMut.mutate()}
             >
               {receiveMut.isPending ? "Posting Receipt..." : "Confirm Stock Receipt"}

@@ -53,7 +53,12 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("prices:write", "Set own-branch prices", "শাখার মূল্য", sensitive=True),
     _p("prices:manage", "Manage head-office prices", "মূল্য ব্যবস্থাপনা", sensitive=True),
     _p("barcodes:scan", "Scan barcodes", "বারকোড স্ক্যান"),
-    _p("barcodes:write", "Generate barcodes", "বারকোড তৈরি"),
+    _p(
+        "barcodes:write",
+        "Add, change and delete barcodes",
+        "বারকোড যোগ, পরিবর্তন ও মুছে ফেলা",
+        sensitive=True,
+    ),
     _p("labels:reprint", "Reprint labels", "লেবেল পুনঃমুদ্রণ"),
     # Stock
     _p("inventory:read", "View stock", "স্টক দেখা"),
@@ -220,7 +225,7 @@ _CASHIER = frozenset(
         "manufacturing:execute",
         "assembly:execute",
         "barcodes:scan",
-        "barcodes:write",
+        # No barcodes:write (owner decision, phase 35): a swapped code sells at a wrong price.
         "shipments:read",
         "shipments:prepare",
         "shipments:tracking",

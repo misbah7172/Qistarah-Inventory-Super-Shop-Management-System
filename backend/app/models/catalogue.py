@@ -274,6 +274,8 @@ class InventoryItem(Base):
         ),
         Index("ix_inventory_items_type_archived", "item_type", "is_archived"),
         Index("ix_inventory_items_part_number", "part_number"),
+        Index("ix_inventory_items_sku_lower", text("lower(sku)")),
+        CheckConstraint("scale_code BETWEEN 1 AND 999999", name="scale_code_range"),
         CheckConstraint("vat_rate >= 0 AND vat_rate <= 100", name="vat_rate_range"),
         CheckConstraint("status IN ('active', 'discontinued', 'archived')", name="status_values"),
         CheckConstraint(
@@ -331,6 +333,8 @@ class InventoryItem(Base):
     unit_cost: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
+    # Number of the item in the weighing scale (labels like 20 12345 01250 9); no barcode.
+    scale_code: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
     # Head office only: branch prices of this item are ignored and cannot be set.
     price_locked: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"

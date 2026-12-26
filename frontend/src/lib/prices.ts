@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { apiRequest } from "@/lib/api";
-import type { LineUnit } from "@/lib/units";
+import { toScaled, type LineUnit } from "@/lib/units";
 import type { PriceTier, ResolvedPrice } from "@/types/api";
 
 /** Prices change at midnight in Dhaka, wherever the browser is. "2026-12-26". */
@@ -82,12 +82,7 @@ export function useListPrices(
   };
 }
 
-/** "1.5" -> 15000n; null when it is not a plain number with up to 4 decimals. */
-function tenThousandths(value: string): bigint | null {
-  const match = /^(\d*)(?:\.(\d*?)0*)?$/.exec(value.trim());
-  if (!match || !(match[1] || match[2]) || (match[2] ?? "").length > 4) return null;
-  return BigInt(match[1] + (match[2] ?? "").padEnd(4, "0"));
-}
+const tenThousandths = (value: string) => toScaled(value, 4);
 
 /**
  * Minimum of a line with a part of a pack: whole packs at the pack minimum, the rest at the

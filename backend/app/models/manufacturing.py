@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -118,6 +119,7 @@ class SerialUnit(Base):
     __table_args__ = (
         Index("ix_serial_units_item_status", "item_id", "status"),
         Index("ix_serial_units_batch_id", "batch_id"),
+        Index("ix_serial_units_serial_number_lower", text("lower(serial_number)")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

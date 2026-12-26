@@ -37,10 +37,30 @@ export function defaultUnit(units: ItemUnit[] | undefined, use: "buy" | "sell"):
   return found ? toLineUnit(found) : null;
 }
 
+/** "1.5" with 4 places -> 15000n; null when it is not a plain number or has more decimals. */
+export function toScaled(value: string, places: number): bigint | null {
+  const match = /^(\d*)(?:\.(\d*?)0*)?$/.exec(value.trim());
+  if (!match || !(match[1] || match[2]) || (match[2] ?? "").length > places) return null;
+  return BigInt(match[1] + (match[2] ?? "").padEnd(places, "0"));
+}
+
+/** 15000n with 4 places -> "1.5". */
+export function fromScaled(value: bigint, places: number): string {
+  const digits = value.toString().padStart(places + 1, "0");
+  const rest = digits.slice(-places).replace(/0+$/, "");
+  return digits.slice(0, -places) + (rest && `.${rest}`);
+}
+
 const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10_000) / 10_000;
 
 export function baseQuantity(quantity: string | number, unit: LineUnit): number {
   return round4((Number(quantity) || 0) * (unit ? Number(unit.unit_factor) : 1));
+}
+
+/** Quantity one up or down; null when nothing would be left. */
+export function stepQuantity(quantity: string, step: 1n | -1n): string | null {
+  const next = (toScaled(quantity || "0", 4) ?? 0n) + step * 10_000n;
+  return next > 0n ? fromScaled(next, 4) : null;
 }
 
 /** Base quantity in `unit`, or null when that needs more than 4 decimals. */

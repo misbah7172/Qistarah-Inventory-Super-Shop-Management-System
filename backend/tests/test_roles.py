@@ -43,6 +43,10 @@ LATER_SEED_MIGRATIONS = [
     / "alembic"
     / "versions"
     / "f3a9c5d7e214_phase34_prices.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "c3e8a1f5d702_phase35_cashier_barcodes.py",
 ]
 
 
@@ -102,6 +106,8 @@ def test_migration_seed_matches_catalogue_and_legacy_mapping() -> None:
         later_spec.loader.exec_module(later)
         for role_code, permission in getattr(later, "_GRANTS", []):
             literal[role_code][1].add(permission)
+        for role_code, permission in getattr(later, "_REVOKES", []):
+            literal[role_code][1].remove(permission)
         if hasattr(later, "revocations"):
             perms_by_role = {code: perms for code, (_scope, perms) in literal.items()}
             for role_code, permission in later.revocations(perms_by_role):

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Minus, Plus, Printer, ScanLine, ShoppingBag, Trash2 } from "lucide-react";
+import { Minus, Plus, Printer, ShoppingBag, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
@@ -9,6 +9,7 @@ import {
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -39,17 +40,35 @@ import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride, trimDecimal, useListPrices } from "@/lib/prices";
 import {
-  baseQuantity,
+  addScan,
+  detectSymbology,
+  exactBase,
+  lineAmount,
+  lineScanProblem,
+  resolveScan,
+  scannedQuantity,
+  scanText,
+  toCents,
+  useScan,
+  type Scan,
+  type ScanMessage,
+} from "@/lib/scan";
+import {
   defaultUnit,
   formatQuantity,
+  fromScaled,
   lineFields,
   priceInUnit,
+  stepQuantity,
+  toScaled,
   typedPrice,
+  unitKey,
   type LineUnit,
 } from "@/lib/units";
 import { printElementInIframe } from "@/lib/printHtml";
 import type {
   Account,
+  BarcodeResolveResponse,
   CustomerSummary,
   ItemWithStock,
   Location,
@@ -58,13 +77,33 @@ import type {
 } from "@/types/api";
 
 interface CartLine {
+  key: string;
   item: ItemWithStock;
   /** Quantity and price in `unit`. */
-  quantity: number;
+  quantity: string;
   /** Null: the price list decides. */
   unit_price: string | null;
   unit: LineUnit;
   serials: string;
+  /** From a scale label: always its own line. */
+  isLabel?: boolean;
+}
+
+/** What Enter in the search box found. */
+interface Lookup {
+  res: BarcodeResolveResponse | null;
+  /** The only item the text matches, when it is not a code. */
+  only: ItemWithStock | null;
+  /** Items match the text, but none for sure. */
+  choose: boolean;
+  /** The sale was being saved: its cart is emptied when that is done. */
+  saving?: boolean;
+}
+
+/** Without a scan lookup a barcode may find an item: the unit of the code is not known then. */
+function isTypedName(item: ItemWithStock, text: string): boolean {
+  const typed = text.toLowerCase();
+  return [item.sku, item.name, item.name_bn].some((v) => v?.toLowerCase().includes(typed));
 }
 
 type PayMethod = "cash" | "card" | "bank_transfer" | "cheque" | "other";
@@ -75,7 +114,13 @@ function newKey(): string {
     : `${Date.now()}-${Math.random()}`;
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const splitSerials = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
+
+function isBadQuantity(line: CartLine): boolean {
+  const base = exactBase(line);
+  if (base === null || base === "0") return true;
+  return (line.item.whole_units_only || line.item.is_serialized) && base.includes(".");
+}
 
 export function QuickSalePage() {
   const { hasPermission } = useAuth();
@@ -83,8 +128,8 @@ export function QuickSalePage() {
   const queryClient = useQueryClient();
   const money = (v: string | number) => formatCurrency(String(v), symbol);
   const canSell = hasPermission("sales:post");
+  const canScan = hasPermission("barcodes:scan");
 
-  const [search, setSearch] = useState("");
   const [draftCart, setCart] = useState<CartLine[]>([]);
   const [customerId, setCustomerId] = useState("");
   const [locationId, setLocationId] = useState("");
@@ -94,11 +139,102 @@ export function QuickSalePage() {
   const [reference, setReference] = useState("");
   const [saleKey, setSaleKey] = useState(newKey);
   const [receipt, setReceipt] = useState<QuickSaleOut | null>(null);
-  const [scanError, setScanError] = useState("");
   const receiptRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const term = search.trim();
+  /** One more of an item; the same item in another unit is another line. */
+  const addToCart = (item: ItemWithStock, quantity: string, unit: LineUnit) =>
+    setCart((c) => {
+      const idx = c.findIndex(
+        (l) => l.item.id === item.id && !l.isLabel && unitKey(l.unit) === unitKey(unit)
+      );
+      const sum = idx >= 0 ? addScan(c[idx], { quantity, unit }, true) : null;
+      if (sum) return c.map((l, i) => (i === idx ? { ...l, quantity: sum.quantity } : l));
+      return [...c, { key: newKey(), item, quantity, unit_price: null, unit, serials: "" }];
+    });
+
+  const addSerial = (item: ItemWithStock, serial: string) =>
+    setCart((c) => {
+      const idx = c.findIndex((l) => l.item.id === item.id && !l.unit);
+      if (idx < 0) {
+        const line = { key: newKey(), item, quantity: "1", unit_price: null, unit: null };
+        return [...c, { ...line, serials: serial }];
+      }
+      const serials = [...splitSerials(c[idx].serials), serial];
+      const quantity = String(Math.max(serials.length, Number(c[idx].quantity) || 0));
+      return c.map((l, i) => (i === idx ? { ...l, serials: serials.join(", "), quantity } : l));
+    });
+
+  /** A code first; other text adds an item when only one matches. */
+  const lookUp = async (code: string): Promise<Lookup> => {
+    if (saleMut.isPending) return { res: null, only: null, choose: false, saving: true };
+    const res = canScan ? await resolveScan(code) : null;
+    const { symbology } = detectSymbology(code);
+    // An unknown product barcode must not pick some item whose text happens to contain it.
+    if ((res && res.status !== "unknown") || symbology !== "CODE128") {
+      return { res, only: null, choose: false };
+    }
+    const found = await apiRequest<PaginatedResponse<ItemWithStock>>(
+      `/items?page=1&page_size=48&search=${encodeURIComponent(code)}`
+    );
+    const usable = found.items.filter((i) => !i.is_archived);
+    const exact = usable.find((i) => i.sku.toLowerCase() === code.toLowerCase());
+    const single = usable.length === 1 && (canScan || isTypedName(usable[0], code));
+    const only = exact ?? (single ? usable[0] : null);
+    return { res, only, choose: !only && usable.length > 0 };
+  };
+
+  const onScan = (
+    { res, only, choose, saving }: Lookup,
+    code: string
+  ): ScanMessage | void => {
+    if (saving || saleMut.isPending) {
+      return { kind: "destructive", text: `${code}: Sale is being saved, scan again` };
+    }
+    if (only) {
+      addToCart(only, "1", defaultUnit(only.units, "sell"));
+      return;
+    }
+    if (choose) {
+      // Typed text: keep it to choose from the list. Selected, so a scan replaces it.
+      scan.setValue(code);
+      setTimeout(() => searchRef.current?.select(), 0);
+      return {
+        kind: "destructive",
+        text: `Choose the item for "${code}" below`,
+        hint: true,
+      };
+    }
+    if (!res) return { kind: "destructive", text: `No item found for "${code}"` };
+    const problem = lineScanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    if (res.serial) {
+      const serial = res.serial.serial_number;
+      if (res.serial.status !== "in_stock") {
+        return { kind: "destructive", text: `Serial ${serial} is not in stock` };
+      }
+      if (draftCart.some((l) => splitSerials(l.serials).includes(serial))) {
+        return { kind: "destructive", text: `Serial ${serial} is already in the cart` };
+      }
+      addSerial(item, serial);
+      return { kind: "success", text: `${item.sku}: serial ${serial}` };
+    }
+    const scanned = scannedQuantity(res);
+    if (res.source === "scale") {
+      const line = { key: newKey(), item, ...scanned, serials: "", isLabel: true };
+      setCart((c) => [...c, { ...line, unit_price: trimDecimal(res.unit_price) || null }]);
+      const label = res.label_total ? `, label ${money(res.label_total)}` : "";
+      return { kind: "success", text: `${item.sku}: ${scanText(scanned, item)}${label}` };
+    }
+    // A SKU says nothing about the unit, so it adds the unit the item is usually sold in.
+    if (res.source === "sku") scanned.unit = defaultUnit(item.units, "sell");
+    addToCart(item, scanned.quantity, scanned.unit);
+    return { kind: "success", text: `${item.sku}: ${scanText(scanned, item)}` };
+  };
+  const scan: Scan = useScan<Lookup>({ resolve: lookUp, onScan });
+
+  const term = scan.value.trim();
   const itemsQuery = useQuery({
     queryKey: ["items", "quick-sale", term],
     queryFn: () =>
@@ -144,40 +280,26 @@ export function QuickSalePage() {
   const missingPrices = cart.filter((l) => !l.unit_price?.trim());
 
   const addItem = (item: ItemWithStock) => {
-    setCart((c) => {
-      const idx = c.findIndex((l) => l.item.id === item.id);
-      if (idx >= 0) {
-        return c.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
-      }
-      const unit = defaultUnit(item.units, "sell");
-      return [...c, { item, quantity: 1, unit_price: null, unit, serials: "" }];
-    });
-    setSearch("");
-    setScanError("");
+    addToCart(item, "1", defaultUnit(item.units, "sell"));
+    scan.setValue("");
+    if (scan.message?.hint) scan.notify(null);
     searchRef.current?.focus();
-  };
-
-  const onScan = () => {
-    const wanted = term.toLowerCase();
-    if (!wanted || itemsQuery.isFetching) return;
-    const exact = sellable.find((i) => i.sku.toLowerCase() === wanted);
-    if (exact) addItem(exact);
-    else if (matches.length === 1) addItem(matches[0]);
-    else setScanError(`No unique item for "${search.trim()}"`);
   };
 
   const updateLine = (idx: number, patch: Partial<CartLine>) =>
     setCart((c) => c.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
 
-  const total = round2(
-    cart.reduce((s, l) => s + l.quantity * (Number(l.unit_price) || 0), 0)
-  );
-  const tenderedNum = tendered ? Number(tendered) : null;
-  const change = tenderedNum !== null ? round2(tenderedNum - total) : 0;
+  const total = toCents(cart.reduce((sum, l) => sum + lineAmount(l.quantity, l.unit_price), 0n));
+  const totalDue = toScaled(total, 4) ?? 0n;
+  const tenderedAmount = tendered ? toScaled(tendered, 4) : null;
+  const change = (tenderedAmount ?? 0n) - totalDue;
+  const badQuantities = cart.filter(isBadQuantity);
+  // Not readable as money with 4 decimals: it would count as 0 in the total shown.
+  const badPrices = cart.filter((l) => l.unit_price?.trim() && toScaled(l.unit_price, 4) === null);
   const serialProblems = cart.filter(
     (l) =>
       l.item.is_serialized &&
-      l.serials.split(/[\s,;]+/).filter(Boolean).length !== baseQuantity(l.quantity, l.unit)
+      String(splitSerials(l.serials).length) !== exactBase(l)
   );
 
   const saleMut = useMutation<QuickSaleOut, ApiError, string | undefined>({
@@ -196,11 +318,11 @@ export function QuickSalePage() {
           lines: cart.map((l) => ({
             item_id: l.item.id,
             ...lineFields(
-              { unit: l.unit, quantity: String(l.quantity), price: l.unit_price?.trim() || undefined },
+              { unit: l.unit, quantity: l.quantity, price: l.unit_price?.trim() || undefined },
               { quantity: "quantity", price: "unit_price" }
             ),
             serial_numbers: l.item.is_serialized
-              ? l.serials.split(/[\s,;]+/).filter(Boolean)
+              ? splitSerials(l.serials)
               : [],
           })),
         }),
@@ -221,11 +343,15 @@ export function QuickSalePage() {
   const canCheckout =
     canSell &&
     cart.length > 0 &&
-    total > 0 &&
+    totalDue > 0n &&
+    // A scan on its way belongs to this sale.
+    !scan.busy &&
+    badQuantities.length === 0 &&
+    badPrices.length === 0 &&
     missingPrices.length === 0 &&
     !prices.pending &&
     serialProblems.length === 0 &&
-    (tenderedNum === null || tenderedNum >= total) &&
+    (!tendered || (tenderedAmount !== null && change >= 0n)) &&
     !saleMut.isPending;
 
   if (!canSell) {
@@ -248,30 +374,18 @@ export function QuickSalePage() {
         <div className="space-y-4">
           <Card>
             <CardContent className="space-y-3 pt-6">
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <ScanLine className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    ref={searchRef}
-                    autoFocus
-                    className="pl-9"
-                    placeholder="Scan barcode / type SKU or name, Enter to add"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setScanError("");
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        onScan();
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-              {scanError && <p className="text-sm text-destructive">{scanError}</p>}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+              <ScanBox
+                scan={scan}
+                inputRef={searchRef}
+                autoFocus
+                label="Scan a barcode, or type a SKU or name"
+                placeholder="Scan barcode / type SKU or name, Enter to add"
+              />
+              <ScanNotice scan={scan} />
+              <fieldset
+                disabled={saleMut.isPending}
+                className="grid min-w-0 grid-cols-2 gap-2 disabled:opacity-60 sm:grid-cols-3 xl:grid-cols-4"
+              >
                 {matches.map((i) => (
                   <button
                     key={i.id}
@@ -298,124 +412,133 @@ export function QuickSalePage() {
                 {matches.length === 0 && (
                   <p className="col-span-full text-sm text-muted-foreground">No matching items.</p>
                 )}
-              </div>
+              </fieldset>
             </CardContent>
           </Card>
 
           <Card>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Item</TableHead>
-                  <TableHead className="w-36 text-center">Qty</TableHead>
-                  <TableHead className="w-32">Price (incl. VAT)</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead className="w-10" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {cart.length === 0 && (
+            <fieldset disabled={saleMut.isPending} className="min-w-0 disabled:opacity-60">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center text-muted-foreground">
-                      Cart is empty.
-                    </TableCell>
+                    <TableHead>Item</TableHead>
+                    <TableHead className="w-36 text-center">Qty</TableHead>
+                    <TableHead className="w-32">Price (incl. VAT)</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead className="w-10" />
                   </TableRow>
-                )}
-                {cart.map((l, idx) => (
-                  <TableRow key={l.item.id}>
-                    <TableCell>
-                      <div className="font-medium">{l.item.name}</div>
-                      <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
-                      {l.item.is_serialized && (
-                        <Input
-                          className="mt-1 h-8 text-xs"
-                          placeholder={`${baseQuantity(l.quantity, l.unit)} serial number(s), comma separated`}
-                          value={l.serials}
-                          onChange={(e) => updateLine(idx, { serials: e.target.value })}
+                </TableHeader>
+                <TableBody>
+                  {cart.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center text-muted-foreground">
+                        Cart is empty.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {cart.map((l, idx) => (
+                    <TableRow key={l.key}>
+                      <TableCell>
+                        <div className="font-medium">{l.item.name}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
+                        {l.item.is_serialized && (
+                          <Input
+                            className="mt-1 h-8 text-xs"
+                            aria-label={`Serial numbers of ${l.item.sku}`}
+                            placeholder={`${exactBase(l) ?? "?"} serial number(s), comma separated`}
+                            value={l.serials}
+                            onChange={(e) => updateLine(idx, { serials: e.target.value })}
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            aria-label={`One less ${l.item.sku}`}
+                            onClick={() => {
+                              const less = stepQuantity(l.quantity, -1n);
+                              if (less) updateLine(idx, { quantity: less });
+                              else setCart((c) => c.filter((_, i) => i !== idx));
+                            }}
+                          >
+                            <Minus className="h-3 w-3" />
+                          </Button>
+                          <Input
+                            className="h-8 w-16 px-1 text-center"
+                            inputMode="decimal"
+                            aria-label={`Quantity of ${l.item.sku}`}
+                            aria-invalid={isBadQuantity(l)}
+                            value={l.quantity}
+                            onChange={(e) => updateLine(idx, { quantity: e.target.value })}
+                          />
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-8"
+                            aria-label={`One more ${l.item.sku}`}
+                            onClick={() =>
+                              updateLine(idx, { quantity: stepQuantity(l.quantity, 1n) ?? "1" })
+                            }
+                          >
+                            <Plus className="h-3 w-3" />
+                          </Button>
+                        </div>
+                        <UnitPicker
+                          units={l.item.units}
+                          baseUnit={l.item.unit_of_measure}
+                          value={l.unit}
+                          quantity={l.quantity}
+                          onChange={(unit) =>
+                            updateLine(idx, {
+                              unit,
+                              unit_price:
+                                draftCart[idx].unit_price === null
+                                  ? null
+                                  : priceInUnit(l.unit_price, l.unit, unit),
+                            })
+                          }
                         />
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-center gap-1">
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          className="h-8"
+                          inputMode="decimal"
+                          aria-label={`Price of ${l.item.sku}`}
+                          value={l.unit_price ?? ""}
+                          placeholder={prices.pending ? "..." : "Enter price"}
+                          onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
+                        />
+                        <ListPriceHint
+                          listed={prices.find(l.item.id, l.unit)}
+                          price={l.unit_price}
+                          quantity={l.quantity}
+                          typed={draftCart[idx].unit_price !== null}
+                          symbol={symbol}
+                          onUse={() => updateLine(idx, { unit_price: null })}
+                        />
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {money(toCents(lineAmount(l.quantity, l.unit_price)))}
+                      </TableCell>
+                      <TableCell>
                         <Button
                           size="icon"
-                          variant="outline"
+                          variant="ghost"
                           className="h-8 w-8"
-                          onClick={() =>
-                            l.quantity > 1
-                              ? updateLine(idx, { quantity: l.quantity - 1 })
-                              : setCart((c) => c.filter((_, i) => i !== idx))
-                          }
+                          aria-label={`Remove ${l.item.sku}`}
+                          onClick={() => setCart((c) => c.filter((_, i) => i !== idx))}
                         >
-                          <Minus className="h-3 w-3" />
+                          <Trash2 className="h-4 w-4" />
                         </Button>
-                        <Input
-                          className="h-8 w-14 text-center"
-                          inputMode="numeric"
-                          value={l.quantity}
-                          onChange={(e) =>
-                            updateLine(idx, { quantity: Math.max(1, Number(e.target.value) || 1) })
-                          }
-                        />
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          className="h-8 w-8"
-                          onClick={() => updateLine(idx, { quantity: l.quantity + 1 })}
-                        >
-                          <Plus className="h-3 w-3" />
-                        </Button>
-                      </div>
-                      <UnitPicker
-                        units={l.item.units}
-                        baseUnit={l.item.unit_of_measure}
-                        value={l.unit}
-                        quantity={l.quantity}
-                        onChange={(unit) =>
-                          updateLine(idx, {
-                            unit,
-                            unit_price:
-                              draftCart[idx].unit_price === null
-                                ? null
-                                : priceInUnit(l.unit_price, l.unit, unit),
-                          })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        className="h-8"
-                        inputMode="decimal"
-                        value={l.unit_price ?? ""}
-                        placeholder={prices.pending ? "..." : "Enter price"}
-                        onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
-                      />
-                      <ListPriceHint
-                        listed={prices.find(l.item.id, l.unit)}
-                        price={l.unit_price}
-                        quantity={String(l.quantity)}
-                        typed={draftCart[idx].unit_price !== null}
-                        symbol={symbol}
-                        onUse={() => updateLine(idx, { unit_price: null })}
-                      />
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {money(round2(l.quantity * (Number(l.unit_price) || 0)))}
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8"
-                        onClick={() => setCart((c) => c.filter((_, i) => i !== idx))}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </fieldset>
           </Card>
         </div>
 
@@ -423,116 +546,131 @@ export function QuickSalePage() {
           <CardHeader>
             <CardTitle>Checkout</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="space-y-1">
-              <Label>Customer</Label>
-              <PartyQuickAddSelect partyType="customer" value={customerId} onChange={(v) => setCustomerId(v)}>
-                <option value="">Walk-in Customer</option>
-                {(customersQuery.data ?? [])
-                  .filter((c) => !c.recipient.is_archived)
-                  .map((c) => (
-                    <option key={c.recipient.id} value={c.recipient.id}>
-                      {c.recipient.name}
-                    </option>
-                  ))}
-              </PartyQuickAddSelect>
-            </div>
-            <div className="space-y-1">
-              <Label>Warehouse</Label>
-              <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
-                <option value="">Default warehouse</option>
-                {(locationsQuery.data ?? [])
-                  .filter((l) => l.is_active)
-                  .map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.code} - {l.name}
-                    </option>
-                  ))}
-              </LocationQuickAddSelect>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+          <CardContent>
+            <fieldset disabled={saleMut.isPending} className="min-w-0 space-y-3">
               <div className="space-y-1">
-                <Label>Payment</Label>
-                <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="bank_transfer">Bank transfer</option>
-                  <option value="cheque">Cheque</option>
-                  <option value="other">Other</option>
-                </Select>
+                <Label>Customer</Label>
+                <PartyQuickAddSelect partyType="customer" value={customerId} onChange={(v) => setCustomerId(v)}>
+                  <option value="">Walk-in Customer</option>
+                  {(customersQuery.data ?? [])
+                    .filter((c) => !c.recipient.is_archived)
+                    .map((c) => (
+                      <option key={c.recipient.id} value={c.recipient.id}>
+                        {c.recipient.name}
+                      </option>
+                    ))}
+                </PartyQuickAddSelect>
               </div>
               <div className="space-y-1">
-                <Label>Deposit to</Label>
-                <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
-                  <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
-                  {bankAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} - {a.name}
-                    </option>
-                  ))}
-                </AccountQuickAddSelect>
+                <Label>Warehouse</Label>
+                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                  <option value="">Default warehouse</option>
+                  {(locationsQuery.data ?? [])
+                    .filter((l) => l.is_active)
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.code} - {l.name}
+                      </option>
+                    ))}
+                </LocationQuickAddSelect>
               </div>
-            </div>
-            {method !== "cash" && (
-              <div className="space-y-1">
-                <Label>Reference</Label>
-                <Input
-                  placeholder="Card slip / transfer ref"
-                  value={reference}
-                  onChange={(e) => setReference(e.target.value)}
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label>Payment</Label>
+                  <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
+                    <option value="cash">Cash</option>
+                    <option value="card">Card</option>
+                    <option value="bank_transfer">Bank transfer</option>
+                    <option value="cheque">Cheque</option>
+                    <option value="other">Other</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Deposit to</Label>
+                  <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
+                    <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
+                    {bankAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} - {a.name}
+                      </option>
+                    ))}
+                  </AccountQuickAddSelect>
+                </div>
               </div>
-            )}
-            <div className="rounded-md bg-muted p-3">
-              <div className="flex justify-between text-lg font-semibold">
-                <span>Total</span>
-                <span className="tabular-nums">{money(total)}</span>
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label>Amount tendered</Label>
-              <Input
-                inputMode="decimal"
-                placeholder={total ? String(total) : "0"}
-                value={tendered}
-                onChange={(e) => setTendered(e.target.value)}
-              />
-              {tenderedNum !== null && (
-                <p
-                  className={`text-sm ${change < 0 ? "text-destructive" : "text-muted-foreground"}`}
-                >
-                  {change < 0 ? `Short by ${money(-change)}` : `Change due: ${money(change)}`}
-                </p>
+              {method !== "cash" && (
+                <div className="space-y-1">
+                  <Label>Reference</Label>
+                  <Input
+                    placeholder="Card slip / transfer ref"
+                    value={reference}
+                    onChange={(e) => setReference(e.target.value)}
+                  />
+                </div>
               )}
-            </div>
-            {serialProblems.length > 0 && (
-              <Alert variant="destructive">
-                Enter exactly one serial number per unit for:{" "}
-                {serialProblems.map((l) => l.item.sku).join(", ")}
-              </Alert>
-            )}
-            {missingPrices.length > 0 && !prices.pending && (
-              <Alert variant="destructive">
-                Enter a price for: {missingPrices.map((l) => l.item.sku).join(", ")}
-              </Alert>
-            )}
-            <SaleError
-              error={saleMut.error}
-              pending={saleMut.isPending || !canCheckout}
-              onApprove={saleMut.mutate}
-            />
-            <Button
-              className="h-12 w-full text-base"
-              disabled={!canCheckout}
-              onClick={() => saleMut.mutate(undefined)}
-            >
-              {saleMut.isPending ? "Processing…" : `Complete sale ${total ? money(total) : ""}`}
-            </Button>
-            {cart.length > 0 && (
-              <Button variant="ghost" className="w-full" onClick={() => setCart([])}>
-                Clear cart
+              <div className="rounded-md bg-muted p-3">
+                <div className="flex justify-between text-lg font-semibold">
+                  <span>Total</span>
+                  <span className="tabular-nums">{money(total)}</span>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label>Amount tendered</Label>
+                <Input
+                  inputMode="decimal"
+                  placeholder={totalDue > 0n ? total : "0"}
+                  value={tendered}
+                  onChange={(e) => setTendered(e.target.value)}
+                />
+                {tenderedAmount !== null && (
+                  <p
+                    className={`text-sm ${change < 0n ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {change < 0n
+                      ? `Short by ${money(fromScaled(-change, 4))}`
+                      : `Change due: ${money(fromScaled(change, 4))}`}
+                  </p>
+                )}
+              </div>
+              {badQuantities.length > 0 && (
+                <Alert variant="destructive">
+                  Check the quantity of: {badQuantities.map((l) => l.item.sku).join(", ")}
+                </Alert>
+              )}
+              {badPrices.length > 0 && (
+                <Alert variant="destructive">
+                  Check the price of: {badPrices.map((l) => l.item.sku).join(", ")} (at most 4
+                  decimals)
+                </Alert>
+              )}
+              {serialProblems.length > 0 && (
+                <Alert variant="destructive">
+                  Enter exactly one serial number per unit for:{" "}
+                  {serialProblems.map((l) => l.item.sku).join(", ")}
+                </Alert>
+              )}
+              {missingPrices.length > 0 && !prices.pending && (
+                <Alert variant="destructive">
+                  Enter a price for: {missingPrices.map((l) => l.item.sku).join(", ")}
+                </Alert>
+              )}
+              <SaleError
+                error={saleMut.error}
+                pending={saleMut.isPending || !canCheckout}
+                onApprove={saleMut.mutate}
+              />
+              <Button
+                className="h-12 w-full text-base"
+                disabled={!canCheckout}
+                onClick={() => saleMut.mutate(undefined)}
+              >
+                {saleMut.isPending ? "Processing…" : `Complete sale ${totalDue > 0n ? money(total) : ""}`}
               </Button>
-            )}
+              {cart.length > 0 && (
+                <Button variant="ghost" className="w-full" onClick={() => setCart([])}>
+                  Clear cart
+                </Button>
+              )}
+            </fieldset>
           </CardContent>
         </Card>
       </div>
