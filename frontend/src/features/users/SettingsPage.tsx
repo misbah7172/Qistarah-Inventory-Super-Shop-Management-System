@@ -72,8 +72,8 @@ export function SettingsPage() {
   const [companyName, setCompanyName] = useState("");
   const [cmPrefix, setCmPrefix] = useState("");
   const [fdPrefix, setFdPrefix] = useState("");
-  const [currencyCode, setCurrencyCode] = useState("USD");
-  const [currencySymbol, setCurrencySymbol] = useState("$");
+  const [currencyCode, setCurrencyCode] = useState("BDT");
+  const [currencySymbol, setCurrencySymbol] = useState("৳");
   const [fiscalStartMonth, setFiscalStartMonth] = useState("1");
   const [goLiveDate, setGoLiveDate] = useState("");
   const [newUnit, setNewUnit] = useState("");
@@ -112,8 +112,8 @@ export function SettingsPage() {
       setCompanyName(s.company_name);
       setCmPrefix(s.serial_prefix_custom_module);
       setFdPrefix(s.serial_prefix_finished_device);
-      setCurrencyCode(s.currency_code || "USD");
-      setCurrencySymbol(s.currency_symbol || "$");
+      setCurrencyCode(s.currency_code || "BDT");
+      setCurrencySymbol(s.currency_symbol || "৳");
       setFiscalStartMonth(String(s.fiscal_year_start_month || 1));
       setGoLiveDate(s.accounting_go_live_date || "");
       setIdleMinutes(String(s.idle_timeout_minutes));
@@ -259,7 +259,7 @@ export function SettingsPage() {
           serial_prefix_custom_module: cmPrefix.trim(),
           serial_prefix_finished_device: fdPrefix.trim(),
           currency_code: currencyCode.trim().toUpperCase(),
-          currency_symbol: currencySymbol.trim() || "$",
+          currency_symbol: currencySymbol.trim() || "৳",
           fiscal_year_start_month: Number(fiscalStartMonth) || 1,
           accounting_go_live_date: goLiveDate.trim() || null,
         }),
@@ -643,7 +643,7 @@ export function SettingsPage() {
                   <Label htmlFor="currency_code">Currency Code</Label>
                   <Input
                     id="currency_code"
-                    placeholder="USD / BDT / EUR"
+                    placeholder="BDT / USD / EUR"
                     disabled={!canManageSettings}
                     value={currencyCode}
                     onChange={(e) => setCurrencyCode(e.target.value)}

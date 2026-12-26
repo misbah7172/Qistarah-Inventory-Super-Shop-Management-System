@@ -50,11 +50,20 @@ export const COST_FIELDS: ReadonlySet<string> = new Set([
   "total_physical_value",
   "open_value",
   "recurring_cost",
+  "min_price",
+  "min_price_snapshot",
+  "min_price_override_reason",
+  "expected_min_price",
+  "central_min_price",
+  "old_min_price",
+  "min_price_part",
+  "min_line_total",
+  "effective_min_price",
 ]);
 
 /**
  * Permissions whose screens show vendor purchase prices without field redaction (vendor bills,
- * purchase returns, recurring templates, PO advances). A role may only hold them together with
+ * purchase returns, recurring templates, PO advances, minimum prices). A role may only hold them together with
  * `costs:read`; the API rejects such a role with 422. Mirrors backend
  * `app.domain.permissions.COST_BEARING_PERMISSIONS`.
  */
@@ -67,6 +76,8 @@ export const COST_BEARING_PERMISSIONS: ReadonlySet<string> = new Set([
   "purchase_orders:advance",
   "recurring:read",
   "recurring:write",
+  "prices:write",
+  "prices:manage",
 ]);
 
 /** Cost-bearing codes in `codes` when `costs:read` is missing (else empty), sorted. */

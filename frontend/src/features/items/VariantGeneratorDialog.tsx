@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/table";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { trimDecimal } from "@/lib/prices";
 import type {
   InventoryItem,
   VariantAxis,
@@ -133,7 +134,7 @@ export function VariantGeneratorDialog({
         result.rows.map((r) => ({
           ...r,
           include: !r.exists,
-          price: item?.selling_price ? String(Number(item.selling_price)) : "",
+          price: trimDecimal(item?.selling_price),
         }))
       );
     },

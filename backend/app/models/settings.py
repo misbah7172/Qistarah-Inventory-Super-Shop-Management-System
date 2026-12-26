@@ -88,10 +88,10 @@ class SystemSetting(Base):
         String(32), nullable=False, default="50x30mm"
     )
     currency_code: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="USD", server_default="USD"
+        String(8), nullable=False, default="BDT", server_default="BDT"
     )
     currency_symbol: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="$", server_default="$"
+        String(8), nullable=False, default="৳", server_default="৳"
     )
     allowed_units: Mapped[list[str]] = mapped_column(
         JSONB,

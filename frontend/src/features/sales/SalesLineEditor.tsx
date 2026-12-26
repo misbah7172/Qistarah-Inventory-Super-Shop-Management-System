@@ -23,7 +23,13 @@ import {
   typedPrice,
   type LineUnit,
 } from "@/lib/units";
-import type { InventoryItem, ItemWithStock, QuotationLineOut } from "@/types/api";
+import { partPackMinimum, trimDecimal, type ListPrices } from "@/lib/prices";
+import type {
+  InventoryItem,
+  ItemWithStock,
+  QuotationLineOut,
+  ResolvedPrice,
+} from "@/types/api";
 
 export interface SalesDraftLine {
   key: string;
@@ -31,23 +37,33 @@ export interface SalesDraftLine {
   description: string;
   /** Quantity and price in `unit`. */
   quantity: string;
-  unit_price: string;
+  /** Null: the price list decides (see `withListPrices`). */
+  unit_price: string | null;
   unit: LineUnit;
   discount_percent: string;
   serials_csv: string;
 }
 
-type SaleItem = Pick<InventoryItem, "id" | "sku" | "name" | "selling_price" | "unit_cost" | "units">;
+type SaleItem = Pick<InventoryItem, "id" | "sku" | "name" | "units">;
 
-/** Default unit and price of an item on a sales line. */
+/** Default unit of an item on a sales line, at the list price. */
 function saleUnitAndPrice(
   item: SaleItem | undefined
 ): Pick<SalesDraftLine, "unit" | "unit_price"> {
-  const unit = defaultUnit(item?.units, "sell");
-  return {
-    unit,
-    unit_price: priceInUnit(item?.selling_price ?? item?.unit_cost ?? "0.00", null, unit),
-  };
+  return { unit: defaultUnit(item?.units, "sell"), unit_price: null };
+}
+
+/** Lines with the list price filled in where nobody typed one; still null without one. */
+export function withListPrices(lines: SalesDraftLine[], prices: ListPrices): SalesDraftLine[] {
+  return lines.map((ln) =>
+    ln.unit_price === null
+      ? { ...ln, unit_price: trimDecimal(prices.find(ln.item_id, ln.unit)?.price) || null }
+      : ln
+  );
+}
+
+export function hasMissingPrice(lines: SalesDraftLine[]): boolean {
+  return lines.some((ln) => !ln.unit_price?.trim());
 }
 
 export function newSalesLine(key: string, item: SaleItem | undefined): SalesDraftLine {
@@ -82,7 +98,7 @@ export function salesLineBody(ln: SalesDraftLine): Record<string, unknown> {
     item_id: ln.item_id,
     description: ln.description.trim() || null,
     ...lineFields(
-      { unit: ln.unit, quantity: ln.quantity, price: ln.unit_price },
+      { unit: ln.unit, quantity: ln.quantity, price: ln.unit_price?.trim() || undefined },
       { quantity: "quantity", price: "unit_price" }
     ),
     discount_percent: ln.discount_percent || "0",
@@ -91,6 +107,7 @@ export function salesLineBody(ln: SalesDraftLine): Record<string, unknown> {
 
 interface SalesLineEditorProps {
   lines: SalesDraftLine[];
+  prices: ListPrices;
   items: ItemWithStock[];
   showSerials?: boolean;
   onChange: (next: SalesDraftLine[]) => void;
@@ -105,16 +122,60 @@ export function computeDraftLineTotals(ln: SalesDraftLine) {
   return { sub, disc, net: Math.max(0, sub - disc) };
 }
 
+interface ListPriceHintProps {
+  listed: ResolvedPrice | undefined;
+  price: string | null;
+  /** Quantity in the unit of the line. */
+  quantity: string;
+  typed: boolean;
+  symbol: string;
+  onUse: () => void;
+}
+
+/** Below a price input: where the price comes from, or a way back to the list price. */
+export function ListPriceHint({
+  listed,
+  price,
+  quantity,
+  typed,
+  symbol,
+  onUse,
+}: ListPriceHintProps) {
+  if (!listed) return null;
+  const partMinimum = partPackMinimum(listed, quantity);
+  const differs = typed && listed.price !== null && Number(price) !== Number(listed.price);
+  return (
+    <div className="mt-0.5 space-y-0.5 text-right text-[11px] text-muted-foreground">
+      {differs && (
+        <button type="button" className="underline hover:text-foreground" onClick={onUse}>
+          List price {formatCurrency(listed.price, symbol)}
+        </button>
+      )}
+      {!typed && listed.price === null && <div>No selling price</div>}
+      {!typed && listed.price !== null && listed.calculated && <div>Calculated</div>}
+      {partMinimum !== null ? (
+        <div>
+          Min. {formatCurrency(partMinimum, symbol)} for {trimDecimal(quantity)} {listed.unit_code}
+        </div>
+      ) : (
+        listed.min_price !== null && <div>Min. {formatCurrency(listed.min_price, symbol)}</div>
+      )}
+    </div>
+  );
+}
+
 export function SalesLineEditor({
-  lines,
+  lines: draftLines,
+  prices,
   items,
   showSerials = false,
   onChange,
 }: SalesLineEditorProps) {
   const { symbol } = useCurrency();
+  const lines = withListPrices(draftLines, prices);
 
   const updateLine = (idx: number, patch: Partial<SalesDraftLine>) => {
-    onChange(lines.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)));
+    onChange(draftLines.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)));
   };
 
   const stepQty = (idx: number, delta: number) => {
@@ -124,12 +185,12 @@ export function SalesLineEditor({
   };
 
   const addLine = () => {
-    onChange([...lines, newSalesLine(`line-${Date.now()}-${lines.length}`, items[0])]);
+    onChange([...draftLines, newSalesLine(`line-${Date.now()}-${lines.length}`, items[0])]);
   };
 
   const removeLine = (idx: number) => {
     if (lines.length <= 1) return;
-    onChange(lines.filter((_, i) => i !== idx));
+    onChange(draftLines.filter((_, i) => i !== idx));
   };
 
   const totals = lines.reduce(
@@ -158,7 +219,7 @@ export function SalesLineEditor({
           <TableRow>
             <TableHead>Product / Service</TableHead>
             <TableHead className="w-36 text-center">Qty (- / +)</TableHead>
-            <TableHead className="w-28 text-right">Rate ({symbol})</TableHead>
+            <TableHead className="w-36 text-right">Rate ({symbol}, incl. VAT)</TableHead>
             <TableHead className="w-24 text-right">Disc % (-)</TableHead>
             <TableHead className="w-28 text-right">Amount</TableHead>
             <TableHead className="w-10" />
@@ -168,6 +229,8 @@ export function SalesLineEditor({
           {lines.map((ln, idx) => {
             const selectedItem = items.find((i) => i.id === ln.item_id);
             const t = computeDraftLineTotals(ln);
+            const typed = draftLines[idx].unit_price !== null;
+            const listed = prices.find(ln.item_id, ln.unit);
             return (
               <TableRow key={ln.key}>
                 <TableCell className="space-y-1.5">
@@ -251,7 +314,7 @@ export function SalesLineEditor({
                     onChange={(unit) =>
                       updateLine(idx, {
                         unit,
-                        unit_price: priceInUnit(ln.unit_price, ln.unit, unit),
+                        unit_price: typed ? priceInUnit(ln.unit_price, ln.unit, unit) : null,
                       })
                     }
                   />
@@ -261,9 +324,18 @@ export function SalesLineEditor({
                     type="number"
                     min="0"
                     step="any"
-                    className="text-right font-mono text-xs"
-                    value={ln.unit_price}
+                    className="min-w-28 text-right font-mono text-xs"
+                    value={ln.unit_price ?? ""}
+                    placeholder={prices.pending ? "..." : "Enter price"}
                     onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
+                  />
+                  <ListPriceHint
+                    listed={listed}
+                    price={ln.unit_price}
+                    quantity={ln.quantity}
+                    typed={typed}
+                    symbol={symbol}
+                    onUse={() => updateLine(idx, { unit_price: null })}
                   />
                 </TableCell>
                 <TableCell>

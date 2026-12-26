@@ -86,7 +86,7 @@ You can add items from **Inventory** or **Services**:
    - **Item Name:** Clear everyday name. **Name (Bangla)** is optional.
    - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. Choose the **Brand** from the list. The **Supplier** field suggests names you used before.
    - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Min Stock Alert** (for physical products).
-   - **Unit Cost** & optional **Selling Price**.
+   - **Unit Cost** & optional **Selling Price** (retail price for one base unit, VAT included). An item without a selling price can still be sold, but the price must be typed each time.
    - **VAT %** and **HS code** (optional). They are saved for later and are not added to bills yet.
    - **Photo** (optional). If the photo cannot be saved, the item is still saved and you see a message. Very large pictures are only accepted as JPG.
    - **Specifications & Reference Links (optional):** Use one-click presets for products (**Reference URL**, **Datasheet URL**, **Size**, **Color**, **Weight**, **Rating**) or services (**Reference URL**, **Portal URL**, **Domain Name**, **Service Tier**, **SLA**, **Support URL**), or click **+ Add Custom Field**. Any web address saved in a Reference/Portal/Datasheet URL opens as a clickable link in Catalogue tables, Item Details, and Barcode Scanner results.
@@ -120,6 +120,8 @@ Use this when one product comes in several versions, for example a pan in 20, 24
 3. Check the list. You can change each code (SKU) and price, or leave out a version.
 4. Create them. Each version is its own item, with its own stock, barcode and price. New versions start with no stock and a cost of 0.
 
+If you keep the price, the new version gets all head-office prices of the first item. If you type another price, it gets only that retail price.
+
 You can make up to 100 new versions at a time. The item page shows all versions under **Variants**.
 
 ### Pack Units (carton, box, dozen)
@@ -142,7 +144,8 @@ Good to know:
 - Stock is always counted in the base unit (pieces).
 - If a carton changes from 12 to 10 pieces, edit the number. Only new documents use it; old documents and open orders keep 12.
 - A pack unit that is already on a document cannot be deleted. Untick **In use** instead.
-- The base unit cannot be changed once the item has stock history, documents or pack units. Make a new item instead.
+- If the carton has its own price (in any price group or branch, today or later), its size cannot be changed. End that price in the **Price List** first: clear the price and save. If branch prices are locked, head office unlocks them for that moment. Afterwards enter a new carton price if you need one.
+- The base unit cannot be changed once the item has stock history, documents, prices or pack units. Make a new item instead.
 - **Whole units only** stops half pieces. It is on for items counted in pcs. Turn it off for things you cut or weigh. Items with serial numbers are always counted in whole units. You can switch it on only when no open order, draft or transfer has a part unit; the message names them.
 - One piece of a 1,000.00 carton costs 83.3333, so a few poisha of rounding can appear in **Purchase Price Variance** when a carton bill is posted. This is normal. The vendor's balance is the exact total of the bill, so check that total against the vendor's paper.
 - If an order in cartons arrives in odd parts (say 7 and 5 pieces), the bill has one line per receipt, and each line is rounded. Then a bill for 100,000.00 can come to 99,999.36. To bill the exact amount, bill whole cartons, or enter the bill from the order before the goods arrive.
@@ -150,6 +153,25 @@ Good to know:
 - Two people can edit an item at the same time. If someone else changed the size of a pack while you had the form open, your change is refused. Open the item again.
 - When a customer or vendor return uses the original price, leave the price empty. The credit is then exactly what was billed.
 - A vendor return credits one bill line at a time. If the message says "Only 12 left on this bill line; split the return", enter a second line for the rest.
+
+### Price List (`Sales → Price List`)
+All selling prices are in one place. **They include VAT.**
+
+- **Price groups:** Retail, Wholesale, Dealer and Corporate. Choose the group of a customer in the customer form. Customers without a group and walk-in customers pay the retail price. If an item has no price in the customer's group, the retail price is used.
+- **Head office and branches:** a head-office price is valid in all branches. A branch can have its own price; leave it empty to use the head-office price.
+- **Cartons:** a carton without its own price costs the piece price x the number of pieces. It is marked **Calculated**.
+
+**Change prices:**
+1. Choose the price group, whose prices you want to change, and the start date (**Prices from**). It can be today or later.
+2. Type the new prices and click **Save**.
+
+If someone else changed the same price in the meantime, nothing is saved and you are asked to reload. Old prices stay in the price history of the item.
+
+**Minimum price:** you can set the lowest price for each item. A sale below it is refused, also when a discount causes it. If you leave the minimum blank, it is taken from the next price that applies (for a carton: the piece minimum x the number of pieces; then the retail minimum), but never above the price itself. The Price List shows this amount in grey. Enter **0** for no minimum. The carton minimum is for whole cartons; the pieces that are left need the minimum per piece. Example: minimum 950 per carton of 12 and 90 per piece. Then 1.5 cartons need 950 + 6 x 90 = 1,490, and half a carton needs 540. If you leave the carton minimum blank, the carton price itself can become the minimum (when 12 x the piece minimum is higher than the carton price). Then no discount on cartons is possible, so enter a carton minimum if you want to allow one. Only a Super Admin can approve a lower price, by typing a reason; this is kept in the Audit Log. Users who cannot see cost prices only read "Below minimum price", without the amount.
+
+**Who can change prices:** Super Admin and Owner / Admin change all prices. A Branch Manager changes only the prices of the own branch, and cannot delete an item that is locked or has more than its first price. Head office can lock an item in the list, or a whole branch with **Price lock** on the branch. Then the head-office price is used there. When you unlock, you see the branch prices that are now below the head-office minimum. Change them, or sales there will be refused.
+
+**Many prices at once:** click **Export CSV**, change the prices in Excel, save as CSV UTF-8 and click **Import CSV**. An empty branch means head office, an empty date means today, an empty minimum is the same as a blank one in the list. The column **unit_factor** is the carton size the price is for; a row is refused if the size has changed since the export. A file has at most 5,000 rows; if the export says "Too many rows", choose a category first. Errors are listed with their row number. Either all rows are saved or none.
 
 ### Item Status
 Click **Edit** to change the status:
@@ -305,13 +327,13 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 
 #### A. Set Your Currency (`Users & Settings → System Prefixes`)
 1. Go to **Users & Settings** in the left menu and open the **System Prefixes** tab.
-2. Set your **Company Name**, **Currency Code** (e.g., `USD`, `BDT`, `EUR`), and **Currency Symbol** (e.g., `$`, `৳`, `€`), then save.
+2. Set your **Company Name**, **Currency Code** (e.g., `USD`, `BDT`, `EUR`), and **Currency Symbol** (e.g., `$`, `৳`, `€`), then save. A new installation starts with `BDT` and `৳`.
 3. Every cost, stock value, purchase order, and report across the platform updates to use your chosen currency.
 
 #### B. Track Unit Costs, Selling Prices & Stock Value (`Inventory`)
 1. When creating or editing any item (`+ New Item` or `Edit`), fill in:
    - **Unit Cost (Avg / Standard)** (or **Service Cost** for services)
-   - **Selling Price (optional)** (or **Service Price / Rate** for services)
+   - **Selling Price (optional)** (or **Service Price / Rate** for services). This is the head-office retail price. Other prices are in **Sales → Price List**.
 2. As you receive new stock at updated supplier prices (**Receive Stock** or **Purchase Orders → Receive Goods**), the system recalculates the item's **weighted-average unit cost** automatically.
 3. When creating a BOM in **With BOM** or **BOM / Composition**, click **Use as Unit Cost** to roll up the exact parts cost into the finished module or machine.
 4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
@@ -425,7 +447,7 @@ Bank feeds / online banking import and sales tax are **not** part of this phase 
 
 ### 11e. Quick Sale & Financial Reports (Phase 6)
 1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
-   - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Adjust quantity with **`+/-`** and edit the price if needed. Serialized items need one serial number per unit.
+   - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Adjust quantity with **`+/-`** and edit the price if needed. The price comes from the Price List for the customer's price group; if it is empty, type one. Serialized items need one serial number per unit.
    - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due.
    - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
    - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
@@ -512,7 +534,7 @@ Click a folder to see its files; click a file to open it, or its number to open 
 ### 11i. Branches (`Administration → Branches`)
 The system runs one company with several **branches** (shops / sites). After the upgrade everything existing belongs to the **Head Office** branch (`HO`).
 
-**Managing branches (admins):** open **Branches** to add or edit a branch: code (letters/digits, saved in capitals), name, Bangla name, address, phone, invoice prefix, VAT BIN, *Price lock*, *Head office* and *Active*. Codes and invoice prefixes must be unique.
+**Managing branches (admins):** open **Branches** to add or edit a branch: code (letters/digits, saved in capitals), name, Bangla name, address, phone, invoice prefix, VAT BIN, *Price lock* (the branch must use head-office prices), *Head office* and *Active*. Codes and invoice prefixes must be unique.
 - There is always exactly one head office. To move it, tick *Head office* on another branch; the old one is unset automatically. The head office cannot be deactivated.
 - A branch whose locations still hold stock cannot be deactivated.
 - A branch that is sending or receiving a transfer still in transit (or partially received) cannot be deactivated; receive it or close its shortfall first.

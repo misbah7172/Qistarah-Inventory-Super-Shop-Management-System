@@ -185,7 +185,8 @@ def _apply_draft_items(
             )
         validate_quantity_for_item(item, line.quantity)
 
-        unit_price = line.unit_price if line.unit_price is not None else item.selling_price
+        # 0 on the price list = no price.
+        unit_price = line.unit_price if line.unit_price is not None else item.selling_price or None
         s_item = ShipmentItem(
             shipment_id=shipment.id,
             item_id=item.id,
@@ -481,8 +482,8 @@ def confirm_shipment(
             db, item=item, location_id=shipment.source_location_id
         )
         s_item.unit_cost = wh_unit_cost
-        if s_item.unit_price is None and item.selling_price is not None:
-            s_item.unit_price = item.selling_price
+        if s_item.unit_price is None:
+            s_item.unit_price = item.selling_price or None
         if item.item_type != ItemType.SERVICE.value:
             mv = apply_stock_movement(
                 db,

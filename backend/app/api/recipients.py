@@ -46,7 +46,9 @@ def create_recipient_endpoint(
     current_user: User = Depends(require_permission("shipments:prepare")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> RecipientOut:
-    return create_recipient(db, payload, actor_id=current_user.id)
+    return create_recipient(
+        db, payload, actor_id=current_user.id, actor_role=current_user.role
+    )
 
 
 @router.get("/{recipient_id}", response_model=RecipientOut)
@@ -65,7 +67,9 @@ def update_recipient_endpoint(
     current_user: User = Depends(require_permission("recipients:write")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> RecipientOut:
-    return update_recipient(db, recipient_id, payload, actor_id=current_user.id)
+    return update_recipient(
+        db, recipient_id, payload, actor_id=current_user.id, actor_role=current_user.role
+    )
 
 
 @router.delete("/{recipient_id}", status_code=status.HTTP_204_NO_CONTENT)

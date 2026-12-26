@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -31,6 +32,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { usePriceTiers } from "@/lib/prices";
 import type { CustomerSummary, Recipient } from "@/types/api";
 
 export function CustomersPage() {
@@ -53,6 +55,7 @@ export function CustomersPage() {
   const [taxNumber, setTaxNumber] = useState("");
   const [paymentTermsDays, setPaymentTermsDays] = useState("30");
   const [creditLimit, setCreditLimit] = useState("");
+  const [tierId, setTierId] = useState("");
   const [notes, setNotes] = useState("");
   const [addressLine, setAddressLine] = useState("");
   const [city, setCity] = useState("");
@@ -79,6 +82,7 @@ export function CustomersPage() {
     setTaxNumber("");
     setPaymentTermsDays("30");
     setCreditLimit("");
+    setTierId("");
     setNotes("");
     setAddressLine("");
     setCity("");
@@ -96,9 +100,13 @@ export function CustomersPage() {
     setTaxNumber(rec.tax_number ?? "");
     setPaymentTermsDays(String(rec.payment_terms_days ?? 30));
     setCreditLimit(rec.credit_limit ?? "");
+    setTierId(rec.price_tier_id ?? "");
     setNotes(rec.notes ?? "");
     setFormOpen(true);
   };
+
+  const tiersQuery = usePriceTiers();
+  const tiers = tiersQuery.data ?? [];
 
   const saveMut = useMutation<Recipient, ApiError>({
     mutationFn: () => {
@@ -113,6 +121,8 @@ export function CustomersPage() {
         payment_terms_days: Number(paymentTermsDays) || 30,
         credit_limit: creditLimit.trim() ? creditLimit.trim() : null,
         notes: notes.trim() || null,
+        // Sent only when changed: it needs prices:manage.
+        ...(tierId !== (editing?.price_tier_id ?? "") ? { price_tier_id: tierId || null } : {}),
       };
       if (editing) {
         return apiRequest<Recipient>(`/recipients/${editing.id}`, {
@@ -280,6 +290,12 @@ export function CustomersPage() {
                           Limit: {formatCurrency(row.recipient.credit_limit, symbol)}
                         </div>
                       )}
+                      {row.recipient.price_tier_id && (
+                        <div className="text-xs text-muted-foreground">
+                          Prices:{" "}
+                          {tiers.find((t) => t.id === row.recipient.price_tier_id)?.name ?? "other"}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-right font-mono">{row.open_invoice_count}</TableCell>
                     <TableCell className="text-right font-mono font-semibold">
@@ -308,6 +324,8 @@ export function CustomersPage() {
                             <Button
                               size="sm"
                               variant="ghost"
+                              title="Edit customer"
+                              aria-label={`Edit ${row.recipient.name}`}
                               onClick={() => openEdit(row.recipient)}
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -385,6 +403,32 @@ export function CustomersPage() {
                 value={creditLimit}
                 onChange={(e) => setCreditLimit(e.target.value)}
               />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="customer-tier">Price group</Label>
+              <Select
+                id="customer-tier"
+                value={tierId}
+                disabled={!hasPermission("prices:manage")}
+                onChange={(e) => setTierId(e.target.value)}
+              >
+                <option value="">Retail (default)</option>
+                {tiers
+                  .filter((t) => t.code !== "retail")
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                {tierId && !tiers.some((t) => t.id === tierId && t.code !== "retail") && (
+                  <option value={tierId}>
+                    {tiers.some((t) => t.id === tierId) ? "Retail" : "Current group"}
+                  </option>
+                )}
+              </Select>
+              {!hasPermission("prices:manage") && (
+                <p className="text-xs text-muted-foreground">Only head office can change this.</p>
+              )}
             </div>
             {!editing && (
               <>

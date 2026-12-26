@@ -34,8 +34,8 @@ class ConflictError(AppError):
 class ValidationDomainError(AppError):
     """Raised when a business rule validation fails."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, status_code=422)
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message, status_code=422, code=code)
 
 
 class ForbiddenError(AppError):

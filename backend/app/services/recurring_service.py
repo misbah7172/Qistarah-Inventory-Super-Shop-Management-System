@@ -71,6 +71,8 @@ SCHEDULER_KEYS = {
     "discrepancy_override_reason",
     "allow_credit_limit_override",
     "credit_limit_override_reason",
+    "allow_min_price_override",
+    "min_price_override_reason",
 }
 MAX_CATCH_UP_PER_RUN = 36
 MAX_OCCURRENCE_SCAN = 50000
@@ -536,6 +538,7 @@ def _create_draft(
         actor_role=actor_role,
         scope=BranchScope.single(t.branch_id),
         idempotency_key=key,
+        flag_low_prices=True,
     )
     return inv.id, inv.invoice_number
 

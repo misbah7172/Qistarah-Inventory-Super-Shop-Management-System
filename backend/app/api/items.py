@@ -300,6 +300,7 @@ def update_item_endpoint(
         item_id,
         payload,
         actor_id=current_user.id,
+        actor_role=current_user.role,
         can_create_brand=has_permission(current_user, "categories:write"),
     )
 
@@ -313,7 +314,7 @@ def delete_item_endpoint(
 ) -> None:
     if force and not has_permission(current_user, "items:force_delete"):
         raise ForbiddenError("Only administrators can force-delete referenced items")
-    delete_item(db, item_id, actor_id=current_user.id, force=force)
+    delete_item(db, item_id, actor_id=current_user.id, actor_role=current_user, force=force)
 
 
 @router.get("/{item_id}/units", response_model=list[ItemUnitOut])

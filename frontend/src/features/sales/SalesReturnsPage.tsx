@@ -33,6 +33,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { businessToday } from "@/lib/prices";
 import {
   entryUnit,
   formatQuantity,
@@ -83,7 +84,7 @@ export function SalesReturnsPage() {
   const [customerId, setCustomerId] = useState("");
   const [invoiceId, setInvoiceId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [returnDate, setReturnDate] = useState(businessToday);
   const [reason, setReason] = useState("");
   const [rows, setRows] = useState<SalesReturnRowDraft[]>([]);
 

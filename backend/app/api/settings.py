@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.settings import (
@@ -20,7 +21,10 @@ from app.services.settings_service import (
     update_system_settings,
 )
 
-router = APIRouter(prefix="/settings", tags=["settings"])
+router = APIRouter(
+    # Audit details can hold minimum prices.
+    prefix="/settings", tags=["settings"], route_class=cost_redacting_route()
+)
 
 
 @router.get("", response_model=SystemSettingOut)

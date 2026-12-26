@@ -100,7 +100,7 @@ Last updated: 2026-12-26.
   - Review fixes: photo decoding needs far less memory (50-megapixel phone photo about 570 → 25 MB for item photos), size limits for documents too, request size limit before sign-in (backend and Caddyfile), 422 for text and prices the database cannot store, archived items cannot be submitted on a purchase order, brand lock taken up front in the import, `%` and `_` searched literally, search finds Bangla category names, item list rows of 57-68 px.
   - Tests: `tests/test_phase2_product_master.py` (80). `tests/run_parallel.py` runs the suite in 4 groups on separate databases.
   - Known gaps: adding, correcting or removing a member of a variant group has an API but no screen; replaced photo files are not cleaned up; on a 1400 px screen the item list scrolls sideways to reach the row buttons; pickers load at most 200 items; VAT % and HS code are stored only.
-- **Phase 2 part 3 (units, step 2b-1) is done** on branch `phase-2/units` (not committed yet):
+- **Phase 2 part 3 (units, step 2b-1) is done** on branch `phase-2/units` (commit `63cb03c`):
   - Migration `b6f1d8a3c724` (phase 33): `item_units` (packs only), `inventory_items.whole_units_only`, "as typed" columns on nine line tables, stored `purchase_order_items.line_total` and `vendor_bill_lines.unreceived_excess_value`, `purchase_return_lines.vendor_bill_line_id`. The downgrade refuses once a pack line holds money that base quantity x base price does not give.
   - Orders, receipts, bills, purchase returns, quotations, invoices, quick sale, sales returns, transfers and recurring invoices accept `entry` (a pack as typed) or the old base fields. API: `/api/items/{id}/units`. Rules: `services/unit_service.py`.
   - Returns at the original price now add up to exactly what was billed or sold (before: 1,000 / 12 x 12 = 999.9996).
@@ -118,7 +118,39 @@ Last updated: 2026-12-26.
   - Tests: `test_document_posting_characterization.py` (exact journals of base-unit documents), `test_item_units.py`, `test_unit_review_fixes.py`, `test_concurrent_documents.py` (two sessions).
   - **Known limit, older than units:** WAC has 4 decimals, so stock value and the inventory account can differ by up to 0.00005 x quantity for each change of the average (100 pcs at 10.00 plus a carton of 12 at 1,000.00 gives 0.0044). `reconcile_general_ledger` shows it; do not loosen that check. The fix (post the rounding difference wherever WAC changes) is a separate change for the accountant to review.
   - The new fields are part of the idempotency hashes: a retry that spans the deployment gets a conflict. Deploy while quiet.
-- Alembic head `c7e2a4b9d835` (phase 33 review fixes; previous `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 4 (prices, step 2b-2) is done** on branch `phase-2/prices` (not committed yet):
+  - Migration `f3a9c5d7e214` (phase 34): `price_tiers` (retail, wholesale, dealer, corporate), `item_prices` (dated, per unit, tier and branch), `inventory_items.price_locked`, `recipients.price_tier_id`, minimum-price columns on quotation and invoice lines, grants for `prices:write` / `prices:manage`. It moves `selling_price` into `item_prices`, checks count and sum, then drops the column. BDT / ৳ is set only on a database that has never been used.
+  - The downgrade restores `selling_price` (today's head-office retail price of the base unit). It refuses when other prices, minimum price approvals or own price groups would be lost, unless run with `alembic -x drop_prices=yes`; older retail history is lost either way.
+  - API `/api/prices` (grid, bulk save, CSV export and import, history, resolve, item lock) and `/api/price-tiers`. Screen: Sales → Price List. Rules: `services/pricing_service.py` (reading, minimum) and `services/price_list_service.py` (writing).
+  - The minimum price is checked on quotations, invoices, quick sale, conversions and recurring drafts, and always again when an invoice is posted. It is today's minimum, for the customer's current price group, whatever the document date.
+  - A missing selling price is no longer replaced by the cost: the form stays empty and the backend answers 422. Items that had no selling price need one before they can be sold without typing a price.
+  - **Known limit:** a user without `costs:read` never sees the minimum, but can find it by trying prices.
+  - Review fixes (security and accounting):
+    - The size of a pack cannot change while the pack has its own price today or later (409). The price grid also sends the pack size it showed.
+    - A blank minimum takes the next one in the price order, up to the row's own price; 0 = no minimum. A line needs whole packs x the pack minimum + the pieces that are left x the piece minimum (or their share of the pack minimum, when higher).
+    - Migration `a8c2e6f4b917`: `item_prices.unit_factor` stores the pack size a price was made for. Prices and minimums are scaled from it, so an old carton price stays right after the size changes, and an old line of 12 is only a part of a carton of 120.
+    - Unlocking an item or a branch lists the branch prices below the head-office minimum. The price file has a `unit_factor` column; a row with an outdated size is refused.
+    - A pack smaller than the base unit gets no calculated price when rounding would move it by more than 1%.
+    - Minimums are not rounded per unit; the minimum of a line is rounded down to 4 decimals, and calculated prices are rounded up.
+    - Without `costs:read` a refusal names each item once, without lines or counts.
+    - An item without a price on an older document date takes today's price.
+    - Variants also copy the price lock and coming prices. Deleting a locked item, or one with more than its first price, needs `prices:manage`; the removed prices are in the audit log. The export refuses more rows than an import takes.
+  - **Known limit:** a flagged recurring draft shows its "below minimum" mark per line to everybody who may read invoices; the invoice screen uses it. The prices of these drafts come from the template, so they cannot be used to search for the minimum.
+  - **Known limit:** half a carton at the carton's list price is refused when that price is below the minimum of its pieces.
+  - **Known limit:** the sales form shows no minimum for an old line whose pack size is not the current one; the refusal names it.
+  - **Follow-up:** for very small units (1 mm of a km) an approval can survive a raised minimum, because the minimum stored on the line is rounded to 4 decimals.
+  - **Open (Phase 3):** a typed price on a sales return can refund more than was invoiced. Decide together with POS returns.
+  - **Open:** refused attempts to sell below the minimum are not in the audit log.
+  - **Open:** default document dates in the backend use the date of the server, not of Dhaka.
+  - **Note:** when a minimum goes up, older quotations and drafts below it are refused, also valid ones.
+  - **Note:** a seller can choose a wholesale customer to get the prices of that group.
+  - **Known limit:** the base unit of an item is also fixed once it has a price.
+  - **Known limit:** the warning list after a head-office change does not name branches whose carton price is calculated from their piece price. The sale itself is still refused below the minimum.
+  - **Known limit:** invoice drafts have no edit screen; the low-price mark on a draft shows the last check.
+  - Shipments (hidden module) take the retail price when they are created. Subscriptions create no sales lines. `sales:price_override` is not enforced before Phase 3.
+  - **Before deployment:** upgrade a restored copy of the real data and compare the number and sum of selling prices. The development data had none, so the move has only run on demo and test data. List the active items with an empty or zero price and give them one. Stop the application during the upgrade.
+  - Tests: `test_prices.py`, `test_concurrent_prices.py` (two sessions), `test_price_review_fixes.py`.
+- Alembic head `a8c2e6f4b917` (phase 34, pack size of prices; previous `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -131,7 +163,7 @@ Last updated: 2026-12-26.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 3 (product master, variants, units) are done; next is part 4, prices (step 2b-2: tiers, dated prices, minimum price guard, BDT defaults; `docs/ROADMAP.md` → 1.4 and "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) are done; next is part 5, reorder levels per branch (`docs/ROADMAP.md` → "Phase 2").
 
 From Phase 1:
 
@@ -149,13 +181,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-26, Phase 2 parts 1-3)
+## Verification baseline (2026-12-26, Phase 2 parts 1-4)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 156 source files |
-| `uv run python tests/run_parallel.py` | 343 passed, collected = executed = 343 |
+| `uv run mypy app` | Success, 162 source files |
+| `uv run python tests/run_parallel.py` | 421 passed, collected = executed = 421 |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

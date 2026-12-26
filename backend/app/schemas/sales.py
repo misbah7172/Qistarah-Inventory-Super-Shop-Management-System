@@ -26,6 +26,14 @@ class CustomerSummaryOut(BaseModel):
     open_ar_balance: Decimal
 
 
+class MinPriceOverrideFields(BaseModel):
+    """Sell below the minimum price (sales:min_price_override, with a reason). Covers the lines
+    of this request only; a changed line needs it again."""
+
+    allow_min_price_override: bool = False
+    min_price_override_reason: str | None = Field(default=None, max_length=500)
+
+
 class SalesLineInput(BaseModel):
     item_id: uuid.UUID
     description: str | None = Field(default=None, max_length=500)
@@ -46,7 +54,7 @@ class InvoiceLineInput(SalesLineInput):
     serial_numbers: list[str] = Field(default_factory=list)
 
 
-class QuotationCreateRequest(BaseModel):
+class QuotationCreateRequest(MinPriceOverrideFields):
     customer_id: uuid.UUID
     location_id: uuid.UUID | None = None
     quote_date: date | None = None
@@ -56,7 +64,7 @@ class QuotationCreateRequest(BaseModel):
     lines: list[SalesLineInput] = Field(min_length=1, max_length=200)
 
 
-class QuotationUpdateRequest(BaseModel):
+class QuotationUpdateRequest(MinPriceOverrideFields):
     customer_id: uuid.UUID | None = None
     location_id: uuid.UUID | None = None
     quote_date: date | None = None
@@ -67,7 +75,7 @@ class QuotationUpdateRequest(BaseModel):
     lines: list[SalesLineInput] | None = Field(default=None, min_length=1, max_length=200)
 
 
-class QuotationConvertRequest(BaseModel):
+class QuotationConvertRequest(MinPriceOverrideFields):
     location_id: uuid.UUID | None = None
     invoice_date: date | None = None
     due_date: date | None = None
@@ -94,6 +102,12 @@ class QuotationLineOut(BaseModel):
     line_subtotal: Decimal
     line_total: Decimal
     entry: UnitPriceOut | None = None
+    # Lowest allowed price per typed unit when it was last checked (null without costs:read).
+    min_price_snapshot: Decimal | None = None
+    min_price_overridden: bool = False
+    min_price_override_reason: str | None = None
+    # Below the minimum and not approved: posting will refuse it.
+    below_min_price: bool = False
 
 
 class QuotationOut(BaseModel):
@@ -107,6 +121,7 @@ class QuotationOut(BaseModel):
     customer_name: str
     location_id: uuid.UUID | None = None
     location_code: str | None = None
+    price_tier_id: uuid.UUID | None = None
     quote_date: date
     valid_until: date | None
     status: QuotationStatus | str
@@ -122,7 +137,7 @@ class QuotationOut(BaseModel):
     lines: list[QuotationLineOut] = Field(default_factory=list)
 
 
-class SalesInvoiceCreateRequest(BaseModel):
+class SalesInvoiceCreateRequest(MinPriceOverrideFields):
     customer_id: uuid.UUID
     location_id: uuid.UUID | None = None
     invoice_date: date | None = None
@@ -142,7 +157,7 @@ class SalesInvoiceFromShipmentLineOverride(BaseModel):
     description: str | None = Field(default=None, max_length=500)
 
 
-class SalesInvoiceFromShipmentRequest(BaseModel):
+class SalesInvoiceFromShipmentRequest(MinPriceOverrideFields):
     shipment_id: uuid.UUID
     customer_id: uuid.UUID | None = None
     invoice_date: date | None = None
@@ -154,7 +169,7 @@ class SalesInvoiceFromShipmentRequest(BaseModel):
     line_overrides: list[SalesInvoiceFromShipmentLineOverride] = Field(default_factory=list)
 
 
-class SalesInvoiceUpdateDraftRequest(BaseModel):
+class SalesInvoiceUpdateDraftRequest(MinPriceOverrideFields):
     customer_id: uuid.UUID | None = None
     location_id: uuid.UUID | None = None
     invoice_date: date | None = None
@@ -163,7 +178,7 @@ class SalesInvoiceUpdateDraftRequest(BaseModel):
     lines: list[InvoiceLineInput] | None = Field(default=None, min_length=1, max_length=200)
 
 
-class SalesInvoicePostRequest(BaseModel):
+class SalesInvoicePostRequest(MinPriceOverrideFields):
     allow_credit_limit_override: bool = False
     credit_limit_override_reason: str | None = Field(default=None, max_length=500)
 
@@ -194,6 +209,12 @@ class SalesInvoiceLineOut(BaseModel):
     line_subtotal: Decimal
     line_total: Decimal
     entry: UnitPriceOut | None = None
+    # Lowest allowed price per typed unit when it was last checked (null without costs:read).
+    min_price_snapshot: Decimal | None = None
+    min_price_overridden: bool = False
+    min_price_override_reason: str | None = None
+    # Below the minimum and not approved: posting will refuse it.
+    below_min_price: bool = False
     cogs_unit_cost: Decimal | None
     cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
@@ -225,6 +246,9 @@ class SalesInvoiceSummaryOut(BaseModel):
     balance_due: Decimal
     total_cogs: Decimal | None
     credit_limit_overridden: bool = False
+    price_tier_id: uuid.UUID | None = None
+    # A draft with a line below its minimum price and no approval.
+    below_min_price: bool = False
     journal_entry_id: uuid.UUID | None = None
     created_at: datetime
 
@@ -402,7 +426,7 @@ class ReceivablesReconciliationOut(BaseModel):
     is_sni_reconciled: bool
 
 
-class QuickSaleRequest(BaseModel):
+class QuickSaleRequest(MinPriceOverrideFields):
     """POS-style checkout: posted invoice + full payment in one atomic step."""
 
     customer_id: uuid.UUID | None = None  # None -> "Walk-in Customer"

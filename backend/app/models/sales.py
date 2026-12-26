@@ -33,6 +33,7 @@ from app.domain.enums import (
 from app.models.accounting import Account
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
+from app.models.price import APPROVAL_CHECK, MinimumPriceSnapshot
 from app.models.shipment import Recipient, Shipment, ShipmentItem
 from app.models.unit_entry import EnteredPrice, entry_checks
 
@@ -71,6 +72,10 @@ class Quotation(Base):
     )
     location_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("locations.id", ondelete="SET NULL"), nullable=True
+    )
+    # Price group of the customer when the document was last priced or posted.
+    price_tier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("price_tiers.id", ondelete="RESTRICT"), nullable=True
     )
     quote_date: Mapped[date] = mapped_column(Date, nullable=False)
     valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -117,7 +122,7 @@ class Quotation(Base):
     )
 
 
-class QuotationLine(EnteredPrice, Base):
+class QuotationLine(EnteredPrice, MinimumPriceSnapshot, Base):
     """Product or service line inside a Quotation."""
 
     __tablename__ = "quotation_lines"
@@ -131,6 +136,7 @@ class QuotationLine(EnteredPrice, Base):
         ),
         CheckConstraint("discount_amount >= 0", name="non_negative_quote_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_quote_line_total"),
+        CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
         *entry_checks("quantity", "entered_unit_price"),
     )
 
@@ -222,6 +228,10 @@ class SalesInvoice(Base):
     location_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
     )
+    # Price group of the customer when the document was last priced or posted.
+    price_tier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("price_tiers.id", ondelete="RESTRICT"), nullable=True
+    )
     invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(
@@ -303,7 +313,7 @@ class SalesInvoice(Base):
     )
 
 
-class SalesInvoiceLine(EnteredPrice, Base):
+class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
     """Product or service line inside a SalesInvoice capturing historical COGS cost."""
 
     __tablename__ = "sales_invoice_lines"
@@ -318,6 +328,7 @@ class SalesInvoiceLine(EnteredPrice, Base):
         CheckConstraint("discount_amount >= 0", name="non_negative_inv_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_inv_line_total"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_inv_line_qty_returned"),
+        CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
         *entry_checks("quantity", "entered_unit_price"),
     )
 

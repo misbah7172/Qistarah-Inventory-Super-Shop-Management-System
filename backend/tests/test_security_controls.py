@@ -917,7 +917,9 @@ def test_login_attempt_migration_converts_live_rows(
     _ = client
     user = make_user(db_session, username="convert", role="viewer")
     user_id = user.id
-    audit_before = len(db_session.scalars(select(AuditLog.id)).all())
+    # Later migrations audit the role permissions they take away and give back.
+    other_audits = select(AuditLog.id).where(AuditLog.action.not_like(r"role.system\_%"))
+    audit_before = len(db_session.scalars(other_audits).all())
     db_session.commit()
     db_session.close()
 
@@ -951,5 +953,5 @@ def test_login_attempt_migration_converts_live_rows(
     account = security.hash_login_identifier(f"user:{user_id}")
     typed = security.hash_login_identifier("name:some typed text")
     assert [tuple(r) for r in rows] == [("login", account), ("login", account), ("login", typed)]
-    assert len(db_session.scalars(select(AuditLog.id)).all()) == audit_before
+    assert len(db_session.scalars(other_audits).all()) == audit_before
     db_session.rollback()

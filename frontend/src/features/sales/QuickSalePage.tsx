@@ -33,8 +33,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { SaleError } from "@/features/sales/SaleError";
+import { ListPriceHint } from "@/features/sales/SalesLineEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { minPriceOverride, trimDecimal, useListPrices } from "@/lib/prices";
 import {
   baseQuantity,
   defaultUnit,
@@ -58,7 +61,8 @@ interface CartLine {
   item: ItemWithStock;
   /** Quantity and price in `unit`. */
   quantity: number;
-  unit_price: string;
+  /** Null: the price list decides. */
+  unit_price: string | null;
   unit: LineUnit;
   serials: string;
 }
@@ -81,7 +85,7 @@ export function QuickSalePage() {
   const canSell = hasPermission("sales:post");
 
   const [search, setSearch] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
+  const [draftCart, setCart] = useState<CartLine[]>([]);
   const [customerId, setCustomerId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [method, setMethod] = useState<PayMethod>("cash");
@@ -128,6 +132,17 @@ export function QuickSalePage() {
     (a) => a.is_active && a.account_subtype === "cash_bank"
   );
 
+  const prices = useListPrices(
+    [...matches.map((i) => i.id), ...draftCart.map((l) => l.item.id)],
+    { customerId }
+  );
+  const cart = draftCart.map((l) =>
+    l.unit_price === null
+      ? { ...l, unit_price: trimDecimal(prices.find(l.item.id, l.unit)?.price) || null }
+      : l
+  );
+  const missingPrices = cart.filter((l) => !l.unit_price?.trim());
+
   const addItem = (item: ItemWithStock) => {
     setCart((c) => {
       const idx = c.findIndex((l) => l.item.id === item.id);
@@ -135,8 +150,7 @@ export function QuickSalePage() {
         return c.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
       }
       const unit = defaultUnit(item.units, "sell");
-      const unit_price = priceInUnit(item.selling_price ?? "0", null, unit);
-      return [...c, { item, quantity: 1, unit_price, unit, serials: "" }];
+      return [...c, { item, quantity: 1, unit_price: null, unit, serials: "" }];
     });
     setSearch("");
     setScanError("");
@@ -166,8 +180,8 @@ export function QuickSalePage() {
       l.serials.split(/[\s,;]+/).filter(Boolean).length !== baseQuantity(l.quantity, l.unit)
   );
 
-  const saleMut = useMutation<QuickSaleOut, ApiError>({
-    mutationFn: () =>
+  const saleMut = useMutation<QuickSaleOut, ApiError, string | undefined>({
+    mutationFn: (reason) =>
       apiRequest<QuickSaleOut>("/sales/quick-sale", {
         method: "POST",
         headers: { "Idempotency-Key": saleKey },
@@ -178,10 +192,11 @@ export function QuickSalePage() {
           deposit_account_id: depositId || null,
           amount_tendered: tendered || null,
           reference_number: reference.trim() || null,
+          ...minPriceOverride(reason),
           lines: cart.map((l) => ({
             item_id: l.item.id,
             ...lineFields(
-              { unit: l.unit, quantity: String(l.quantity), price: l.unit_price || "0" },
+              { unit: l.unit, quantity: String(l.quantity), price: l.unit_price?.trim() || undefined },
               { quantity: "quantity", price: "unit_price" }
             ),
             serial_numbers: l.item.is_serialized
@@ -207,6 +222,8 @@ export function QuickSalePage() {
     canSell &&
     cart.length > 0 &&
     total > 0 &&
+    missingPrices.length === 0 &&
+    !prices.pending &&
     serialProblems.length === 0 &&
     (tenderedNum === null || tenderedNum >= total) &&
     !saleMut.isPending;
@@ -265,7 +282,13 @@ export function QuickSalePage() {
                     <div className="truncate font-medium">{i.name}</div>
                     <div className="truncate font-mono text-xs text-muted-foreground">{i.sku}</div>
                     <div className="mt-1 flex items-center justify-between">
-                      <span>{money(i.selling_price ?? "0")}</span>
+                      <span>
+                        {prices.find(i.id, null)?.price
+                          ? money(prices.find(i.id, null)?.price ?? "")
+                          : prices.pending
+                            ? "..."
+                            : "No price"}
+                      </span>
                       <span className="text-xs text-muted-foreground">
                         {i.item_type === "service" ? "service" : `${Number(i.total_available)} avail`}
                       </span>
@@ -285,7 +308,7 @@ export function QuickSalePage() {
                 <TableRow>
                   <TableHead>Item</TableHead>
                   <TableHead className="w-36 text-center">Qty</TableHead>
-                  <TableHead className="w-32">Price</TableHead>
+                  <TableHead className="w-32">Price (incl. VAT)</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
                   <TableHead className="w-10" />
                 </TableRow>
@@ -351,7 +374,10 @@ export function QuickSalePage() {
                         onChange={(unit) =>
                           updateLine(idx, {
                             unit,
-                            unit_price: priceInUnit(l.unit_price, l.unit, unit),
+                            unit_price:
+                              draftCart[idx].unit_price === null
+                                ? null
+                                : priceInUnit(l.unit_price, l.unit, unit),
                           })
                         }
                       />
@@ -360,8 +386,17 @@ export function QuickSalePage() {
                       <Input
                         className="h-8"
                         inputMode="decimal"
-                        value={l.unit_price}
+                        value={l.unit_price ?? ""}
+                        placeholder={prices.pending ? "..." : "Enter price"}
                         onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
+                      />
+                      <ListPriceHint
+                        listed={prices.find(l.item.id, l.unit)}
+                        price={l.unit_price}
+                        quantity={String(l.quantity)}
+                        typed={draftCart[idx].unit_price !== null}
+                        symbol={symbol}
+                        onUse={() => updateLine(idx, { unit_price: null })}
                       />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
@@ -476,11 +511,20 @@ export function QuickSalePage() {
                 {serialProblems.map((l) => l.item.sku).join(", ")}
               </Alert>
             )}
-            {saleMut.isError && <Alert variant="destructive">{saleMut.error.message}</Alert>}
+            {missingPrices.length > 0 && !prices.pending && (
+              <Alert variant="destructive">
+                Enter a price for: {missingPrices.map((l) => l.item.sku).join(", ")}
+              </Alert>
+            )}
+            <SaleError
+              error={saleMut.error}
+              pending={saleMut.isPending || !canCheckout}
+              onApprove={saleMut.mutate}
+            />
             <Button
               className="h-12 w-full text-base"
               disabled={!canCheckout}
-              onClick={() => saleMut.mutate()}
+              onClick={() => saleMut.mutate(undefined)}
             >
               {saleMut.isPending ? "Processing…" : `Complete sale ${total ? money(total) : ""}`}
             </Button>

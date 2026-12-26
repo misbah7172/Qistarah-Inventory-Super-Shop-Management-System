@@ -40,6 +40,7 @@ from app.services.idempotency_service import (
     store_idempotency_result,
 )
 from app.services.inventory_service import quantize_cost
+from app.services.price_list_service import add_first_prices, copy_central_prices
 
 IDEMPOTENCY_SCOPE = "item_variant_generate"
 SKU_MAX = 64
@@ -306,11 +307,6 @@ def _clone_item(
         ],
         min_stock_threshold=source.min_stock_threshold,
         unit_cost=quantize_cost(row.unit_cost or Decimal("0")),
-        selling_price=(
-            row.selling_price
-            if "selling_price" in row.model_fields_set
-            else source.selling_price
-        ),
         hs_code=source.hs_code,
         vat_rate=source.vat_rate,
         is_serialized=source.is_serialized,
@@ -447,6 +443,24 @@ def generate_variants(
     ]
     db.add_all(created)
     db.flush()
+    # A row without its own price copies the whole price list of the source.
+    same_price = [
+        "selling_price" not in row.model_fields_set or row.selling_price == source.selling_price
+        for row in payload.variants
+    ]
+    copy_central_prices(
+        db, source, [i for i, same in zip(created, same_price, strict=True) if same],
+        actor_id=actor_id,
+    )
+    add_first_prices(
+        db,
+        {
+            item.id: row.selling_price
+            for item, row, same in zip(created, payload.variants, same_price, strict=True)
+            if not same
+        },
+        actor_id=actor_id,
+    )
     record_audit(
         db,
         actor_id=actor_id,

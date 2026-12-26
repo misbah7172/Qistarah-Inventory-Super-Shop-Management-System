@@ -56,6 +56,7 @@ from app.services.inventory_service import (
     validate_quantity_for_item,
     validate_received_serials,
 )
+from app.services.price_list_service import add_first_prices
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import add_allowed_unit, get_system_settings
 
@@ -228,6 +229,7 @@ def import_products_csv(
 
     seen_skus: set[str] = set()
     created_items: list[InventoryItem] = []
+    selling_prices: list[Decimal | None] = []
 
     for idx, r in enumerate(rows, start=2):
         sku = r.get("sku", "").strip()
@@ -313,13 +315,13 @@ def import_products_csv(
             unit_of_measure=unit,
             min_stock_threshold=min_thresh,
             unit_cost=unit_cost,
-            selling_price=selling_price,
             is_serialized=is_serialized,
             description=r.get("description") or None,
             notes=r.get("notes") or None,
         )
         db.add(item)
         created_items.append(item)
+        selling_prices.append(selling_price)
 
     batch_code = next_sequence_codes(db, prefix="IMP-PROD", count=1, width=5)[0]
     actor = db.get(User, actor_id)
@@ -335,6 +337,11 @@ def import_products_csv(
     )
     db.add(batch)
     db.flush()
+    add_first_prices(
+        db,
+        {i.id: price for i, price in zip(created_items, selling_prices, strict=True)},
+        actor_id=actor_id,
+    )
     record_audit(
         db,
         actor_id=actor_id,

@@ -480,7 +480,7 @@ export function ItemDetailPage() {
               <span className="font-mono">{item.part_number ?? "—"}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Selling Price</span>
+              <span className="text-muted-foreground">Retail Price (incl. VAT)</span>
               <span className="font-mono">
                 {item.selling_price ? formatCurrency(item.selling_price, symbol) : "—"}
               </span>

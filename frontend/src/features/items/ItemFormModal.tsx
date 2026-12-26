@@ -48,6 +48,7 @@ import {
 } from "@/features/items/PackUnitsEditor";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { trimDecimal } from "@/lib/prices";
 import type { QrItemPrefill } from "@/lib/qrItemParser";
 import {
   PRODUCT_SPEC_PRESETS,
@@ -206,6 +207,9 @@ export function ItemFormModal({
   const canWriteBoms = hasPermission("boms:write");
   // Without costs:read the cost field is hidden and never sent (the API would answer 403).
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
+  // The first price comes with the item; later the head-office price needs prices:manage.
+  const canEditPrice = !existingItem || hasPermission("prices:manage");
+  const startPrice = trimDecimal(existingItem?.selling_price);
   const cloneSource = !existingItem ? (cloneFromItem ?? null) : null;
 
   const categoriesQuery = useQuery({
@@ -395,7 +399,7 @@ export function ItemFormModal({
           unit_of_measure: existingItem.unit_of_measure,
           min_stock_threshold: existingItem.min_stock_threshold,
           unit_cost: existingItem.unit_cost ?? "0",
-          selling_price: existingItem.selling_price ?? "",
+          selling_price: trimDecimal(existingItem.selling_price),
           is_serialized: existingItem.is_serialized,
           is_recurring: existingItem.is_recurring ?? false,
           billing_period_months: String(existingItem.billing_period_months ?? 12),
@@ -426,7 +430,7 @@ export function ItemFormModal({
           unit_of_measure: cloneFromItem.unit_of_measure,
           min_stock_threshold: cloneFromItem.min_stock_threshold,
           unit_cost: cloneFromItem.unit_cost ?? "0",
-          selling_price: cloneFromItem.selling_price ?? "",
+          selling_price: trimDecimal(cloneFromItem.selling_price),
           is_serialized: cloneFromItem.is_serialized,
           is_recurring: cloneFromItem.is_recurring ?? false,
           billing_period_months: String(cloneFromItem.billing_period_months ?? 12),
@@ -635,7 +639,10 @@ export function ItemFormModal({
             ...(canSeeCosts
               ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
               : {}),
-            selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
+            // Only when changed here: somebody may have changed the price list meanwhile.
+            ...(canEditPrice && (values.selling_price ?? "").trim() !== startPrice
+              ? { selling_price: (values.selling_price ?? "").trim() || null }
+              : {}),
             is_serialized: values.is_serialized,
             is_recurring: existingItem.item_type === "service" ? values.is_recurring : false,
             billing_period_months:
@@ -1307,7 +1314,9 @@ export function ItemFormModal({
             )}
             <div className="space-y-1.5">
               <Label htmlFor="selling_price">
-                {isService ? "Service Price / Rate (optional)" : "Selling Price (optional)"}
+                {isService
+                  ? "Service Price / Rate, incl. VAT (optional)"
+                  : "Retail Price, incl. VAT (optional)"}
               </Label>
               <Input
                 id="selling_price"
@@ -1315,8 +1324,17 @@ export function ItemFormModal({
                 min="0"
                 step="any"
                 placeholder="0.00"
+                readOnly={!canEditPrice}
+                className={canEditPrice ? undefined : "bg-muted"}
                 {...register("selling_price")}
               />
+              {existingItem && (
+                <p className="text-xs text-muted-foreground">
+                  {canEditPrice
+                    ? "Head-office price from today. More prices: Price List."
+                    : "Only head office can change this. Branch prices: Price List."}
+                </p>
+              )}
               {errors.selling_price && (
                 <p className="text-xs text-destructive">{errors.selling_price.message}</p>
               )}

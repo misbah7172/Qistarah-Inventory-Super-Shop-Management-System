@@ -31,6 +31,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Store,
+  Tags,
   Truck,
   Undo2,
   UserCheck,
@@ -122,6 +123,7 @@ const NAV_GROUPS: NavGroup[] = [
     icon: ShoppingBag,
     items: [
       { to: "/customers", label: "Customers", icon: UserCheck, permissions: ["sales:read"] },
+      { to: "/prices", label: "Price List", icon: Tags, permissions: ["items:read"] },
       { to: "/quick-sale", label: "Quick Sale", icon: ShoppingBag, permissions: ["sales:post"] },
       { to: "/quotations", label: "Quotations", icon: FileText, permissions: ["sales:read"] },
       { to: "/invoices", label: "Sales Invoices", icon: ReceiptText, permissions: ["sales:read"] },

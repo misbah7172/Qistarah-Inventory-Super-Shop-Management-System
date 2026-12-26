@@ -31,6 +31,8 @@ from app.api.manufacturing import router as manufacturing_router
 from app.api.movements import router as movements_router
 from app.api.opening_import import router as opening_import_router
 from app.api.payables import router as payables_router
+from app.api.prices import router as prices_router
+from app.api.prices import tiers_router as price_tiers_router
 from app.api.purchase_orders import router as purchase_orders_router
 from app.api.recipients import router as recipients_router
 from app.api.recurring import router as recurring_router
@@ -123,6 +125,8 @@ def create_app() -> FastAPI:
     app.include_router(locations_router, prefix="/api")
     app.include_router(items_router, prefix="/api")
     app.include_router(variant_groups_router, prefix="/api")
+    app.include_router(prices_router, prefix="/api")
+    app.include_router(price_tiers_router, prefix="/api")
     app.include_router(inventory_router, prefix="/api")
     app.include_router(manufacturing_router, prefix="/api")
     app.include_router(assemblies_router, prefix="/api")

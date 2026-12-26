@@ -59,7 +59,11 @@ class Recipient(Base):
     )
     credit_limit: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
     default_currency: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="USD", server_default="USD"
+        String(8), nullable=False, default="BDT", server_default="BDT"
+    )
+    # Price group; NULL = retail.
+    price_tier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("price_tiers.id", ondelete="RESTRICT"), nullable=True
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

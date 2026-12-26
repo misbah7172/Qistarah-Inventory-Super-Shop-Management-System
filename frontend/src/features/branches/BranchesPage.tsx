@@ -25,8 +25,9 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTH_QUERY_KEY, useAuth } from "@/features/auth/useAuth";
+import { PriceConflicts } from "@/features/prices/PriceDialogs";
 import { ApiError, apiRequest } from "@/lib/api";
-import type { Branch, User, UserBranchAssignment } from "@/types/api";
+import type { Branch, PriceConflictList, User, UserBranchAssignment } from "@/types/api";
 
 const BRANCHES_KEY = ["branches", "all"] as const;
 
@@ -108,7 +109,7 @@ export function BranchesPage() {
     setFormOpen(true);
   };
 
-  const saveMut = useMutation<Branch, ApiError>({
+  const saveMut = useMutation<Branch & Partial<PriceConflictList>, ApiError>({
     mutationFn: () => {
       const body: Record<string, unknown> = {
         code: form.code.trim(),
@@ -139,6 +140,9 @@ export function BranchesPage() {
   });
 
   const rows = branchesQuery.data ?? [];
+  const unlocked = saveMut.data?.conflicts
+    ? { conflicts: saveMut.data.conflicts, other_conflicts: saveMut.data.other_conflicts ?? 0 }
+    : null;
   const editingHeadOffice = editing?.is_head_office ?? false;
 
   return (
@@ -156,6 +160,12 @@ export function BranchesPage() {
         )}
       </div>
 
+      {unlocked && unlocked.conflicts.length + unlocked.other_conflicts > 0 && (
+        <Alert>
+          The branch is saved.
+          <PriceConflicts result={unlocked} />
+        </Alert>
+      )}
       {branchesQuery.isError && <Alert variant="destructive">{branchesQuery.error.message}</Alert>}
 
       <Card>

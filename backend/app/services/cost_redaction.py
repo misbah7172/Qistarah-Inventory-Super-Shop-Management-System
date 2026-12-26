@@ -99,6 +99,17 @@ INVENTORY_COST_FIELDS: frozenset[str] = frozenset(
         "price_variance_amount",
         "inventory_reval_amount",
         "inventory_unit_cost",
+        # minimum selling prices: close to the cost (phase 34). The reason is free text that
+        # may quote the minimum.
+        "min_price",
+        "min_price_snapshot",
+        "min_price_override_reason",
+        "expected_min_price",
+        "central_min_price",
+        "old_min_price",
+        "min_price_part",
+        "min_line_total",
+        "effective_min_price",
     }
 )
 

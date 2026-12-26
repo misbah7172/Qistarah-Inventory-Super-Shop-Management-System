@@ -39,6 +39,10 @@ LATER_SEED_MIGRATIONS = [
     / "alembic"
     / "versions"
     / "b7e4f2a9c351_phase29_cost_bearing_permissions.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "f3a9c5d7e214_phase34_prices.py",
 ]
 
 

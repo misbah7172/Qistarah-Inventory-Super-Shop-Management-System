@@ -17,6 +17,7 @@ from app.domain.enums import (
     LocationType,
     PurchaseOrderStatus,
 )
+from app.domain.permissions import PermissionHolder
 from app.domain.text import clean_text, match_key
 from app.models.branch import Branch
 from app.models.catalogue import Brand, Category, InventoryItem, Location
@@ -42,6 +43,12 @@ from app.schemas.units import ItemUnitOut
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
 from app.services.brand_service import resolve_brand
+from app.services.price_list_service import (
+    add_first_prices,
+    lock_price_list,
+    remove_item_prices,
+    set_central_retail_price,
+)
 from app.services.unit_service import (
     assert_base_unit_can_change,
     assert_can_be_whole,
@@ -470,7 +477,6 @@ def create_item(
         ),
         min_stock_threshold=payload.min_stock_threshold,
         unit_cost=payload.unit_cost,
-        selling_price=payload.selling_price,
         hs_code=payload.hs_code,
         vat_rate=payload.vat_rate,
         is_serialized=is_serialized,
@@ -527,6 +533,7 @@ def create_item(
 
     db.add(item)
     db.flush()
+    add_first_prices(db, {item.id: payload.selling_price}, actor_id=actor_id)
 
     if validated_bom_lines:
         from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
@@ -630,8 +637,11 @@ def update_item(
     payload: ItemUpdateRequest,
     *,
     actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
     can_create_brand: bool = False,
 ) -> ItemOut:
+    """Change a catalogue item. Its ``selling_price`` is the head-office retail price: another
+    value needs ``prices:manage`` and applies from today."""
     item = db.scalar(
         select(InventoryItem)
         .options(joinedload(InventoryItem.category))
@@ -658,7 +668,9 @@ def update_item(
             actor_id=actor_id,
             current_brand_id=item.brand_id,
         )
-    # Lock order: SKU, category, brand, item row, units.
+    # Lock order: SKU, category, brand, price list, item row, units.
+    if "selling_price" in payload.model_fields_set:
+        lock_price_list(db)
     lock_item(db, item_id)
 
     brand_name = item.brand
@@ -715,8 +727,13 @@ def update_item(
         item.min_stock_threshold = payload.min_stock_threshold
     if payload.unit_cost is not None:
         item.unit_cost = payload.unit_cost
-    if "selling_price" in payload.model_fields_set:
-        item.selling_price = payload.selling_price
+    if (
+        "selling_price" in payload.model_fields_set
+        and payload.selling_price != item.selling_price
+    ):
+        set_central_retail_price(
+            db, item, payload.selling_price, actor_id=actor_id, actor_role=actor_role
+        )
     if (
         payload.is_serialized is not None
         and item.item_type != ItemType.SERVICE.value
@@ -1093,6 +1110,7 @@ def to_item_out(item: InventoryItem) -> ItemOut:
         min_stock_threshold=item.min_stock_threshold,
         unit_cost=item.unit_cost,
         selling_price=item.selling_price,
+        price_locked=item.price_locked,
         is_serialized=item.is_serialized,
         is_recurring=item.is_recurring,
         billing_period_months=item.billing_period_months,
@@ -1248,7 +1266,12 @@ def delete_location(
 
 
 def delete_item(
-    db: Session, item_id: uuid.UUID, *, actor_id: uuid.UUID, force: bool = False
+    db: Session,
+    item_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
+    force: bool = False,
 ) -> None:
     """Hard-delete an unreferenced item, or (when force=True) purge non-active history."""
     from app.models.accounting import JournalLine
@@ -1266,9 +1289,7 @@ def delete_item(
     from app.models.shipment import Shipment, ShipmentItem, ShipmentReturnItem, ShipmentSerial
     from app.models.stock_adjustment import StockAdjustmentLine
 
-    item = db.get(InventoryItem, item_id)
-    if item is None:
-        raise NotFoundError("Inventory item not found")
+    item = lock_item(db, item_id)
 
     if not force:
         reasons: list[str] = []
@@ -1346,6 +1367,7 @@ def delete_item(
 
         sku = item.sku
         db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
+        removed_prices = remove_item_prices(db, item, actor_role=actor_role)
         db.delete(item)
         record_audit(
             db,
@@ -1353,7 +1375,7 @@ def delete_item(
             action="item.delete",
             entity_type="inventory_item",
             entity_id=str(item_id),
-            details={"sku": sku},
+            details={"sku": sku, "prices": removed_prices},
         )
         db.commit()
         return
@@ -1524,6 +1546,7 @@ def delete_item(
     db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
 
     sku = item.sku
+    removed_prices = remove_item_prices(db, item, actor_role=actor_role)
     db.delete(item)
     record_audit(
         db,
@@ -1531,7 +1554,7 @@ def delete_item(
         action="item.force_delete",
         entity_type="inventory_item",
         entity_id=str(item_id),
-        details={"sku": sku},
+        details={"sku": sku, "prices": removed_prices},
     )
     db.commit()
 

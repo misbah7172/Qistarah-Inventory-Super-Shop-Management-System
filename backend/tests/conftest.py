@@ -161,13 +161,16 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "stock_transfer_receipt_lines, stock_transfer_receipts, "
                 "stock_transfer_lines, stock_transfers, "
                 "stock_adjustment_lines, stock_adjustments, "
-                "stock_movements, inventory_balances, item_units, inventory_items, "
+                "stock_movements, inventory_balances, item_prices, item_units, inventory_items, "
                 "categories, brands, item_variant_groups, item_images, "
                 "audit_logs, user_sessions, login_attempts, users, "
                 "role_permissions, roles "
                 "RESTART IDENTITY CASCADE"
             )
         )
+        # Keep the four seeded price groups.
+        session.execute(text("DELETE FROM price_tiers WHERE NOT is_system"))
+        session.execute(text("UPDATE price_tiers SET is_active = true, name = initcap(code)"))
         session.execute(text("UPDATE accounts SET parent_id = NULL"))
         session.execute(text("DELETE FROM accounts"))
         # Ensure any custom non-MAIN test locations are removed while keeping seeded MAIN.

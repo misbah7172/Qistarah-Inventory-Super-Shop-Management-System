@@ -45,6 +45,7 @@ from app.models.payables import (
     VendorPayment,
     VendorPaymentAllocation,
 )
+from app.models.price import ItemPrice, PriceTier
 from app.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
@@ -119,6 +120,7 @@ __all__ = [
     "InventoryBalance",
     "InventoryItem",
     "ItemImage",
+    "ItemPrice",
     "ItemUnit",
     "ItemVariantGroup",
     "JournalEntry",
@@ -126,6 +128,7 @@ __all__ = [
     "Location",
     "LoginAttempt",
     "OpeningImportBatch",
+    "PriceTier",
     "PurchaseOrder",
     "PurchaseOrderItem",
     "PurchaseOrderReceipt",

@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 
-def _clean_unit_code(value: str) -> str:
+def clean_unit_code(value: str) -> str:
     code = " ".join(value.split()).lower()
     if not code or any(ord(ch) < 32 for ch in code):
         raise ValueError("Enter a unit name such as 'carton'")
@@ -17,7 +17,7 @@ def _clean_unit_code(value: str) -> str:
     return code
 
 
-UnitCode = Annotated[str, Field(min_length=1, max_length=24), AfterValidator(_clean_unit_code)]
+UnitCode = Annotated[str, Field(min_length=1, max_length=24), AfterValidator(clean_unit_code)]
 UnitMoney = Annotated[Decimal, Field(ge=0, lt=10**10)]  # numeric(14, 4)
 UnitFactor = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=6)]
 

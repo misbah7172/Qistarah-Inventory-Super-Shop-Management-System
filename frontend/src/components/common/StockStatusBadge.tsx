@@ -69,7 +69,7 @@ export function formatNumber(value: string | number): string {
 
 export function formatCurrency(
   value: string | number | null | undefined,
-  symbol = "$"
+  symbol = "৳"
 ): string {
   if (value === null || value === undefined || value === "") return "—";
   const num = typeof value === "number" ? value : Number(value);

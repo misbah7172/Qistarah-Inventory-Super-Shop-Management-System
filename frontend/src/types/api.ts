@@ -211,7 +211,9 @@ export interface InventoryItem {
   units: ItemUnit[];
   min_stock_threshold: string;
   unit_cost: string | null;
+  /** Today's head-office retail price per base unit, VAT included. */
   selling_price: string | null;
+  price_locked: boolean;
   is_serialized: boolean;
   is_recurring: boolean;
   billing_period_months: number | null;
@@ -793,6 +795,8 @@ export interface Recipient {
   payment_terms_days: number;
   credit_limit: string | null;
   default_currency: string;
+  /** Price group; null = retail. */
+  price_tier_id: string | null;
   notes: string | null;
   is_archived: boolean;
   created_at: string;
@@ -1611,6 +1615,11 @@ export interface QuotationLineOut {
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
+  /** Lowest allowed price per typed unit; null without `costs:read`. */
+  min_price_snapshot: string | null;
+  min_price_overridden: boolean;
+  min_price_override_reason: string | null;
+  below_min_price: boolean;
 }
 
 export interface QuotationOut {
@@ -1622,6 +1631,7 @@ export interface QuotationOut {
   customer_name: string;
   location_id: string | null;
   location_code: string | null;
+  price_tier_id: string | null;
   quote_date: string;
   valid_until: string | null;
   status: QuotationStatus;
@@ -1658,6 +1668,11 @@ export interface SalesInvoiceLineOut {
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
+  /** Lowest allowed price per typed unit; null without `costs:read`. */
+  min_price_snapshot: string | null;
+  min_price_overridden: boolean;
+  min_price_override_reason: string | null;
+  below_min_price: boolean;
   cogs_unit_cost: string | null;
   cogs_total: string | null;
   serial_numbers: string[];
@@ -1687,6 +1702,9 @@ export interface SalesInvoiceSummary {
   balance_due: string;
   total_cogs: string | null;
   credit_limit_overridden: boolean;
+  price_tier_id: string | null;
+  /** A draft that cannot be posted: a line is below its minimum price. */
+  below_min_price: boolean;
   journal_entry_id: string | null;
   created_at: string;
 }
@@ -2282,4 +2300,120 @@ export interface FolderMonth {
   period: string;
   vendors: FolderParty[];
   clients: FolderParty[];
+}
+
+export interface PriceTier {
+  id: string;
+  code: string;
+  name: string;
+  name_bn: string | null;
+  is_system: boolean;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export type PriceSource = "branch" | "head_office";
+
+/** One unit of an item for the chosen price group, branch and day. */
+export interface PriceCell {
+  unit_code: string;
+  is_base_unit: boolean;
+  unit_factor: string;
+  is_active: boolean;
+  own_price: string | null;
+  min_price: string | null;
+  effective_from: string | null;
+  next_price: string | null;
+  next_from: string | null;
+  /** What a sale would use. */
+  price: string | null;
+  calculated: boolean;
+  source: PriceSource | null;
+  source_tier_id: string | null;
+  central_price: string | null;
+  /** The minimum a sale must reach, also when the field is blank. */
+  effective_min_price: string | null;
+}
+
+export interface PriceItem {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  unit_of_measure: string;
+  price_locked: boolean;
+  branch_prices_locked: boolean;
+  units: PriceCell[];
+}
+
+/** A branch price below the head-office minimum. */
+export interface PriceConflict {
+  branch_code: string;
+  sku: string;
+  unit_code: string;
+  tier_code: string;
+  price: string;
+  central_min_price: string | null;
+}
+
+export interface PriceConflictList {
+  conflicts: PriceConflict[];
+  /** In branches the user cannot open. */
+  other_conflicts: number;
+}
+
+export interface PriceSaveResult extends PriceConflictList {
+  changed: number;
+  unchanged: number;
+}
+
+export interface PriceImportResult extends PriceSaveResult {
+  rows: number;
+  errors: { row: number; sku: string; message: string }[];
+  changes: {
+    row: number;
+    sku: string;
+    unit_code: string;
+    /** Pack size; null for the base unit. */
+    unit_factor: string | null;
+    base_unit: string;
+    tier_code: string;
+    branch_code: string | null;
+    effective_from: string;
+    old_price: string | null;
+    price: string | null;
+    old_min_price: string | null;
+    min_price: string | null;
+  }[];
+}
+
+export interface PriceHistoryRow {
+  id: string;
+  unit_code: string;
+  /** Pack size the price was made for; null for the base unit. */
+  unit_factor: string | null;
+  tier_id: string;
+  tier_name: string;
+  branch_id: string | null;
+  branch_code: string | null;
+  price: string | null;
+  min_price: string | null;
+  effective_from: string;
+  created_by_username: string | null;
+  updated_at: string;
+}
+
+export interface ResolvedPrice {
+  item_id: string;
+  unit_code: string;
+  is_base_unit: boolean;
+  unit_factor: string;
+  /** Null: no selling price, the user types one. */
+  price: string | null;
+  calculated: boolean;
+  source: PriceSource | null;
+  /** For whole packs. */
+  min_price: string | null;
+  /** Packs only: rate for the part of a pack in a quantity like 1.5. */
+  min_price_part: string | null;
 }

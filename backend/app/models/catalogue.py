@@ -18,14 +18,19 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.engine.default import DefaultExecutionContext
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.database import Base
 from app.domain.enums import ItemStatus, LocationType
+from app.domain.pricing import RETAIL_TIER_ID, business_today_sql
+from app.models.price import ItemPrice
 
 
 def utcnow() -> datetime:
@@ -196,6 +201,8 @@ class ItemUnit(Base):
     __tablename__ = "item_units"
     __table_args__ = (
         UniqueConstraint("item_id", "unit_code", name="uq_item_units_item_code"),
+        # Target of the item_prices foreign key.
+        UniqueConstraint("id", "item_id", name="uq_item_units_id_item"),
         CheckConstraint("factor_to_base > 0 AND factor_to_base <> 1", name="factor"),
         CheckConstraint("unit_code = lower(unit_code) AND unit_code <> ''", name="unit_code"),
         CheckConstraint(
@@ -324,7 +331,25 @@ class InventoryItem(Base):
     unit_cost: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
-    selling_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    # Head office only: branch prices of this item are ignored and cannot be set.
+    price_locked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # Read it as ``selling_price``.
+    _retail_price: Mapped[Decimal | None] = column_property(
+        select(ItemPrice.price)
+        .where(
+            ItemPrice.item_id == id,
+            ItemPrice.tier_id == RETAIL_TIER_ID,
+            ItemPrice.item_unit_id.is_(None),
+            ItemPrice.branch_id.is_(None),
+            ItemPrice.effective_from <= business_today_sql(),
+        )
+        .order_by(ItemPrice.effective_from.desc())
+        .limit(1)
+        .correlate_except(ItemPrice)
+        .scalar_subquery()
+    )
     # Stored and shown only: no sales, purchasing or posting code reads these two yet.
     hs_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     vat_rate: Mapped[Decimal] = mapped_column(
@@ -370,6 +395,18 @@ class InventoryItem(Base):
     units: Mapped[list[ItemUnit]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True, order_by=ItemUnit.unit_code
     )
+
+    @hybrid_property
+    def selling_price(self) -> Decimal | None:
+        """Today's head-office retail price of the base unit, from the price list (read-only:
+        assigning it or passing it to the constructor raises AttributeError). Write prices
+        with ``pricing_service``."""
+        return self._retail_price
+
+    @selling_price.inplace.expression
+    @classmethod
+    def _selling_price_expression(cls) -> ColumnElement[Decimal | None]:
+        return cls._retail_price.expression
 
     @property
     def brand(self) -> str | None:

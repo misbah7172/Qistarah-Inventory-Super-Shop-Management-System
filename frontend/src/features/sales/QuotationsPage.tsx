@@ -6,7 +6,6 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect, PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
-import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -33,13 +32,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import {
   SalesLineEditor,
+  hasMissingPrice,
   newSalesLine,
   salesLineBody,
   savedSalesLine,
+  withListPrices,
   type SalesDraftLine,
 } from "@/features/sales/SalesLineEditor";
+import { SaleError } from "@/features/sales/SaleError";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { businessToday, minPriceOverride, useListPrices } from "@/lib/prices";
 import type {
   CustomerSummary,
   ItemWithStock,
@@ -85,11 +88,17 @@ export function QuotationsPage() {
 
   const [customerId, setCustomerId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [quoteDate, setQuoteDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [quoteDate, setQuoteDate] = useState(() => businessToday());
   const [validUntil, setValidUntil] = useState("");
   const [terms, setTerms] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<SalesDraftLine[]>([]);
+
+  const prices = useListPrices(
+    lines.map((l) => l.item_id),
+    { customerId, onDate: quoteDate, enabled: formOpen }
+  );
+  const pricedLines = withListPrices(lines, prices);
 
   const quotesQuery = useQuery({
     queryKey: ["sales", "quotations", statusFilter],
@@ -117,10 +126,11 @@ export function QuotationsPage() {
   const allItems = itemsQuery.data?.items ?? [];
 
   const openCreate = (presetCustomerId = "") => {
+    saveMut.reset();
     setEditing(null);
     setCustomerId(presetCustomerId);
     setLocationId(locationsQuery.data?.[0]?.id ?? "");
-    setQuoteDate(new Date().toISOString().slice(0, 10));
+    setQuoteDate(businessToday());
     setValidUntil("");
     setTerms("");
     setNotes("");
@@ -138,6 +148,7 @@ export function QuotationsPage() {
   }, [searchParams]);
 
   const openEdit = (q: QuotationOut) => {
+    saveMut.reset();
     setEditing(q);
     setCustomerId(q.customer_id);
     setLocationId(q.location_id ?? locationsQuery.data?.[0]?.id ?? "");
@@ -156,8 +167,8 @@ export function QuotationsPage() {
     queryClient.invalidateQueries({ queryKey: ["items"] });
   };
 
-  const saveMut = useMutation<QuotationOut, ApiError>({
-    mutationFn: () => {
+  const saveMut = useMutation<QuotationOut, ApiError, string | undefined>({
+    mutationFn: (reason) => {
       const payload = {
         customer_id: customerId,
         location_id: locationId || null,
@@ -165,7 +176,8 @@ export function QuotationsPage() {
         valid_until: validUntil || null,
         terms: terms.trim() || null,
         notes: notes.trim() || null,
-        lines: lines.map(salesLineBody),
+        lines: pricedLines.map(salesLineBody),
+        ...minPriceOverride(reason),
       };
       if (editing) {
         return apiRequest<QuotationOut>(`/sales/quotations/${editing.id}`, {
@@ -198,11 +210,11 @@ export function QuotationsPage() {
     onSuccess: invalidateAll,
   });
 
-  const convertMut = useMutation<SalesInvoiceDetail, ApiError>({
-    mutationFn: () =>
+  const convertMut = useMutation<SalesInvoiceDetail, ApiError, string | undefined>({
+    mutationFn: (reason) =>
       apiRequest<SalesInvoiceDetail>(`/sales/quotations/${convertTarget?.id}/convert-to-invoice`, {
         method: "POST",
-        body: JSON.stringify({ post_immediately: postOnConvert }),
+        body: JSON.stringify({ post_immediately: postOnConvert, ...minPriceOverride(reason) }),
       }),
     onSuccess: (inv) => {
       setConvertTarget(null);
@@ -284,6 +296,9 @@ export function QuotationsPage() {
                       <Badge variant={quoteBadgeVariant(q.status)} className="capitalize">
                         {q.status}
                       </Badge>
+                      {q.status !== "converted" && q.lines.some((l) => l.below_min_price) && (
+                        <div className="mt-1 text-xs text-destructive">Below minimum price</div>
+                      )}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs text-amber-700">
                       -{formatCurrency(q.discount_total, symbol)}
@@ -319,6 +334,7 @@ export function QuotationsPage() {
                               <Button
                                 size="sm"
                                 onClick={() => {
+                                  convertMut.reset();
                                   setConvertTarget(q);
                                   setPostOnConvert(canPost);
                                 }}
@@ -359,7 +375,7 @@ export function QuotationsPage() {
               Build a quote with +/- item quantities and line discounts. Does not deduct stock.
             </DialogDescription>
           </DialogHeader>
-          {saveMut.isError && <Alert variant="destructive">{saveMut.error.message}</Alert>}
+          <SaleError error={saveMut.error} pending={saveMut.isPending} onApprove={saveMut.mutate} />
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <div className="space-y-1 sm:col-span-2">
@@ -391,7 +407,7 @@ export function QuotationsPage() {
               </div>
             </div>
 
-            <SalesLineEditor lines={lines} items={allItems} onChange={setLines} />
+            <SalesLineEditor lines={lines} prices={prices} items={allItems} onChange={setLines} />
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -422,9 +438,11 @@ export function QuotationsPage() {
               disabled={
                 !customerId ||
                 lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
+                prices.pending ||
+                hasMissingPrice(pricedLines) ||
                 saveMut.isPending
               }
-              onClick={() => saveMut.mutate()}
+              onClick={() => saveMut.mutate(undefined)}
             >
               {saveMut.isPending ? "Saving..." : "Save Quotation"}
             </Button>
@@ -441,7 +459,11 @@ export function QuotationsPage() {
               retyping. Each quotation can only be converted once.
             </DialogDescription>
           </DialogHeader>
-          {convertMut.isError && <Alert variant="destructive">{convertMut.error.message}</Alert>}
+          <SaleError
+            error={convertMut.error}
+            pending={convertMut.isPending}
+            onApprove={convertMut.mutate}
+          />
           {canPost && (
             <label className="flex cursor-pointer items-center gap-2 rounded-md border p-3 text-xs font-medium">
               <input
@@ -456,7 +478,7 @@ export function QuotationsPage() {
             <Button variant="outline" onClick={() => setConvertTarget(null)}>
               Cancel
             </Button>
-            <Button disabled={convertMut.isPending} onClick={() => convertMut.mutate()}>
+            <Button disabled={convertMut.isPending} onClick={() => convertMut.mutate(undefined)}>
               {convertMut.isPending ? "Converting..." : "Create Sales Invoice"}
             </Button>
           </DialogFooter>

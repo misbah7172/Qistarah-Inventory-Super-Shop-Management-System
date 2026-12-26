@@ -19,6 +19,7 @@ from app.core.exceptions import ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import PaymentMethod, RecipientType
 from app.domain.permissions import PermissionHolder
+from app.domain.pricing import WALK_IN_NAME
 from app.models.accounting import Account
 from app.models.shipment import Recipient
 from app.schemas.sales import (
@@ -39,8 +40,8 @@ from app.services.sales_service import (
     create_sales_invoice,
     get_sales_invoice_detail,
 )
+from app.services.settings_service import get_system_settings
 
-WALK_IN_NAME = "Walk-in Customer"
 CASH_ON_HAND_CODE = "1000"
 
 
@@ -60,6 +61,7 @@ def _walk_in_customer(db: Session) -> Recipient:
             name=WALK_IN_NAME,
             recipient_type=RecipientType.CUSTOMER.value,
             payment_terms_days=0,
+            default_currency=get_system_settings(db).currency_code,
             notes="Created automatically for Quick Sale (POS) counter sales.",
         )
         db.add(cust)
@@ -101,6 +103,8 @@ def create_quick_sale(
             due_date=payload.sale_date,
             notes=payload.notes,
             post_immediately=True,
+            allow_min_price_override=payload.allow_min_price_override,
+            min_price_override_reason=payload.min_price_override_reason,
             lines=payload.lines,
         ),
         actor_id=actor_id,

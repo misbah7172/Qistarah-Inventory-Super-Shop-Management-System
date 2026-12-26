@@ -148,6 +148,8 @@ Built in phase 33 (migrations `b6f1d8a3c724`, `c7e2a4b9d835`). It differs from t
 
 ### 1.4 Price tiers
 
+Built in phase 34 (migrations `f3a9c5d7e214`, `a8c2e6f4b917`). It differs from the first plan: `inventory_items.selling_price` was moved into `item_prices` and the column dropped, so there is one source of prices; the unit is `item_unit_id NULL` for the base unit; a pack without its own price costs piece price x factor. Prices include VAT.
+
 - `price_tiers(id, code unique: retail|wholesale|dealer|corporate, name, name_bn, is_system)`.
 - `item_prices`:
   - `id`, `item_id`, `item_unit_id`, `tier_id`, `branch_id NULL` (null = central)
@@ -156,8 +158,8 @@ Built in phase 33 (migrations `b6f1d8a3c724`, `c7e2a4b9d835`). It differs from t
   - Partial unique index on `(item_id, item_unit_id, tier_id, coalesce(branch_id, ...), effective_from)`
 - `inventory_items.price_locked bool` blocks branch overrides. `branches.price_lock` blocks all overrides for that branch.
 - `recipients.price_tier_id` (customer default tier). Walk-in customers use `retail`.
-- `inventory_items.selling_price` stays as the legacy fallback and is migrated into retail/base-unit `item_prices`.
-- New `services/pricing_service.py` resolves prices in this order: branch override (if not locked), then central tier price, then retail. It is the single source for POS, wholesale and quotations.
+- `inventory_items.selling_price` was migrated into retail/base-unit `item_prices` and dropped; reading it gives today's head-office retail price.
+- New `services/pricing_service.py` resolves prices in this order: branch price (if not locked), then head-office price, for the customer's tier and then for retail. It is the single source for POS, wholesale and quotations.
 
 ### 1.5 Batch and expiry
 
@@ -318,7 +320,7 @@ General rules for every work item:
    - Each variant is its own SKU/item, so the stock ledger is unchanged.
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.
 3. **Units** (1.3). Done (phase 33, migration `b6f1d8a3c724`). Units are edited in the item form.
-4. **Price tiers** (1.4): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
+4. **Price tiers** (1.4). Done (phase 34, migration `f3a9c5d7e214`): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
 5. **Per-branch reorder.**
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.
    - Low-stock report and dashboard count per branch.

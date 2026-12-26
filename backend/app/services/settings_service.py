@@ -103,7 +103,7 @@ def update_system_settings(
         settings.currency_code = payload.currency_code.strip().upper()
         changes["currency_code"] = settings.currency_code
     if payload.currency_symbol is not None:
-        settings.currency_symbol = payload.currency_symbol.strip() or "$"
+        settings.currency_symbol = payload.currency_symbol.strip() or "৳"
         changes["currency_symbol"] = settings.currency_symbol
     if payload.allowed_units is not None:
         settings.allowed_units = [u.strip().lower() for u in payload.allowed_units if u.strip()]

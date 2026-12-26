@@ -276,7 +276,10 @@ class ItemOut(BaseModel):
     units: list[ItemUnitOut] = Field(default_factory=list)
     min_stock_threshold: Decimal
     unit_cost: Decimal | None
+    # Today's head-office retail price per base unit, VAT-inclusive.
     selling_price: Decimal | None = None
+    # Head office only: branches cannot set their own prices for this item.
+    price_locked: bool = False
     is_serialized: bool
     is_recurring: bool = False
     billing_period_months: int | None = None

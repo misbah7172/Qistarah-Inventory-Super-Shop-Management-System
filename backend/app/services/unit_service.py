@@ -13,7 +13,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, String, and_, cast, or_, select
+from sqlalchemy import ColumnElement, String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -28,11 +28,13 @@ from app.domain.enums import (
     StockTransferStatus,
     VendorBillStatus,
 )
+from app.domain.pricing import business_today
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.disassembly import DisassemblyRecovery
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.payables import PurchaseReturnLine, VendorBill, VendorBillLine
+from app.models.price import ItemPrice
 from app.models.purchasing import PurchaseOrder, PurchaseOrderItem, PurchaseOrderReceiptLine
 from app.models.recurring import RecurringTemplate
 from app.models.sales import (
@@ -584,6 +586,28 @@ def _get_unit(db: Session, item_id: uuid.UUID, unit_id: uuid.UUID) -> ItemUnit:
     return unit
 
 
+def _has_own_price(db: Session, unit_id: uuid.UUID) -> bool:
+    """A price of the pack in effect today or later, in any group or branch. It would silently be
+    the price of another number of pieces."""
+    today = business_today()
+    latest = (
+        select(ItemPrice.price, ItemPrice.effective_from)
+        .where(ItemPrice.item_unit_id == unit_id, ItemPrice.effective_from <= today)
+        .distinct(ItemPrice.tier_id, ItemPrice.branch_id)
+        .order_by(ItemPrice.tier_id, ItemPrice.branch_id, ItemPrice.effective_from.desc())
+        .subquery()
+    )
+    coming = select(ItemPrice.id).where(
+        ItemPrice.item_unit_id == unit_id,
+        ItemPrice.effective_from > today,
+        ItemPrice.price.is_not(None),
+    )
+    return bool(
+        db.scalar(select(func.count()).select_from(latest).where(latest.c.price.is_not(None)))
+        or db.scalar(coming.limit(1))
+    )
+
+
 def update_item_unit(
     db: Session,
     item_id: uuid.UUID,
@@ -605,6 +629,11 @@ def update_item_unit(
     before = _unit_details(item, unit)
     if payload.factor_to_base is not None:
         _assert_factor(item, payload.factor_to_base)
+        if payload.factor_to_base != unit.factor_to_base and _has_own_price(db, unit.id):
+            raise ConflictError(
+                f"{unit.unit_code.capitalize()} has its own price. End that price first, then "
+                "change the pack size."
+            )
         unit.factor_to_base = payload.factor_to_base
     if payload.is_active is not None:
         unit.is_active = payload.is_active
@@ -660,6 +689,10 @@ def delete_item_unit(
     ) or db.scalar(
         select(RecurringTemplate.id).where(_recurring_uses(item_id, unit.unit_code)).limit(1)
     )
+    if db.scalar(select(ItemPrice.id).where(ItemPrice.item_unit_id == unit.id).limit(1)):
+        raise ConflictError(
+            f"Unit '{unit.unit_code}' of '{item.sku}' has its own prices; switch it off instead"
+        )
     if used:
         raise ConflictError(
             f"Unit '{unit.unit_code}' of '{item.sku}' is used on documents; "
@@ -712,6 +745,7 @@ def assert_base_unit_can_change(db: Session, item: InventoryItem) -> None:
             ),
         ),
         ("pack units", ItemUnit, ItemUnit.item_id == item.id),
+        ("prices", ItemPrice, ItemPrice.item_id == item.id),
     ]
     for label, model, condition in checks:
         if db.scalar(select(cast(model.id, String)).where(condition).limit(1)) is not None:

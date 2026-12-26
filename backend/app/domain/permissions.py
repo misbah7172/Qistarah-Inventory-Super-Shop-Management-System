@@ -50,6 +50,8 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("categories:write", "Manage categories and brands", "ক্যাটাগরি ও ব্র্যান্ড"),
     _p("locations:write", "Manage locations", "লোকেশন"),
     _p("costs:read", "View cost prices and margins", "ক্রয়মূল্য দেখা", sensitive=True),
+    _p("prices:write", "Set own-branch prices", "শাখার মূল্য", sensitive=True),
+    _p("prices:manage", "Manage head-office prices", "মূল্য ব্যবস্থাপনা", sensitive=True),
     _p("barcodes:scan", "Scan barcodes", "বারকোড স্ক্যান"),
     _p("barcodes:write", "Generate barcodes", "বারকোড তৈরি"),
     _p("labels:reprint", "Reprint labels", "লেবেল পুনঃমুদ্রণ"),
@@ -156,6 +158,9 @@ COST_BEARING_PERMISSIONS: frozenset[str] = frozenset(
         "purchase_orders:advance",
         "recurring:read",
         "recurring:write",
+        # phase 34: price lists show minimum prices
+        "prices:write",
+        "prices:manage",
     }
 )
 
@@ -236,6 +241,7 @@ _BRANCH_MANAGER = frozenset(
         "locations:write",
         "inventory:read",
         "costs:read",  # phase 28 (owner decision): branch managers see cost prices
+        "prices:write",  # phase 34: prices of their own branch only
         "stock:receive",
         "stock:transfer",
         "stock:transfer_shortfall",

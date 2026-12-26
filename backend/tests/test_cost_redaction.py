@@ -409,8 +409,11 @@ PHASE29 = (
 )
 
 
-def _load_phase29() -> Any:
-    spec = importlib.util.spec_from_file_location("phase29_cost_bearing", PHASE29)
+PHASE34 = PHASE29.with_name("f3a9c5d7e214_phase34_prices.py")
+
+
+def _load_phase29(path: Path = PHASE29) -> Any:
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -418,7 +421,9 @@ def _load_phase29() -> Any:
 
 
 def test_cost_bearing_permissions_need_costs_read_on_every_system_role() -> None:
-    assert _load_phase29().COST_BEARING == COST_BEARING_PERMISSIONS
+    # Phase 34 added the price list codes (minimum prices).
+    literal = _load_phase29().COST_BEARING | _load_phase29(PHASE34).COST_BEARING
+    assert literal == COST_BEARING_PERMISSIONS
     assert COST_BEARING_PERMISSIONS <= ALL_PERMISSIONS
     for code, perms in SYSTEM_ROLE_PERMISSIONS.items():
         assert cost_bearing_without_costs(perms) == [], code
