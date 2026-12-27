@@ -27,8 +27,8 @@ class NotFoundError(AppError):
 class ConflictError(AppError):
     """Raised on uniqueness, concurrency, or state transition conflicts."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, status_code=409)
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message, status_code=409, code=code)
 
 
 class ValidationDomainError(AppError):

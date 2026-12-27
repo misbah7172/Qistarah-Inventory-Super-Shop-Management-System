@@ -172,7 +172,27 @@ Last updated: 2026-12-26.
     - Without `items:read`, resolve still fills `parent_item_*`, `root_machine_*` and `parent_serial_number`, and `/shipments/scan` returns `available_quantity` (custom roles only).
     - About 1 in 10 all-digit serials of 8, 12, 13 or 14 digits is a valid product number by chance; a cashier then needs a manager to receive it (15-digit IMEIs are not affected).
   - Tests: `test_barcode_rules.py`, `test_phase2_barcodes.py`, `test_barcode_review_fixes.py`, `test_concurrent_barcodes.py` (two sessions).
-- Alembic head `c3e8a1f5d702` (phase 35, cashier barcodes; previous `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 parts 5, 8 and 9 (stock rules, step 2d) are done** on branch `phase-2/stock-rules`; accounting and security reviews and browser checks done:
+  - Migration `d8b5f2c4e917` (phase 36): `item_branch_settings`, `stock_cost_settlements`, `system_settings.allow_negative_stock` (off), `inventory_items.negative_stock_policy`, accounts for cost differences and samples, new CHECKs on `inventory_balances`. The downgrade always refuses while stock is below zero, and needs `alembic -x drop_stock_rules=yes` when settings, settlements or the new reasons would be lost.
+  - Reorder: a level, order quantity and maximum per branch; suggestions count open orders and incoming transfers, show drafts, and round up to the pack the item is bought in. "Low" now includes items at zero or below, and no longer lists items without a level.
+  - Adjustment reasons `expiry`, `loss`, `sample` (stock out only); the server decides the default account; new report by reason.
+  - Selling below zero: off by default, switched by the Super Admin with a reason (Settings, or per item). Only sales can cross zero. When goods arrive at another cost than the one the sale used, the difference goes to **5050 Negative Stock Cost Difference** in the same journal.
+  - **Before deployment:** upgrade a restored copy first. An account 5050 or 6300 that a user made earlier is never taken over, whatever its type: cost differences then go to the COGS account and samples to 5100, until an account is set with `PATCH /api/settings` (`default_negative_stock_account_id`: COGS or expense; `default_samples_account_id`: expense; no screen). A difference account that is switched off does not stop receipts: COGS is used.
+  - Known limits:
+    - Reversing an invoice after the goods arrived leaves the cost difference in 5050; the books balance, but it does not go back into stock (that needs FIFO layers).
+    - A sale in one month and the receipt in the next put the difference in the second month. Clear the "Stock Below Zero" report before closing a month.
+    - Undoing goods that came in while stock was below zero (reversed sales return, reversed increase) takes them out at the cost they have now and books the difference to 5050 as well.
+    - `inventory_items.unit_cost` is one row for all branches, so two documents that move the same item wait for each other from their stock lock to their commit, also in different branches.
+    - Opening import, reversal of an adjustment decrease or a raw movement, shipment returns, assembly and disassembly post no cost difference; while the item is below zero they are refused when one would arise. `/inventory/receive` and deleting a movement are always refused then.
+    - The purchase suggestions are one list without server paging (the screen shows 100 rows at a time).
+    - The warning on the sales screens uses the stock of a moment ago; the server decides when posting.
+  - Older defects found, not changed:
+    - Reversing an adjustment or a sales return after the average cost changed does not recalculate the average when stock was not below zero, so the inventory account and the stock value drift apart (2 at 110, 1 returned at 100 and reversed: account 220, stock 213.33).
+    - `/api/inventory/receive` (Receive Stock on an item, opening quantity in the item form) posts no journal.
+    - Purchase order receipts and vendor bills lock the order lines first and then stock; purchase returns do it the other way round, so the two at the same moment for one order can end in a database deadlock: one of them fails with an error and rolls back, the books stay right. Lock the order lines first in `expense_return_service` too. Rarer cases of the same kind: switching off a branch, or force-deleting an item, during a posting.
+  - Fixed after the reviews (`test_stock_rules_review_fixes.py`): reversal and transfer movements can no longer be deleted, or transfer legs reversed alone; every reversal movement links its journal (older rows are not filled in; the cost difference report shows such a row on the day it was made, without a journal number); offset accounts of adjustments are limited to expense and COGS, plus other income when stock is only added; a new variant copies the policy `block`; documents with several lines lock balances and then items in item order; the item list computes levels only for the page.
+  - Tests: `test_reorder_settings.py`, `test_adjustment_reasons.py`, `test_negative_stock.py`, `test_concurrent_stock.py` (two sessions), `test_stock_rules_migration.py`, `test_stock_rules_review_fixes.py`.
+- Alembic head `d8b5f2c4e917` (phase 36, stock rules; previous `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -187,7 +207,7 @@ Last updated: 2026-12-26.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) and part 6 (barcodes) are done; next is part 5, reorder levels per branch (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) 6 (barcodes), 5, 8 and 9 (stock rules) are done; next is part 7, batch and expiry (extend `may_go_negative` there) (`docs/ROADMAP.md` → "Phase 2").
 
 From Phase 1:
 
@@ -205,13 +225,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-26, Phase 2 parts 1-4 and 6)
+## Verification baseline (2026-12-27, Phase 2 parts 1-6, 8 and 9)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 163 source files |
-| `uv run python tests/run_parallel.py` | 533 passed, collected = executed = 533 |
+| `uv run mypy app` | Success, 169 source files |
+| `uv run python tests/run_parallel.py` | 632 passed, collected = executed = 632 |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

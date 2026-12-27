@@ -5,8 +5,15 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, ForbiddenError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.enums import AccountType
 from app.domain.permissions import has_permission
+from app.models.accounting import Account
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, ItemUnit
@@ -63,6 +70,24 @@ def _set_scale_formats(
             )
     settings.scale_barcode_formats = new
     return {"from": old, "to": new}
+
+
+LATER_ACCOUNT_TYPES = {
+    "default_negative_stock_account_id": (AccountType.COGS.value, AccountType.EXPENSE.value),
+    "default_samples_account_id": (AccountType.EXPENSE.value,),
+}
+
+
+def _check_account(db: Session, account_id: uuid.UUID, types: tuple[str, ...]) -> None:
+    account = db.get(Account, account_id)
+    if account is None:
+        raise NotFoundError("Account not found")
+    if not account.is_active:
+        raise ConflictError(f"Account '{account.code} - {account.name}' is inactive")
+    if account.account_type not in types:
+        raise ValidationDomainError(
+            f"Account '{account.code} - {account.name}' must be of type {' or '.join(types)}"
+        )
 
 
 def update_system_settings(
@@ -178,9 +203,13 @@ def update_system_settings(
         "default_unbilled_clearing_account_id",
         "default_sni_account_id",
         "default_sales_returns_account_id",
+        "default_negative_stock_account_id",
+        "default_samples_account_id",
     ):
         if acc_field in payload.model_fields_set:
             val = getattr(payload, acc_field)
+            if val is not None and acc_field in LATER_ACCOUNT_TYPES:
+                _check_account(db, val, LATER_ACCOUNT_TYPES[acc_field])
             setattr(settings, acc_field, val)
             changes[acc_field] = str(val) if val else None
 

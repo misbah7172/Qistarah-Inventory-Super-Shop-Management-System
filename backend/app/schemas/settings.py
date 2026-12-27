@@ -11,11 +11,13 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
+    StringConstraints,
     field_validator,
     model_validator,
 )
 
 from app.domain.barcodes import MAX_SCALE_FORMATS, SCALE_DIVISORS, SCALE_PREFIXES
+from app.domain.enums import NegativeStockPolicy
 
 
 class ScaleBarcodeFormat(BaseModel):
@@ -96,7 +98,32 @@ class SystemSettingOut(BaseModel):
     default_sni_account_id: uuid.UUID | None = None
     default_sales_returns_account_id: uuid.UUID | None = None
     default_interbranch_clearing_account_id: uuid.UUID | None = None
+    default_negative_stock_account_id: uuid.UUID | None = None
+    default_samples_account_id: uuid.UUID | None = None
+    # Read-only here: PUT /settings/negative-stock changes it.
+    allow_negative_stock: bool = False
     updated_at: datetime
+
+
+Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)
+]
+
+
+class NegativeStockSettingRequest(BaseModel):
+    """May sales take stock below zero? Items can have their own policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allow: StrictBool
+    reason: Reason
+
+
+class ItemNegativeStockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy: NegativeStockPolicy
+    reason: Reason
 
 
 class SystemSettingUpdateRequest(BaseModel):
@@ -172,6 +199,8 @@ class SystemSettingUpdateRequest(BaseModel):
     default_unbilled_clearing_account_id: uuid.UUID | None = None
     default_sni_account_id: uuid.UUID | None = None
     default_sales_returns_account_id: uuid.UUID | None = None
+    default_negative_stock_account_id: uuid.UUID | None = None
+    default_samples_account_id: uuid.UUID | None = None
 
     @field_validator("scale_barcode_formats")
     @classmethod

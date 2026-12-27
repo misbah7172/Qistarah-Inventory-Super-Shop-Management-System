@@ -49,6 +49,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { isAdjustmentOffset, QUICK_ADD_SUBTYPES } from "@/lib/accounts";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
@@ -63,19 +64,8 @@ import type {
   SerialUnit,
   StockAdjustment,
   StockAdjustmentReason,
+  StockAdjustmentReasonInfo,
 } from "@/types/api";
-
-const CONTROL_SUBTYPES = new Set([
-  "inventory",
-  "inventory_in_transit",
-  "shipped_not_invoiced",
-  "accounts_receivable",
-  "accounts_payable",
-  "grni",
-  "prepaid_unreceived",
-  "vendor_advance",
-  "opening_balance_equity",
-]);
 
 interface DraftAdjustmentLine {
   item_id: string;
@@ -89,9 +79,12 @@ const REASON_LABELS: Record<StockAdjustmentReason, string> = {
   damaged: "Damaged in Warehouse",
   defect_scrap: "Defective / Scrap Write-Off",
   found_stock: "Found / Unrecorded Stock",
-  shrinkage: "Lost / Shrinkage",
+  shrinkage: "Count shortage",
+  expiry: "Expired",
+  loss: "Lost or stolen",
+  sample: "Sample / promotion",
   entry_correction: "Data Entry Correction",
-  internal_use: "Internal Use / Sample",
+  internal_use: "Internal use",
 };
 
 function statusVariant(
@@ -184,20 +177,27 @@ export function StockAdjustmentsPage() {
     enabled: canRequest,
   });
 
-  const nonControlAccounts = useMemo(
-    () =>
-      (accountsQuery.data ?? []).filter(
-        (a) => a.is_active && !CONTROL_SUBTYPES.has(a.account_subtype)
-      ),
-    [accountsQuery.data]
-  );
+  // Same rule as the server. A chosen account stays listed, so the select shows what is sent.
+  const offsetAccounts = (onlyIncreases: boolean, chosenId: string) =>
+    (accountsQuery.data ?? []).filter(
+      (a) => a.id === chosenId || (a.is_active && isAdjustmentOffset(a, onlyIncreases))
+    );
 
-  const defaultAdjAccountId = useMemo(() => {
-    const acc5100 = nonControlAccounts.find((a) => a.code === "5100");
-    return acc5100?.id ?? "";
-  }, [nonControlAccounts]);
-
-  const effectiveOffsetAccountId = offsetAccountId || defaultAdjAccountId;
+  // The server decides which account a reason posts to; another one can still be chosen.
+  const reasonsQuery = useQuery({
+    queryKey: ["adjustments", "reasons"],
+    queryFn: () => apiRequest<StockAdjustmentReasonInfo[]>("/inventory/adjustment-reasons"),
+    enabled: hasPermission("stock:adjust_request"),
+  });
+  const reasonInfo = (reason: StockAdjustmentReason) =>
+    reasonsQuery.data?.find((r) => r.reason === reason);
+  const defaultAccountLabel = (reason: StockAdjustmentReason) => {
+    const info = reasonInfo(reason);
+    return info?.account_code
+      ? `${info.account_code} — ${info.account_name ?? ""} (default)`
+      : "Default account of this reason";
+  };
+  const decreaseOnly = reasonInfo(reasonCategory)?.decrease_only ?? false;
 
   const listedItems = useMemo(
     () =>
@@ -220,6 +220,13 @@ export function StockAdjustmentsPage() {
     }
     return map;
   }, [balancesQuery.data]);
+
+  const draftOnlyIncreases =
+    !decreaseOnly &&
+    lines.length > 0 &&
+    lines.every(
+      (l) => Number(l.counted_qty) >= Number(balanceByItem.get(l.item_id)?.quantity_on_hand ?? "0")
+    );
 
   const serialsByItemAtLocation = useMemo(() => {
     const map = new Map<string, SerialUnit[]>();
@@ -256,7 +263,7 @@ export function StockAdjustmentsPage() {
       }
       const initialCounted = scannedSerial
         ? String(Math.max(0, onHand - 1))
-        : String(onHand);
+        : String(Math.max(0, onHand)); // a count is never below zero
       return [
         ...prev,
         {
@@ -328,6 +335,13 @@ export function StockAdjustmentsPage() {
         );
       }
 
+      const increase = decreaseOnly ? prepared.find((row) => row.diff > 0) : undefined;
+      if (increase) {
+        throw new Error(
+          `"${REASON_LABELS[reasonCategory]}" can only take stock out. Lower the New Qty of ${increase.item?.sku}.`
+        );
+      }
+
       for (const row of prepared) {
         if (
           row.item?.is_serialized &&
@@ -346,7 +360,7 @@ export function StockAdjustmentsPage() {
           location_id: effectiveLocationId || null,
           reason_category: reasonCategory,
           reason_notes: reasonNotes.trim(),
-          offset_account_id: effectiveOffsetAccountId || null,
+          offset_account_id: offsetAccountId || null,
           lines: prepared.map((row) => ({
             item_id: row.line.item_id,
             counted_qty: String(row.counted),
@@ -631,12 +645,6 @@ export function StockAdjustmentsPage() {
                   onChange={(e) => {
                     const nextReason = e.target.value as StockAdjustmentReason;
                     setReasonCategory(nextReason);
-                    if (nextReason === "internal_use") {
-                      const acc6000 = nonControlAccounts.find((a) => a.code === "6000");
-                      if (acc6000) setOffsetAccountId(acc6000.id);
-                    } else if (!offsetAccountId || offsetAccountId === nonControlAccounts.find((a) => a.code === "6000")?.id) {
-                      setOffsetAccountId(defaultAdjAccountId);
-                    }
                   }}
                 >
                   {(Object.keys(REASON_LABELS) as StockAdjustmentReason[]).map((k) => (
@@ -645,22 +653,23 @@ export function StockAdjustmentsPage() {
                     </option>
                   ))}
                 </Select>
+                {decreaseOnly && (
+                  <p className="text-xs text-muted-foreground">This reason only takes stock out.</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label>Offset Account</Label>
                 <AccountQuickAddSelect
-                  value={effectiveOffsetAccountId}
+                  allowedSubtypes={QUICK_ADD_SUBTYPES.adjustmentOffset}
+                  value={offsetAccountId}
                   onChange={(v) => setOffsetAccountId(v)}
                 >
-                  {nonControlAccounts.length === 0 ? (
-                    <option value="">5100 — Inventory Adjustment &amp; Shrinkage (Default)</option>
-                  ) : (
-                    nonControlAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.code} — {acc.name}
-                      </option>
-                    ))
-                  )}
+                  <option value="">{defaultAccountLabel(reasonCategory)}</option>
+                  {offsetAccounts(draftOnlyIncreases, offsetAccountId).map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} — {acc.name}
+                    </option>
+                  ))}
                 </AccountQuickAddSelect>
               </div>
               <div className="space-y-1.5">
@@ -1256,9 +1265,7 @@ export function StockAdjustmentsPage() {
                               onClick={() => {
                                 setActionError(null);
                                 setApproveNotes("");
-                                setApproveOffsetAccountId(
-                                  adj.offset_account_id || defaultAdjAccountId
-                                );
+                                setApproveOffsetAccountId(adj.offset_account_id ?? "");
                                 setApproveTarget(adj);
                               }}
                             >
@@ -1482,10 +1489,15 @@ export function StockAdjustmentsPage() {
               <div className="space-y-1.5">
                 <Label>Offset Account</Label>
                 <AccountQuickAddSelect
+                  allowedSubtypes={QUICK_ADD_SUBTYPES.adjustmentOffset}
                   value={approveOffsetAccountId}
                   onChange={(v) => setApproveOffsetAccountId(v)}
                 >
-                  {nonControlAccounts.map((acc) => (
+                  <option value="">{defaultAccountLabel(approveTarget.reason_category)}</option>
+                  {offsetAccounts(
+                    approveTarget.lines.every((l) => l.direction === "increase"),
+                    approveOffsetAccountId
+                  ).map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.code} — {acc.name}
                     </option>

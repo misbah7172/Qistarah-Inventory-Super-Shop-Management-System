@@ -227,6 +227,9 @@ export function ItemFormModal({
   onSaved,
 }: ItemFormModalProps) {
   const { hasPermission } = useAuth();
+  // The default counts in every branch without its own level: an existing one is changed only
+  // by people who see all branches (the API answers 403 otherwise).
+  const canEditDefaultLevel = !existingItem || hasPermission("branches:all");
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -774,7 +777,7 @@ export function ItemFormModal({
             unit_of_measure: values.unit_of_measure,
             whole_units_only: wholeUnitsOnly,
             scale_code,
-            min_stock_threshold: values.min_stock_threshold,
+            ...(canEditDefaultLevel ? { min_stock_threshold: values.min_stock_threshold } : {}),
             ...(canSeeCosts
               ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
               : {}),
@@ -1360,8 +1363,21 @@ export function ItemFormModal({
             {!isService && (
               <>
                 <div className="space-y-1.5">
-                  <Label htmlFor="min_stock_threshold">Min Stock Alert</Label>
-                  <Input id="min_stock_threshold" type="number" min="0" step="any" {...register("min_stock_threshold")} />
+                  <Label htmlFor="min_stock_threshold">Default reorder level (all branches)</Label>
+                  <Input
+                    id="min_stock_threshold"
+                    type="number"
+                    min="0"
+                    step="any"
+                    readOnly={!canEditDefaultLevel}
+                    title={
+                      canEditDefaultLevel
+                        ? "A branch can have its own level on the item page"
+                        : "Only people who see all branches can change this. Set the level of your branch on the item page."
+                    }
+                    className={canEditDefaultLevel ? undefined : "bg-muted text-muted-foreground"}
+                    {...register("min_stock_threshold")}
+                  />
                 </div>
                 <div className="flex items-end pb-2">
                   <label className="flex items-center gap-2 text-sm font-medium">

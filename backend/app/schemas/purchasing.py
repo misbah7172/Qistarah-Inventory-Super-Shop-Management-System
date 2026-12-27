@@ -181,9 +181,26 @@ class ReorderSuggestionOut(BaseModel):
     item_type: str
     supplier: str | None
     unit_of_measure: str
+    branch_id: uuid.UUID
+    branch_code: str
+    branch_name: str
     available_loose: Decimal
     on_order: Decimal
+    # On the way from another location.
+    in_transit: Decimal
+    # On draft orders: shown, but not counted as coming.
+    in_draft: Decimal
+    projected: Decimal
+    # Company default; ``reorder_level`` is the one that counts in the branch.
     min_stock_threshold: Decimal
+    reorder_level: Decimal
+    max_level: Decimal | None
     suggested_order_qty: Decimal
+    # The pack the item is bought in; null = the base unit.
+    unit_code: str | None
+    unit_factor: Decimal | None
+    packs: Decimal | None
+    # The order would bring stock above the maximum (one pack is too big).
+    over_max: bool
     unit_cost: Decimal | None
     estimated_cost: Decimal | None

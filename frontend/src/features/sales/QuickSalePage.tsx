@@ -36,6 +36,7 @@ import {
 import { useAuth } from "@/features/auth/useAuth";
 import { SaleError } from "@/features/sales/SaleError";
 import { ListPriceHint } from "@/features/sales/SalesLineEditor";
+import { StockWarning, useStockProblems } from "@/features/sales/StockWarning";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride, trimDecimal, useListPrices } from "@/lib/prices";
@@ -54,6 +55,7 @@ import {
   type ScanMessage,
 } from "@/lib/scan";
 import {
+  baseQuantity,
   defaultUnit,
   formatQuantity,
   fromScaled,
@@ -277,6 +279,10 @@ export function QuickSalePage() {
       ? { ...l, unit_price: trimDecimal(prices.find(l.item.id, l.unit)?.price) || null }
       : l
   );
+  const stockProblems = useStockProblems(
+    cart.map((l) => ({ item: l.item, quantity: baseQuantity(l.quantity, l.unit) })),
+    locationId
+  );
   const missingPrices = cart.filter((l) => !l.unit_price?.trim());
 
   const addItem = (item: ItemWithStock) => {
@@ -441,6 +447,7 @@ export function QuickSalePage() {
                       <TableCell>
                         <div className="font-medium">{l.item.name}</div>
                         <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
+                        <StockWarning problem={stockProblems.get(l.item.id)} />
                         {l.item.is_serialized && (
                           <Input
                             className="mt-1 h-8 text-xs"

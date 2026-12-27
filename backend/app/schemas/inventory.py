@@ -130,6 +130,16 @@ class StockAdjustmentCreateRequest(BaseModel):
     lines: list[StockAdjustmentLineCreate] = Field(min_length=1, max_length=100)
 
 
+class StockAdjustmentReasonOut(BaseModel):
+    reason: StockAdjustmentReason
+    # The reason cannot be used to add stock.
+    decrease_only: bool
+    # Where it posts when nobody chooses another account.
+    account_id: uuid.UUID | None
+    account_code: str | None
+    account_name: str | None
+
+
 class StockAdjustmentApproveRequest(BaseModel):
     decision_notes: str | None = Field(default=None, max_length=500)
     offset_account_id: uuid.UUID | None = None

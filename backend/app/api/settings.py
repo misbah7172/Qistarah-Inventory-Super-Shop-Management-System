@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.settings import (
     AuditLogOut,
+    NegativeStockSettingRequest,
     SystemSettingOut,
     SystemSettingUpdateRequest,
     UnitAddRequest,
@@ -20,6 +21,7 @@ from app.services.settings_service import (
     remove_allowed_unit,
     update_system_settings,
 )
+from app.services.stock_policy_service import set_company_negative_stock
 
 router = APIRouter(
     # Audit details can hold minimum prices.
@@ -43,6 +45,20 @@ def update_settings_endpoint(
 ) -> SystemSettingOut:
     return SystemSettingOut.model_validate(
         update_system_settings(db, payload, actor=current_user)
+    )
+
+
+@router.put("/negative-stock", response_model=SystemSettingOut)
+def set_negative_stock_endpoint(
+    payload: NegativeStockSettingRequest,
+    current_user: User = Depends(require_permission("stock:negative_allow")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    """Allow or stop sales below zero stock; the reason goes to the audit log."""
+    return SystemSettingOut.model_validate(
+        set_company_negative_stock(
+            db, allow=payload.allow, reason=payload.reason, actor_id=current_user.id
+        )
     )
 
 

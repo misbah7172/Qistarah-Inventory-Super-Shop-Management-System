@@ -1,6 +1,7 @@
 """Transactional inventory ledger, balance projection, and reconciliation service."""
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -30,15 +31,19 @@ from app.domain.enums import (
     JournalStatus,
     MovementReferenceType,
     MovementType,
+    NegativeStockPolicy,
     SerialStatus,
 )
 from app.domain.permissions import has_permission
-from app.models.accounting import JournalEntry
+from app.domain.stock_rules import NEGATIVE_STOCK_TYPES
+from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
+from app.models.settings import SystemSetting
+from app.models.stock_rules import StockCostSettlement
 from app.schemas.accounting import JournalLineInput
 from app.schemas.inventory import (
     AdjustStockRequest,
@@ -53,7 +58,7 @@ from app.services.accounting_service import (
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
     quantize_money,
-    validate_non_control_account,
+    validate_adjustment_offset_account,
 )
 from app.services.audit_service import record_audit
 from app.services.branch_guard import (
@@ -72,6 +77,10 @@ RAW_REVERSAL_BLOCKED_TYPES = frozenset(
         MovementType.PURCHASE_RETURN_OUT.value,
         MovementType.SALES_OUT.value,
         MovementType.REVERSAL.value,
+        # One leg alone would leave the goods in two places or in none.
+        MovementType.TRANSFER_OUT.value,
+        MovementType.TRANSFER_IN.value,
+        MovementType.TRANSFER_SHORTFALL.value,
     }
 )
 
@@ -86,8 +95,15 @@ DELETE_BLOCKED_MOVEMENT_TYPES = frozenset(
         MovementType.DISASSEMBLY_RECOVERY.value,
         MovementType.RETURN_TO_STOCK.value,
         MovementType.DEFECT_SCRAP.value,
+        MovementType.REVERSAL.value,
+        MovementType.TRANSFER_OUT.value,
+        MovementType.TRANSFER_IN.value,
+        MovementType.TRANSFER_SHORTFALL.value,
     }
 )
+
+
+ROUNDING_STEP = Decimal("0.0001")
 
 
 def quantize_cost(value: Decimal) -> Decimal:
@@ -146,7 +162,11 @@ def update_weighted_average_cost(
     incoming_unit_cost: Decimal,
     location_id: uuid.UUID | None = None,
 ) -> Decimal:
-    """Recalculate per-warehouse moving weighted-average cost BEFORE adding added_qty."""
+    """Recalculate per-warehouse moving weighted-average cost BEFORE adding added_qty.
+
+    While on hand is below zero the held cost stays as it is: ``apply_stock_movement`` needs it to
+    settle the difference, and then sets the new cost itself.
+    """
     if added_qty <= Decimal("0"):
         return (
             get_warehouse_unit_cost(db, item=item, location_id=location_id)
@@ -157,6 +177,8 @@ def update_weighted_average_cost(
     clean_incoming = quantize_cost(incoming_unit_cost)
     if location_id is not None:
         bal = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+        if bal.quantity_on_hand < Decimal("0"):
+            return bal.unit_cost
         prev_qty = max(Decimal("0"), bal.quantity_on_hand)
         if prev_qty == Decimal("0"):
             new_wh_cost = clean_incoming
@@ -255,6 +277,36 @@ def validate_quantity_for_item(item: InventoryItem, quantity: Decimal) -> None:
             f"Item '{item.sku}' only takes whole {item.unit_of_measure} and cannot use "
             f"fractional quantity {quantity}"
         )
+
+
+def may_go_negative(item: InventoryItem) -> bool:
+    """Items whose stock may ever go below zero, whatever the settings say. A serial number is
+    a real unit that must be there."""
+    return item.item_type in NEGATIVE_STOCK_TYPES and not item.is_serialized
+
+
+def policy_allows(item_policy: str, company_allows: bool) -> bool:
+    if item_policy == NegativeStockPolicy.INHERIT.value:
+        return company_allows
+    return item_policy == NegativeStockPolicy.ALLOW.value
+
+
+def company_allows_negative(db: Session) -> bool:
+    """The company setting as it is in the database now."""
+    return bool(
+        db.scalar(select(SystemSetting.allow_negative_stock).where(SystemSetting.id == 1))
+    )
+
+
+def negative_allowed(db: Session, item: InventoryItem) -> bool:
+    """May a sale take ``item`` below zero? Call it after locking the balance: the settings are
+    read from the database, so a change that was just saved counts."""
+    if not may_go_negative(item):
+        return False
+    policy = db.scalar(
+        select(InventoryItem.negative_stock_policy).where(InventoryItem.id == item.id)
+    )
+    return policy is not None and policy_allows(policy, company_allows_negative(db))
 
 
 def ensure_stock_tracked_item(item: InventoryItem, action: str) -> None:
@@ -540,6 +592,52 @@ def lock_or_create_balance(
     return balance
 
 
+def lock_item_costs(db: Session, item_ids: Iterable[uuid.UUID]) -> None:
+    """Lock the item rows of a document in item order, and read them again.
+
+    Every movement updates ``inventory_items.unit_cost``, which all branches share. A document
+    with several lines calls this after it has locked all its balances: without it two documents
+    with the same items in another line order wait for each other. Always balances first, then
+    items; that is also the order of a single movement.
+    """
+    ids = sorted(set(item_ids), key=str)
+    if not ids:
+        return
+    db.flush()
+    db.scalars(
+        select(InventoryItem)
+        .where(InventoryItem.id.in_(ids))
+        .order_by(InventoryItem.id)
+        .with_for_update(of=InventoryItem, key_share=True)
+        .execution_options(populate_existing=True)
+    ).all()
+
+
+def arrived_below_zero(db: Session, movement: StockMovement) -> bool:
+    """Did ``movement`` bring goods in while on hand was below zero? Undoing it then has to put
+    the cost difference right (``settlement_lines`` of ``apply_stock_movement``)."""
+    if movement.quantity_delta <= Decimal("0"):
+        return False
+    before = db.scalar(
+        select(func.coalesce(func.sum(StockMovement.quantity_delta), 0)).where(
+            StockMovement.item_id == movement.item_id,
+            StockMovement.location_id == movement.location_id,
+            StockMovement.created_at < movement.created_at,
+        )
+    )
+    return Decimal(before or 0) < Decimal("0")
+
+
+def settled_amount(db: Session, movement: StockMovement) -> Decimal:
+    """Cost difference booked with ``movement`` (0 when there was none)."""
+    amount = db.scalar(
+        select(StockCostSettlement.amount).where(
+            StockCostSettlement.stock_movement_id == movement.id
+        )
+    )
+    return Decimal(amount or 0)
+
+
 def apply_stock_movement(
     db: Session,
     *,
@@ -559,8 +657,26 @@ def apply_stock_movement(
     total_cost: Decimal | None = None,
     journal_entry_id: uuid.UUID | None = None,
     lock_already_held: bool = False,
+    allow_negative: bool = False,
+    settlement_lines: list[JournalLineInput] | None = None,
+    settlement_in_journal: Decimal = Decimal("0"),
 ) -> StockMovement:
-    """Append a ledger movement and update balance within the caller's DB transaction."""
+    """Append a ledger movement and update balance within the caller's DB transaction.
+
+    ``allow_negative``: the movement may take stock below zero when the settings allow it. Only
+    posting a sale passes it. The goods then leave at the held cost of the balance, which stays
+    fixed until stock is back at zero.
+
+    ``settlement_lines``: when goods arrive while stock is below zero at another cost than the
+    held one, the lines for the difference are added to this list, and the caller must post them
+    in the journal of the movement. ``total_cost`` must be the value that journal books to
+    Inventory. Without a list such an arrival is refused (409), so that no path can forget it.
+
+    For goods going out the list is only passed to undo an arrival below zero: the goods leave at
+    the cost they have now, and the difference to the value in the journal goes the same way.
+    ``settlement_in_journal``: the part of it the caller's journal already has, because it mirrors
+    the lines of the original.
+    """
     if quantity_delta == Decimal("0"):
         raise ValidationDomainError("Movement delta cannot be zero")
 
@@ -577,13 +693,21 @@ def apply_stock_movement(
     if balance is None:
         balance = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
 
-    new_on_hand = balance.quantity_on_hand + quantity_delta
-    if new_on_hand < Decimal("0") or new_on_hand < balance.quantity_reserved:
-        available = balance.quantity_on_hand - balance.quantity_reserved
-        raise ConflictError(
-            f"Insufficient available stock for {item.sku}: available {available}, "
-            f"requested deduction {abs(quantity_delta)}"
+    old_on_hand = balance.quantity_on_hand
+    new_on_hand = old_on_hand + quantity_delta
+    if quantity_delta < Decimal("0") and new_on_hand < balance.quantity_reserved:
+        available = old_on_hand - balance.quantity_reserved
+        may_cross = (
+            allow_negative
+            and balance.quantity_reserved == Decimal("0")
+            and negative_allowed(db, item)
         )
+        if not may_cross:
+            raise ConflictError(
+                f"Insufficient available stock for {item.sku}: available {available}, "
+                f"requested deduction {abs(quantity_delta)}",
+                code="insufficient_stock",
+            )
 
     fallback_cost = (
         balance.unit_cost
@@ -600,6 +724,36 @@ def apply_stock_movement(
         if total_cost is not None
         else quantize_cost(quantity_delta * eff_unit_cost)
     )
+
+    if quantity_delta < Decimal("0") and new_on_hand < Decimal("0"):
+        if eff_unit_cost <= Decimal("0"):
+            raise ValidationDomainError(
+                f"'{item.sku}' has no cost price, so it cannot be sold below zero stock. "
+                "Set its cost first"
+            )
+        if balance.unit_cost == Decimal("0"):
+            balance.unit_cost = eff_unit_cost  # hold the cost this sale is booked at
+
+    held_cost = balance.unit_cost
+    settlement = Decimal("0")
+    if quantity_delta > Decimal("0") and old_on_hand < Decimal("0"):
+        new_cost = eff_unit_cost if new_on_hand >= Decimal("0") else held_cost
+        # Value booked by the document, less the change of the stock value.
+        settlement = eff_total_cost - (
+            quantize_cost(new_on_hand * new_cost) - quantize_cost(old_on_hand * held_cost)
+        )
+        if settlement_lines is None:
+            if abs(settlement) > ROUNDING_STEP:
+                raise ConflictError(
+                    f"Stock of '{item.sku}' is below zero; correct it with a stock adjustment "
+                    "first"
+                )
+            settlement = Decimal("0")  # only the rounding of quantity x cost
+        balance.unit_cost = new_cost
+    elif quantity_delta < Decimal("0") and settlement_lines is not None:
+        settlement = eff_total_cost - (
+            quantize_cost(new_on_hand * held_cost) - quantize_cost(old_on_hand * held_cost)
+        )
 
     balance.quantity_on_hand = new_on_hand
     movement = StockMovement(
@@ -624,8 +778,81 @@ def apply_stock_movement(
     )
     db.add(movement)
     db.flush()
+    settled = min(quantity_delta, -old_on_hand) if quantity_delta > 0 else -quantity_delta
+    if settlement != Decimal("0"):
+        db.add(
+            StockCostSettlement(
+                stock_movement_id=movement.id,
+                item_id=item.id,
+                location_id=location_id,
+                branch_id=movement.branch_id,
+                quantity_settled=settled,
+                held_unit_cost=held_cost,
+                incoming_unit_cost=eff_unit_cost,
+                amount=settlement,
+            )
+        )
+    to_post = settlement - settlement_in_journal
+    if to_post != Decimal("0") and settlement_lines is not None:
+        settlement_lines.extend(
+            _settlement_journal_lines(
+                db, item=item, movement=movement, quantity=settled, amount=to_post
+            )
+        )
     sync_item_blended_unit_cost(db, item)
     return movement
+
+
+def _settlement_journal_lines(
+    db: Session, *, item: InventoryItem, movement: StockMovement, quantity: Decimal, amount: Decimal
+) -> list[JournalLineInput]:
+    """Goods cost more than booked when they were sold: Dr cost difference / Cr Inventory; less:
+    the other way round."""
+    settings = get_system_settings(db)
+    location = db.get(Location, movement.location_id)
+    assert location is not None
+    inventory_id = (
+        item.inventory_account_id
+        or location.inventory_account_id
+        or settings.default_inventory_account_id
+    )
+    # A chosen account that was switched off must not stop goods from coming in.
+    difference_id = next(
+        (
+            account_id
+            for account_id in (
+                settings.default_negative_stock_account_id,
+                item.cogs_account_id,
+                settings.default_cogs_account_id,
+            )
+            if account_id is not None
+            and (account := db.get(Account, account_id)) is not None
+            and account.is_active
+        ),
+        None,
+    )
+    if inventory_id is None or difference_id is None:
+        raise ValidationDomainError("Default Inventory / COGS accounts are not configured")
+    more, less = max(amount, Decimal("0")), max(-amount, Decimal("0"))
+    text = (
+        f"Cost difference of {quantity.normalize():f} {item.unit_of_measure} {item.sku} "
+        + ("sold before they arrived" if movement.quantity_delta > 0 else "taken out again")
+    )
+    return [
+        JournalLineInput(
+            account_id=account_id,
+            debit=debit,
+            credit=credit,
+            location_id=location.id,
+            item_id=item.id,
+            branch_id=movement.branch_id,
+            description=text,
+        )
+        for account_id, debit, credit in (
+            (difference_id, more, less),
+            (inventory_id, less, more),
+        )
+    ]
 
 
 def _resolve_active_item_and_location(
@@ -683,7 +910,13 @@ def receive_stock(
         else MovementReferenceType.RECEIPT
     )
 
-    lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+    balance = lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+    if balance.quantity_on_hand < Decimal("0"):
+        # This receipt posts no journal, so a cost difference would be lost.
+        raise ConflictError(
+            f"Stock of '{item.sku}' is below zero; receive it on a purchase order or correct it "
+            "with a stock adjustment"
+        )
     eff_unit_cost = (
         quantize_cost(payload.unit_cost)
         if payload.unit_cost is not None
@@ -771,6 +1004,7 @@ def post_adjustment_line_with_serials(
     reference_id: str | None = None,
     scanned_barcode: str | None = None,
     lock_already_held: bool = False,
+    settlement_lines: list[JournalLineInput] | None = None,
 ) -> tuple[StockMovement, list[str]]:
     """Apply an adjustment movement and return (movement, affected_serial_numbers)."""
     ensure_stock_tracked_item(item, "stock adjustment")
@@ -844,6 +1078,7 @@ def post_adjustment_line_with_serials(
         scanned_barcode=scanned_barcode,
         reason=reason,
         lock_already_held=True,
+        settlement_lines=settlement_lines,
     )
     db.flush()
     recorded_serial_numbers: list[str] = []
@@ -891,13 +1126,16 @@ def adjust_stock(
 
     offset_acc_id = payload.offset_account_id or acc_defaults["inventory_adj"]
     if payload.offset_account_id is not None:
-        validate_non_control_account(db, payload.offset_account_id)
+        validate_adjustment_offset_account(
+            db, payload.offset_account_id, only_increases=payload.direction == "increase"
+        )
     elif offset_acc_id is None:
         raise ValidationDomainError(
             "Default Inventory Adjustment & Shrinkage account not configured"
         )
 
-    movement = post_adjustment_line(
+    settlement_lines: list[JournalLineInput] = []
+    movement, _serials = post_adjustment_line_with_serials(
         db,
         item=item,
         location=location,
@@ -907,6 +1145,7 @@ def adjust_stock(
         reason=payload.reason,
         actor_id=actor_id,
         scanned_barcode=payload.scanned_barcode,
+        settlement_lines=settlement_lines,
     )
     amt = quantize_money(abs(movement.total_cost or Decimal("0")))
     if amt > Decimal("0") and offset_acc_id is not None:
@@ -959,7 +1198,7 @@ def adjust_stock(
             db,
             entry_date=datetime.now(UTC).date(),
             memo=f"Stock Adjustment {item.sku} ({payload.direction}): {payload.reason}",
-            lines=je_lines,
+            lines=[*je_lines, *settlement_lines],
             source_type=JournalSourceType.STOCK_ADJUSTMENT,
             source_id=str(movement.id),
             source_reference=item.sku,
@@ -1193,46 +1432,23 @@ def reverse_movement(
                 f"is '{su.status}' or moved from its receiving location."
             )
 
-    rev_je_id: uuid.UUID | None = None
-    if original.journal_entry_id is not None:
-        orig_je = db.scalar(
+    orig_je = (
+        db.scalar(
             select(JournalEntry)
             .options(joinedload(JournalEntry.lines))
             .where(JournalEntry.id == original.journal_entry_id)
         )
-        if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
-            rev_je_lines = [
-                JournalLineInput(
-                    account_id=ln.account_id,
-                    debit=ln.credit,
-                    credit=ln.debit,
-                    recipient_id=ln.recipient_id,
-                    location_id=ln.location_id,
-                    item_id=ln.item_id,
-                    branch_id=ln.branch_id,
-                    description=(
-                        f"Reversal of {orig_je.entry_number}: {ln.description or ''}"
-                    ).strip(),
-                )
-                for ln in orig_je.lines
-            ]
-            if rev_je_lines:
-                rev_je = create_and_post_journal_entry(
-                    db,
-                    entry_date=datetime.now(UTC).date(),
-                    memo=f"Reversal of movement {original.id} ({orig_je.entry_number}): {reason}",
-                    lines=rev_je_lines,
-                    source_type=JournalSourceType.REVERSAL,
-                    source_id=str(original.id),
-                    source_reference=orig_je.entry_number,
-                    reversed_entry_id=orig_je.id,
-                    actor_id=actor_id,
-                    branch_id=orig_je.branch_id,
-                    commit=False,
-                )
-                orig_je.status = JournalStatus.REVERSED.value
-                rev_je_id = rev_je.id
-
+        if original.journal_entry_id is not None
+        else None
+    )
+    # Undoing goods that came in while stock was below zero may leave a cost difference.
+    settlement_lines: list[JournalLineInput] | None = (
+        []
+        if orig_je is not None
+        and orig_je.status == JournalStatus.POSTED.value
+        and arrived_below_zero(db, original)
+        else None
+    )
     reversal = apply_stock_movement(
         db,
         item=item,
@@ -1245,9 +1461,44 @@ def reverse_movement(
         reversed_movement_id=original.id,
         unit_cost=orig_unit_cost,
         total_cost=quantize_cost(-original.quantity_delta * orig_unit_cost),
-        journal_entry_id=rev_je_id,
         reason=reason,
+        settlement_lines=settlement_lines,
+        settlement_in_journal=(
+            -settled_amount(db, original) if settlement_lines is not None else Decimal("0")
+        ),
     )
+    if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
+        rev_je_lines = [
+            JournalLineInput(
+                account_id=ln.account_id,
+                debit=ln.credit,
+                credit=ln.debit,
+                recipient_id=ln.recipient_id,
+                location_id=ln.location_id,
+                item_id=ln.item_id,
+                branch_id=ln.branch_id,
+                description=(
+                    f"Reversal of {orig_je.entry_number}: {ln.description or ''}"
+                ).strip(),
+            )
+            for ln in orig_je.lines
+        ]
+        rev_je = create_and_post_journal_entry(
+            db,
+            entry_date=datetime.now(UTC).date(),
+            memo=f"Reversal of movement {original.id} ({orig_je.entry_number}): {reason}",
+            lines=[*rev_je_lines, *(settlement_lines or [])],
+            source_type=JournalSourceType.REVERSAL,
+            source_id=str(original.id),
+            source_reference=orig_je.entry_number,
+            reversed_entry_id=orig_je.id,
+            actor_id=actor_id,
+            branch_id=orig_je.branch_id,
+            commit=False,
+        )
+        orig_je.status = JournalStatus.REVERSED.value
+        reversal.journal_entry_id = rev_je.id
+
     if orig_serials:
         orig_su_ids = [su.id for su in orig_serials]
         for su in orig_serials:
@@ -1288,8 +1539,9 @@ def delete_movement(
     scope.assert_visible(movement.branch_id, "Stock movement not found")
     if movement.movement_type in DELETE_BLOCKED_MOVEMENT_TYPES:
         raise ConflictError(
-            f"Movement type '{movement.movement_type}' is tied to an assembly, shipment, "
-            "or disassembly; reverse or cancel that workflow instead."
+            f"Movements of type '{movement.movement_type}' belong to a document or undo another "
+            "movement and stay in the ledger; reverse or cancel the document, or correct the "
+            "stock with an adjustment."
         )
 
     from app.models.stock_adjustment import StockAdjustmentLine
@@ -1313,11 +1565,19 @@ def delete_movement(
         .limit(1)
     )
     if referenced_by_reversal is not None:
-        raise ConflictError("Delete the compensating reversal movement first.")
+        raise ConflictError("This movement was reversed; both movements stay in the ledger.")
+    if settled_amount(db, movement) != Decimal("0"):
+        raise ConflictError(
+            "This movement posted a cost difference; correct the stock with an adjustment."
+        )
 
     bal = lock_or_create_balance(
         db, item_id=movement.item_id, location_id=movement.location_id
     )
+    if bal.quantity_on_hand < Decimal("0"):
+        raise ConflictError(
+            "Stock is below zero; correct it with a stock adjustment before deleting movements."
+        )
     new_on_hand = bal.quantity_on_hand - movement.quantity_delta
     if new_on_hand < Decimal("0") or new_on_hand < bal.quantity_reserved:
         raise ConflictError(

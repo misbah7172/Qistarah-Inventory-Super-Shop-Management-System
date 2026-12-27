@@ -133,6 +133,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_ppv_account_id = NULL, default_unbilled_clearing_account_id = NULL, "
                 "default_sni_account_id = NULL, default_sales_returns_account_id = NULL, "
                 "default_interbranch_clearing_account_id = NULL, "
+                "default_negative_stock_account_id = NULL, "
+                "default_samples_account_id = NULL, allow_negative_stock = false, "
                 "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
         )
@@ -161,6 +163,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "stock_transfer_receipt_lines, stock_transfer_receipts, "
                 "stock_transfer_lines, stock_transfers, "
                 "stock_adjustment_lines, stock_adjustments, "
+                "stock_cost_settlements, item_branch_settings, "
                 "stock_movements, inventory_balances, item_prices, item_units, inventory_items, "
                 "categories, brands, item_variant_groups, item_images, "
                 "audit_logs, user_sessions, login_attempts, users, "

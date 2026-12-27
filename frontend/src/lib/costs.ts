@@ -24,6 +24,7 @@ export const COST_FIELDS: ReadonlySet<string> = new Set([
   "unit_cost_snapshot",
   "line_cost_impact",
   "total_cost_impact",
+  "estimated_cost_impact",
   "line_dispatched_value",
   "total_dispatched_value",
   "total_received_value",
@@ -58,6 +59,10 @@ export const COST_FIELDS: ReadonlySet<string> = new Set([
   "old_min_price",
   "min_price_part",
   "min_line_total",
+  "held_unit_cost",
+  "incoming_unit_cost",
+  "settlement_amount",
+  "cost_value",
   "effective_min_price",
 ]);
 

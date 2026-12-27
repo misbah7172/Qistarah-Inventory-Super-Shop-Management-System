@@ -16,6 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { StockWarning, useStockProblems } from "@/features/sales/StockWarning";
 import { useCurrency } from "@/lib/currency";
 import {
   addScan,
@@ -27,6 +28,7 @@ import {
   type ScanMessage,
 } from "@/lib/scan";
 import {
+  baseQuantity,
   defaultUnit,
   entryUnit,
   lineFields,
@@ -128,6 +130,8 @@ interface SalesLineEditorProps {
   prices: ListPrices;
   items: ItemWithStock[];
   showSerials?: boolean;
+  /** Location the goods leave from; without it stock is not checked (quotations). */
+  stockLocationId?: string;
   onChange: (next: SalesDraftLine[]) => void;
   /** A scan is still being looked up: saving now would leave its item out. Pass a state setter. */
   onBusyChange: (busy: boolean) => void;
@@ -191,6 +195,7 @@ export function SalesLineEditor({
   prices,
   items: listedItems,
   showSerials = false,
+  stockLocationId,
   onChange,
   onBusyChange,
   saving,
@@ -198,6 +203,15 @@ export function SalesLineEditor({
   const { symbol } = useCurrency();
   const lines = withListPrices(draftLines, prices);
   const { items, remember } = useWithScannedItems(listedItems);
+  const stockProblems = useStockProblems(
+    stockLocationId === undefined
+      ? []
+      : lines.map((ln) => ({
+          item: items.find((i) => i.id === ln.item_id),
+          quantity: baseQuantity(ln.quantity, ln.unit),
+        })),
+    stockLocationId ?? ""
+  );
 
   const updateLine = (idx: number, patch: Partial<SalesDraftLine>) => {
     onChange(draftLines.map((ln, i) => (i === idx ? { ...ln, ...patch } : ln)));
@@ -354,6 +368,7 @@ export function SalesLineEditor({
                     value={ln.description}
                     onChange={(e) => updateLine(idx, { description: e.target.value })}
                   />
+                  <StockWarning problem={stockProblems.get(ln.item_id)} />
                   {showSerials && selectedItem?.is_serialized && (
                     <div className="flex items-center gap-2">
                       <Badge variant="outline" className="shrink-0 text-[10px]">

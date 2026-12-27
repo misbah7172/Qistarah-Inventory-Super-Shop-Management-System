@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
-from app.domain.enums import SIMPLE_PRODUCT_TYPES, ItemStatus, VariantAxis
+from app.domain.enums import SIMPLE_PRODUCT_TYPES, ItemStatus, NegativeStockPolicy, VariantAxis
 from app.domain.text import clean_text, match_key
 from app.models.catalogue import InventoryItem, ItemUnit, ItemVariantGroup
 from app.schemas.catalogue import (
@@ -310,6 +310,12 @@ def _clone_item(
         hs_code=source.hs_code,
         vat_rate=source.vat_rate,
         is_serialized=source.is_serialized,
+        # A stricter rule is copied; permission to go below zero is given per item.
+        negative_stock_policy=(
+            NegativeStockPolicy.BLOCK.value
+            if source.negative_stock_policy == NegativeStockPolicy.BLOCK.value
+            else NegativeStockPolicy.INHERIT.value
+        ),
         attributes={
             k: v for k, v in source.attributes.items() if k.strip().lower() not in axis_specs
         },

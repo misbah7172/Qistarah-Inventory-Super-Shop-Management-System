@@ -34,6 +34,7 @@ from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
     CustomerPayment,
@@ -100,6 +101,7 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     pick_in_stock_serials_for_location,
     quantize_cost,
@@ -1183,6 +1185,7 @@ def _post_sales_invoice_locked(
             assert item is not None
             if item.item_type != ItemType.SERVICE.value:
                 lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
+        lock_item_costs(db, (ln.item_id for ln in inv.lines))
 
     je_lines: list[JournalLineInput] = []
     if inv.total > Decimal("0"):
@@ -1315,7 +1318,25 @@ def _post_sales_invoice_locked(
                     total_cost=quantize_cost(-ln.quantity * wh_unit_cost),
                     reason=f"Sold via Invoice {inv.invoice_number}",
                     lock_already_held=True,
+                    allow_negative=True,
                 )
+                left = lock_or_create_balance(
+                    db, item_id=item.id, location_id=loc.id
+                ).quantity_on_hand
+                if left < Decimal("0"):
+                    record_audit(
+                        db,
+                        actor_id=actor_id,
+                        action="stock.sold_below_zero",
+                        entity_type="sales_invoice",
+                        entity_id=str(inv.id),
+                        details={
+                            "invoice_number": inv.invoice_number,
+                            "sku": item.sku,
+                            "location": loc.code,
+                            "quantity_after": str(left),
+                        },
+                    )
                 db.flush()
                 ln.stock_movement_id = mv.id
                 created_movements.append(mv)
@@ -1899,7 +1920,19 @@ def reverse_sales_invoice(
     inv_default_id = acc_defaults["inventory"]
     assert ar_acc_id and sales_acc_id and cogs_acc_id and sni_acc_id and inv_default_id
 
+    if inv.shipment_id is None:
+        # One order for all documents (by item), so that two of them cannot wait for each other.
+        for item_id in sorted(
+            {ln.item_id for ln in inv.lines if ln.item.item_type != ItemType.SERVICE.value},
+            key=str,
+        ):
+            lock_or_create_balance(db, item_id=item_id, location_id=loc.id)
+        lock_item_costs(db, (ln.item_id for ln in inv.lines))
+
     rev_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
+    restored: list[StockMovement] = []
     if inv.total > Decimal("0"):
         rev_lines.append(
             JournalLineInput(
@@ -1945,7 +1978,6 @@ def reverse_sales_invoice(
                     )
                 )
         elif item.item_type != ItemType.SERVICE.value:
-            lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
             update_weighted_average_cost(
                 db,
                 item=item,
@@ -1953,7 +1985,7 @@ def reverse_sales_invoice(
                 incoming_unit_cost=ln.cogs_unit_cost,
                 location_id=loc.id,
             )
-            apply_stock_movement(
+            movement = apply_stock_movement(
                 db,
                 item=item,
                 location_id=loc.id,
@@ -1968,7 +2000,9 @@ def reverse_sales_invoice(
                 total_cost=quantize_cost(ln.cogs_total),
                 reason=f"Reverse Invoice {inv.invoice_number}: {payload.reason.strip()}",
                 lock_already_held=True,
+                settlement_lines=settlement_lines,
             )
+            restored.append(movement)
             if ln.serial_numbers:
                 sus = list(
                     db.scalars(
@@ -2045,7 +2079,9 @@ def reverse_sales_invoice(
             q.converted_invoice_id = None
             q.status = QuotationStatus.ACCEPTED.value
 
-    if inv.journal_entry_id is not None and rev_lines:
+    rev_lines.extend(settlement_lines)
+    # Without an invoice journal (no price, no cost) only a cost difference is posted.
+    if rev_lines and (inv.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
             entry_date=payload.reversal_date or date.today(),
@@ -2059,10 +2095,14 @@ def reverse_sales_invoice(
             branch_id=inv.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, inv.journal_entry_id)
+        orig_je = (
+            db.get(JournalEntry, inv.journal_entry_id) if inv.journal_entry_id else None
+        )
         if orig_je is not None:
             orig_je.status = JournalStatus.REVERSED.value
         inv.reversal_journal_entry_id = rev_je.id
+        for movement in restored:
+            movement.journal_entry_id = rev_je.id
 
     inv.status = SalesInvoiceStatus.REVERSED.value
     inv.reversed_by = actor_id

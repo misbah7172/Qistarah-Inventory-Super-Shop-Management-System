@@ -85,7 +85,7 @@ You can add items from **Inventory** or **Services**:
    - **Item Type:** Goods or Service.
    - **Item Name:** Clear everyday name. **Name (Bangla)** is optional.
    - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. Choose the **Brand** from the list. The **Supplier** field suggests names you used before.
-   - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Min Stock Alert** (for physical products).
+   - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Default reorder level (all branches)** (for physical products; 0 = no alert). A branch can have its own level, see section 8.
    - **Barcode** (optional): scan it here. You see at once if another item has it.
    - **Unit Cost** & optional **Selling Price** (retail price for one base unit, VAT included). An item without a selling price can still be sold, but the price must be typed each time.
    - **VAT %** and **HS code** (optional). They are saved for later and are not added to bills yet.
@@ -196,11 +196,18 @@ On any item row (or on an item's detail page):
 - **Transfer Stock (Left/Right arrow icon):** Move stock from one storage location (for example, `MAIN`) to another (for example, `WH-A1`).
 - **Stock Adjustments (Dedicated Sidebar Page — Maker-Checker Controlled):**
   - Open **Stock Adjustments** in the sidebar (hidden from Operators and Viewers to prevent unauthorized stock write-offs).
-  - **Worksheet (Inventory Manager or Admin):** Choose a Location, pick a Reason Category (*Cycle Count*, *Damaged*, *Defective/Scrap*, *Found Stock*, *Shrinkage*, etc.), add a memo, scan or add items, and type **New Qty** or **Change (+/-)**. Decreasing serialized items requires selecting the exact affected serial numbers (`S/N`). Submitting creates a **Pending Approval** request without changing stock yet.
+  - **Worksheet (Inventory Manager or Admin):** Choose a Location, pick a Reason Category (*Cycle Count*, *Damaged*, *Defective/Scrap*, *Found Stock*, *Count shortage*, *Expired*, *Lost or stolen*, *Sample / promotion*, *Internal use*, etc.), add a memo, scan or add items, and type **New Qty** or **Change (+/-)**. Decreasing serialized items requires selecting the exact affected serial numbers (`S/N`). Submitting creates a **Pending Approval** request without changing stock yet.
   - **Approval & Posting (users whose role has *Approve stock adjustments*, by default Super Admin and Owner / Admin):** Approvers review **Pending Approvals** (showing quantity variances, serials, and financial cost impact `$`) and click **Approve & Post** (a second approver must approve your own request whenever another active approver exists) or **Reject**.
+  - *Expired*, *Lost or stolen* and *Sample / promotion* can only take stock out. Each reason has its own default account (samples: `6300 Samples & Promotion`, internal use: `6000`, all others: `5100`); you can choose another expense or cost of goods sold account, or an other income account when the adjustment only adds stock. The report **Stock Adjustments by Reason** shows what each reason cost in a period.
+- **Selling below zero stock:** normally a sale needs enough stock. The Super Admin can allow selling before the goods are entered (**Users & Settings → System & Scale → Selling Below Zero Stock**), or for one item on its page (*Sell below zero*). A reason is asked and kept in the audit log.
+  - Once it is on, everybody who may complete a sale can do it. The sales screens show *Stock will go below zero (-3 pcs)*.
+  - Only sales can do this. Transfers, returns to a vendor and write-offs always need enough stock. Items with serial numbers, items with reserved stock and items without a cost price never go below zero.
+  - To correct it, receive the goods on their purchase order, or count the item and make a stock adjustment. **Receive Stock** on the item page does not work while the item is below zero.
+  - The sale uses the last known cost. If the goods then arrive at another cost, the difference is posted to `5050 Negative Stock Cost Difference` (part of Cost of Goods Sold) on the day they arrive. Example: 3 sold at a cost of 100, received at 120: 60 more cost.
+  - Look at the report **Stock Below Zero** before you close a month.
 - **Check History (`Stock Movements` page):** View every addition, removal, transfer, build, and shipment with its financial value.
   - Click **Reverse** (circular arrow) to post a balancing correction entry.
-  - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion).
+  - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion). Reversals and transfers always stay in the history; correct them with a new document or a stock adjustment.
 
 ---
 
@@ -277,7 +284,10 @@ Each scanned label is its own line. A weight label uses today's price. A price l
 
 1. Open **Purchase Orders**:
    - **Purchase Orders tab:** View Draft, Ordered, Partially Received, Received, and Cancelled orders.
-   - **Low-Stock Reorder tab:** Automatically lists items whose `(Available + On Order)` stock is at or below their minimum alert level. Select items and click **Create PO** to pre-fill an order in one step.
+   - **Low-Stock Reorder tab:** Lists items whose stock, open orders and incoming transfers together are at or below the reorder level, one row per item and branch. The suggested quantity is rounded up to the pack you buy in, for example *2 carton (24 pcs)*. Rows that are already on a draft order start without a tick. Choose one supplier and click **Create PO** to pre-fill the order.
+   - **Edit Levels tab:** the levels of the branch selected at the top: *Reorder at* (empty = company default, 0 = no alert), *Order quantity* and *Maximum* (both optional). Change several items and save them together. The item page has the same for one item, in all your branches.
+   - An item is **low** when its stock is at or below its reorder level, also when nothing is left. Items without a level are never "low"; find empty ones in Inventory with *Out of Stock*. A new branch only gets alerts for items it stocks or has a level for.
+   - Only people who see all branches can change the company default of an existing item.
 2. Click **+ New Purchase Order**, pick a saved vendor (or type a supplier name), add items/quantities/unit costs, and click **Save as Draft** or **Create & Place Order**.
    - Placed orders immediately increase each item's **On Order** count across Inventory.
 3. When a delivery arrives:
@@ -315,7 +325,7 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
 - **Shipped COGS & Gross Margin** — cost, billed price, and profit margin per shipped item.
 - **Purchase Orders Summary** & **Open PO Items (On Order)** — supplier order tracking.
 - **Recurring Services & Renewals (12-Mo)** — active, due-soon, and overdue client/vendor service renewal schedules.
-- **Loose Stock**, **Low-Stock**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
+- **Loose Stock**, **Low-Stock**, **Stock Adjustments by Reason**, **Stock Below Zero**, **Negative Stock Cost Differences**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
 
 ---
 
@@ -372,8 +382,8 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
 
 #### C. Order From Suppliers & Prevent Stockouts (`Purchase Orders`)
-1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose `(Available + On Order)` stock is at or below its **Min Stock Alert**.
-2. Tick the items you want to restock and click **Create PO** (or click **+ New Purchase Order** manually).
+1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose stock, open orders and incoming transfers are at or below its **reorder level**.
+2. Choose the supplier, keep the ticks of the items you want to restock and click **Create PO** (or click **+ New Purchase Order** manually).
 3. Pick your vendor from **Recipients** (or enter a supplier name), verify quantities and unit costs, and click **Create & Place Order**.
 4. When the supplier delivers, open the PO, click **Receive Goods**, adjust actual invoice **Unit Cost** if supplier prices changed, and click **Confirm Stock Receipt**.
    - Partial deliveries keep the order as **Partially Received** until all lines arrive.

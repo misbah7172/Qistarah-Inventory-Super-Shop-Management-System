@@ -742,6 +742,7 @@ export function SalesInvoicesPage() {
 
             <SalesLineEditor
               showSerials
+              stockLocationId={locationId}
               lines={lines}
               prices={prices}
               items={allItems}

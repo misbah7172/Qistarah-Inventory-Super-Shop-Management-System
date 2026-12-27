@@ -1,7 +1,7 @@
 """Payables service: Vendors AP, Vendor Bills (3-way match), Payments, Reconciliation."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -79,6 +79,7 @@ from app.services.idempotency_service import (
     store_idempotency_result,
 )
 from app.services.inventory_service import (
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     sync_item_blended_unit_cost,
@@ -771,6 +772,18 @@ def _assert_nothing_received_since(db: Session, bill: VendorBill) -> None:
         )
 
 
+def _lock_revalued_stock(db: Session, receipt_lines: Iterable[PurchaseOrderReceiptLine]) -> None:
+    """Lock the stock whose cost a bill changes in item order, whatever the order of its lines."""
+    pairs = {
+        (rl.item_id, rl.receipt.location_id)
+        for rl in receipt_lines
+        if rl.item.item_type != ItemType.SERVICE.value
+    }
+    for item_id, location_id in sorted(pairs, key=lambda pair: (str(pair[0]), str(pair[1]))):
+        lock_or_create_balance(db, item_id=item_id, location_id=location_id)
+    lock_item_costs(db, (item_id for item_id, _location_id in pairs))
+
+
 def _post_vendor_bill_locked(
     db: Session,
     bill: VendorBill,
@@ -842,6 +855,15 @@ def _post_vendor_bill_locked(
         ).all():
             locked_po_items[pi.id] = pi
     _assert_nothing_received_since(db, bill)
+    _lock_revalued_stock(
+        db,
+        (
+            locked_rls[ln.po_receipt_line_id]
+            for ln in bill.lines
+            if ln.po_receipt_line_id is not None
+            and ln.unit_price != locked_rls[ln.po_receipt_line_id].unit_cost
+        ),
+    )
 
     je_lines: list[JournalLineInput] = []
     any_discrepancy = False
@@ -1433,6 +1455,14 @@ def reverse_vendor_bill(
             .execution_options(populate_existing=True)
         ).all():
             locked_po_items[pi.id] = pi
+    _lock_revalued_stock(
+        db,
+        (
+            locked_rls[ln.po_receipt_line_id]
+            for ln in bill.lines
+            if ln.po_receipt_line_id is not None and ln.inventory_reval_amount != Decimal("0")
+        ),
+    )
 
     # Quantities billed before receipt may since have been settled by a goods receipt
     # (Unbilled Clearing -> receipt). Reversing the bill would then leave the receipt

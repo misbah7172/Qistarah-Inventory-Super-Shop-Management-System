@@ -64,7 +64,6 @@ from app.services.branch_guard import (
     branch_codes,
     default_location_for_branch,
 )
-from app.services.catalogue_service import list_items_with_stock
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -73,11 +72,13 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     create_received_serial_units,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
     validate_received_serials,
 )
+from app.services.reorder_service import get_suggestions
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 from app.services.unit_service import (
@@ -636,6 +637,7 @@ def receive_purchase_order_items(
     for po_item, _entered, _serials in sorted(validated_lines, key=lambda x: str(x[0].item_id)):
         if po_item.item.item_type != ItemType.SERVICE.value:
             lock_or_create_balance(db, item_id=po_item.item_id, location_id=recv_loc.id)
+    lock_item_costs(db, (po_item.item_id for po_item, _entered, _serials in validated_lines))
 
     receipt_number = next_sequence_codes(db, prefix="QST-RCV", count=1)[0]
     receipt = PurchaseOrderReceipt(
@@ -660,6 +662,8 @@ def receive_purchase_order_items(
         inv_ref = f"{inv_ref} ({receipt.supplier_invoice_ref})"
 
     je_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
     total_grni_val = Decimal("0")
     created_movements: list[StockMovement] = []
     unbilled_clearing_id = acc_defaults["unbilled_clearing"]
@@ -725,6 +729,7 @@ def receive_purchase_order_items(
                 total_cost=quantize_cost(qty_recv * eff_cost),
                 reason=payload.notes or f"Received via {receipt_number} on {po.po_number}",
                 lock_already_held=True,
+                settlement_lines=settlement_lines,
             )
             db.flush()
             movement_id = movement.id
@@ -845,6 +850,7 @@ def receive_purchase_order_items(
                 description=f"GRNI {po.po_number} / {receipt_number}",
             )
         )
+    je_lines.extend(settlement_lines)
     if len(je_lines) >= 2:
         je = create_and_post_journal_entry(
             db,
@@ -1072,45 +1078,5 @@ def get_purchase_order_detail(
 
 
 def get_reorder_suggestions(db: Session, *, scope: BranchScope) -> list[ReorderSuggestionOut]:
-    """Return active items whose (available + on_order) is at or below min_stock_threshold.
-
-    Stock totals cover the scope's branches (a branch reorders for its own stock)."""
-    items, _total = list_items_with_stock(db, page=1, page_size=5000, scope=scope)
-
-    suggestions: list[ReorderSuggestionOut] = []
-    for item in items:
-        if item.item_type == ItemType.SERVICE or item.min_stock_threshold <= Decimal("0"):
-            continue
-        if item.status == ItemStatus.DISCONTINUED:
-            continue
-        projected = item.total_available + item.total_on_order
-        if projected > item.min_stock_threshold:
-            continue
-
-        # Suggest topping up to 2x min_stock_threshold (minimum 1)
-        raw_qty = max(Decimal("1"), (item.min_stock_threshold * Decimal("2")) - projected)
-        suggested_qty = (
-            Decimal(int(raw_qty.to_integral_value()))
-            if item.whole_units_only
-            else raw_qty.quantize(Decimal("0.0001"))
-        )
-        if suggested_qty < Decimal("1") and item.whole_units_only:
-            suggested_qty = Decimal("1")
-
-        suggestions.append(
-            ReorderSuggestionOut(
-                item_id=item.id,
-                sku=item.sku,
-                name=item.name,
-                item_type=item.item_type.value,
-                supplier=item.supplier,
-                unit_of_measure=item.unit_of_measure,
-                available_loose=item.total_available,
-                on_order=item.total_on_order,
-                min_stock_threshold=item.min_stock_threshold,
-                suggested_order_qty=suggested_qty,
-                unit_cost=item.unit_cost,
-                estimated_cost=quantize_cost(suggested_qty * (item.unit_cost or Decimal("0"))),
-            )
-        )
-    return suggestions
+    """What to order per item and branch (``reorder_service.get_suggestions``)."""
+    return get_suggestions(db, scope=scope)

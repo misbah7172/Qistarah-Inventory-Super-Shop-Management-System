@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
@@ -20,9 +21,11 @@ from app.domain.enums import (
     MovementReferenceType,
     MovementType,
     SerialStatus,
+    StockAdjustmentReason,
     StockAdjustmentStatus,
 )
-from app.models.accounting import JournalEntry
+from app.domain.stock_rules import DECREASE_ONLY_REASONS
+from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, Location
@@ -35,12 +38,14 @@ from app.schemas.inventory import (
     StockAdjustmentCreateRequest,
     StockAdjustmentLineOut,
     StockAdjustmentOut,
+    StockAdjustmentReasonOut,
 )
 from app.services.accounting_service import (
+    CONTROL_ACCOUNT_SUBTYPES,
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
     quantize_money,
-    validate_non_control_account,
+    validate_adjustment_offset_account,
 )
 from app.services.audit_service import record_audit
 from app.services.branch_guard import assert_location_in_scope, default_location_for_branch
@@ -51,24 +56,73 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import (
     apply_stock_movement,
+    arrived_below_zero,
     ensure_stock_tracked_item,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     normalize_serial_list,
     pick_in_stock_serials_for_location,
     post_adjustment_line_with_serials,
     quantize_cost,
+    settled_amount,
     validate_quantity_for_item,
     validate_received_serials,
 )
 from app.services.sequence_service import next_sequence_codes
 
 APPROVE_PERMISSION = "stock:adjust"
+INTERNAL_USE_ACCOUNT_CODE = "6000"
 
 
 def utcnow() -> datetime:
     """Return timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+def _reason_account_id(
+    db: Session, reason: str, acc_defaults: dict[str, Any]
+) -> uuid.UUID | None:
+    """Offset account of a reason when nobody chose one; Shrinkage unless the reason has its own
+    and that account can be used."""
+    account: Account | None = None
+    if reason == StockAdjustmentReason.SAMPLE.value and acc_defaults["samples"] is not None:
+        account = db.get(Account, acc_defaults["samples"])
+    elif reason == StockAdjustmentReason.INTERNAL_USE.value:
+        account = db.scalar(select(Account).where(Account.code == INTERNAL_USE_ACCOUNT_CODE))
+    if (
+        account is not None
+        and account.is_active
+        and account.account_subtype not in CONTROL_ACCOUNT_SUBTYPES
+    ):
+        return account.id
+    default: uuid.UUID | None = acc_defaults["inventory_adj"]
+    return default
+
+
+def list_adjustment_reasons(db: Session) -> list[StockAdjustmentReasonOut]:
+    """Every reason with the account it posts to when no other account is chosen."""
+    acc_defaults = get_settings_for_account_resolution(db)
+    ids = {r: _reason_account_id(db, r.value, acc_defaults) for r in StockAdjustmentReason}
+    accounts = {
+        a.id: a
+        for a in db.scalars(
+            select(Account).where(Account.id.in_({i for i in ids.values() if i is not None}))
+        )
+    }
+    out = []
+    for reason, account_id in ids.items():
+        account = accounts.get(account_id) if account_id is not None else None
+        out.append(
+            StockAdjustmentReasonOut(
+                reason=reason,
+                decrease_only=reason.value in DECREASE_ONLY_REASONS,
+                account_id=account_id,
+                account_code=account.code if account else None,
+                account_name=account.name if account else None,
+            )
+        )
+    return out
 
 
 def _to_adjustment_out(adj: StockAdjustment) -> StockAdjustmentOut:
@@ -198,11 +252,11 @@ def create_adjustment_request(
     if not location.is_active:
         raise NotFoundError("Active storage location not found")
 
+    offset_account_id: uuid.UUID | None
     if payload.offset_account_id is not None:
-        validate_non_control_account(db, payload.offset_account_id)
         offset_account_id = payload.offset_account_id
     else:
-        offset_account_id = acc_defaults["inventory_adj"]
+        offset_account_id = _reason_account_id(db, payload.reason_category.value, acc_defaults)
 
     seen_items: set[uuid.UUID] = set()
     prepared_lines: list[StockAdjustmentLine] = []
@@ -268,12 +322,18 @@ def create_adjustment_request(
             direction = line_in.direction
             quantity = line_in.quantity
             delta = quantity if direction == "increase" else -quantity
-            if on_hand + delta < Decimal("0"):
+            # An increase may leave stock below zero: it corrects a part of it.
+            if direction != "increase" and on_hand + delta < Decimal("0"):
                 raise ConflictError(
                     f"Insufficient stock for {item.sku} at {location.code}: available {available}"
                 )
             counted_qty = on_hand + delta
 
+        if direction == "increase" and payload.reason_category.value in DECREASE_ONLY_REASONS:
+            raise ValidationDomainError(
+                f"Reason '{payload.reason_category.value}' only takes stock out; "
+                f"'{item.sku}' would go up. Use a stock count or found stock instead"
+            )
         validate_quantity_for_item(item, quantity)
 
         cleaned_serials: list[str] = []
@@ -323,6 +383,13 @@ def create_adjustment_request(
                 line_cost_impact=line_cost_impact,
                 serial_numbers=cleaned_serials,
             )
+        )
+
+    if payload.offset_account_id is not None:
+        validate_adjustment_offset_account(
+            db,
+            payload.offset_account_id,
+            only_increases=all(line.direction == "increase" for line in prepared_lines),
         )
 
     ref_code = next_sequence_codes(db, prefix="QST-ADJ", count=1, width=5)[0]
@@ -475,15 +542,14 @@ def approve_adjustment_request(
         raise ConflictError("Target storage location is no longer active")
 
     effective_offset_id = (
-        offset_account_id or adj.offset_account_id or acc_defaults["inventory_adj"]
+        offset_account_id
+        or adj.offset_account_id
+        or _reason_account_id(db, adj.reason_category, acc_defaults)
     )
     if effective_offset_id is None:
         raise ValidationDomainError(
             "Default Inventory Adjustment & Shrinkage account (5100) is not configured"
         )
-    offset_acc = validate_non_control_account(db, effective_offset_id)
-    adj.offset_account_id = offset_acc.id
-
     lines = list(
         db.scalars(
             select(StockAdjustmentLine)
@@ -493,15 +559,24 @@ def approve_adjustment_request(
     )
     if not lines:
         raise ValidationDomainError("Adjustment request has no lines")
+    offset_acc = validate_adjustment_offset_account(
+        db,
+        effective_offset_id,
+        only_increases=all(line.direction == "increase" for line in lines),
+    )
+    adj.offset_account_id = offset_acc.id
 
     # Lock location balances deterministically in item_id order to avoid deadlocks.
     for line in lines:
         lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
+    lock_item_costs(db, (line.item_id for line in lines))
 
     combined_reason = f"[{adj.reason_category}] {adj.reason_notes}"
     total_cost_impact = Decimal("0")
     created_movements: list[StockMovement] = []
     je_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
 
     for line in lines:
         item = db.get(InventoryItem, line.item_id)
@@ -518,6 +593,7 @@ def approve_adjustment_request(
             actor_id=actor_id,
             reference_id=adj.reference_code,
             lock_already_held=True,
+            settlement_lines=settlement_lines,
         )
         created_movements.append(movement)
         line.movement_id = movement.id
@@ -579,6 +655,7 @@ def approve_adjustment_request(
                     )
                 )
 
+    je_lines.extend(settlement_lines)
     if je_lines:
         je = create_and_post_journal_entry(
             db,
@@ -681,45 +758,21 @@ def reverse_adjustment_request(
     )
     for line in lines:
         lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
+    lock_item_costs(db, (line.item_id for line in lines))
 
-    rev_je_id: uuid.UUID | None = None
-    if adj.journal_entry_id is not None:
-        orig_je = db.scalar(
+    orig_je = (
+        db.scalar(
             select(JournalEntry)
             .options(joinedload(JournalEntry.lines))
             .where(JournalEntry.id == adj.journal_entry_id)
         )
-        if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
-            rev_je_lines = [
-                JournalLineInput(
-                    account_id=ln.account_id,
-                    debit=ln.credit,
-                    credit=ln.debit,
-                    recipient_id=ln.recipient_id,
-                    location_id=ln.location_id,
-                    item_id=ln.item_id,
-                    branch_id=ln.branch_id,
-                    description=f"Reversal of {adj.reference_code}: {ln.description or ''}".strip(),
-                )
-                for ln in orig_je.lines
-            ]
-            if rev_je_lines:
-                rev_je = create_and_post_journal_entry(
-                    db,
-                    entry_date=utcnow().date(),
-                    memo=f"Reversal of Stock Adjustment {adj.reference_code}: {reason.strip()}",
-                    lines=rev_je_lines,
-                    source_type=JournalSourceType.REVERSAL,
-                    source_id=str(adj.id),
-                    source_reference=adj.reference_code,
-                    reversed_entry_id=orig_je.id,
-                    actor_id=actor_id,
-                    branch_id=orig_je.branch_id,
-                    commit=False,
-                )
-                orig_je.status = JournalStatus.REVERSED.value
-                rev_je_id = rev_je.id
-                adj.reversal_journal_entry_id = rev_je.id
+        if adj.journal_entry_id is not None
+        else None
+    )
+    reverse_journal = orig_je is not None and orig_je.status == JournalStatus.POSTED.value
+    # Undoing goods that came in while stock was below zero may leave a cost difference.
+    settlement_lines: list[JournalLineInput] = []
+    reversals: list[StockMovement] = []
 
     for line in lines:
         if line.movement_id is None:
@@ -743,6 +796,7 @@ def reverse_adjustment_request(
         if item is None:
             raise NotFoundError("Referenced item no longer exists")
 
+        settles = reverse_journal and arrived_below_zero(db, orig_mov)
         rev_mov = apply_stock_movement(
             db,
             item=item,
@@ -757,11 +811,14 @@ def reverse_adjustment_request(
             total_cost=quantize_cost(
                 -orig_mov.quantity_delta * (orig_mov.unit_cost or Decimal("0"))
             ),
-            journal_entry_id=rev_je_id,
             reason=f"Reversal of {adj.reference_code}: {reason.strip()}",
             lock_already_held=True,
+            settlement_lines=settlement_lines if settles else None,
+            settlement_in_journal=(
+                -settled_amount(db, orig_mov) if settles else Decimal("0")
+            ),
         )
-        _ = rev_mov
+        reversals.append(rev_mov)
 
         if item.is_serialized and line.serial_numbers:
             sns = list(line.serial_numbers)
@@ -808,6 +865,44 @@ def reverse_adjustment_request(
                     su.status = SerialStatus.IN_STOCK.value
                     su.current_location_id = location.id
                     su.notes = f"Restored from reversed {adj.reference_code}: {reason.strip()}"
+
+    rev_je_id: uuid.UUID | None = None
+    if orig_je is not None and reverse_journal:
+        rev_je = create_and_post_journal_entry(
+            db,
+            entry_date=utcnow().date(),
+            memo=f"Reversal of Stock Adjustment {adj.reference_code}: {reason.strip()}",
+            lines=[
+                *(
+                    JournalLineInput(
+                        account_id=ln.account_id,
+                        debit=ln.credit,
+                        credit=ln.debit,
+                        recipient_id=ln.recipient_id,
+                        location_id=ln.location_id,
+                        item_id=ln.item_id,
+                        branch_id=ln.branch_id,
+                        description=(
+                            f"Reversal of {adj.reference_code}: {ln.description or ''}".strip()
+                        ),
+                    )
+                    for ln in orig_je.lines
+                ),
+                *settlement_lines,
+            ],
+            source_type=JournalSourceType.REVERSAL,
+            source_id=str(adj.id),
+            source_reference=adj.reference_code,
+            reversed_entry_id=orig_je.id,
+            actor_id=actor_id,
+            branch_id=orig_je.branch_id,
+            commit=False,
+        )
+        orig_je.status = JournalStatus.REVERSED.value
+        rev_je_id = rev_je.id
+        adj.reversal_journal_entry_id = rev_je.id
+        for rev_mov in reversals:
+            rev_mov.journal_entry_id = rev_je.id
 
     adj.status = StockAdjustmentStatus.REVERSED.value
     adj.reversed_by = actor_id

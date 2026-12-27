@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import {
   Table,
@@ -22,6 +23,13 @@ export interface ReportOption {
   key: string;
   label: string;
   endpoint: string;
+  /** Takes start_date and end_date. */
+  hasDates?: boolean;
+}
+
+function isoDate(d: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
 const CORE_REPORTS: ReportOption[] = [
@@ -68,6 +76,19 @@ const CORE_REPORTS: ReportOption[] = [
     endpoint: "/reports/total-accounted",
   },
   { key: "low-stock", label: "Low-Stock Report", endpoint: "/reports/low-stock" },
+  {
+    key: "adjustments-by-reason",
+    label: "Stock Adjustments by Reason",
+    endpoint: "/reports/adjustments-by-reason",
+    hasDates: true,
+  },
+  { key: "negative-stock", label: "Stock Below Zero", endpoint: "/reports/negative-stock" },
+  {
+    key: "negative-stock-costs",
+    label: "Negative Stock Cost Differences",
+    endpoint: "/reports/negative-stock-costs",
+    hasDates: true,
+  },
   {
     key: "manufacturing-history",
     label: "Manufacturing & Assembly History",
@@ -122,10 +143,20 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
   const [exportError, setExportError] = useState<string | null>(null);
   const current = allReports.find((r) => r.key === selectedKey) ?? allReports[0];
   const canSeeCosts = useCanSeeCosts();
+  const [startDate, setStartDate] = useState(() => {
+    const now = new Date();
+    return isoDate(new Date(now.getFullYear(), now.getMonth(), 1));
+  });
+  const [endDate, setEndDate] = useState(() => isoDate(new Date()));
+  const badDates = Boolean(current.hasDates) && (!startDate || !endDate || startDate > endDate);
+  const url = current.hasDates
+    ? `${current.endpoint}?start_date=${startDate}&end_date=${endDate}`
+    : current.endpoint;
 
   const reportQuery = useQuery({
-    queryKey: ["report", current.key],
-    queryFn: () => apiRequestWithScope<Array<Record<string, unknown>>>(current.endpoint),
+    queryKey: ["report", current.key, url],
+    queryFn: () => apiRequestWithScope<Array<Record<string, unknown>>>(url),
+    enabled: !badDates,
   });
 
   const rows = reportQuery.data?.data ?? [];
@@ -137,9 +168,9 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
 
   // Fetch (not a plain link) so the export carries the active branch header.
   const downloadCsv = () => {
-    const sep = current.endpoint.includes("?") ? "&" : "?";
+    const sep = url.includes("?") ? "&" : "?";
     setExportError(null);
-    void downloadApiFile(`${current.endpoint}${sep}export=csv`, `${current.key}.csv`).catch(
+    void downloadApiFile(`${url}${sep}export=csv`, `${current.key}.csv`).catch(
       (err: Error) => setExportError(err.message)
     );
   };
@@ -150,7 +181,7 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Reports</h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Select
             className="w-72"
             value={selectedKey}
@@ -162,13 +193,32 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
               </option>
             ))}
           </Select>
-          <Button variant="outline" onClick={downloadCsv}>
+          {current.hasDates && (
+            <>
+              <Input
+                type="date"
+                className="w-40"
+                aria-label="From date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+              <Input
+                type="date"
+                className="w-40"
+                aria-label="To date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </>
+          )}
+          <Button variant="outline" disabled={badDates} onClick={downloadCsv}>
             <Download className="h-4 w-4" />
             Export CSV
           </Button>
         </div>
       </div>
 
+      {badDates && <Alert variant="warning">Choose a start date on or before the end date.</Alert>}
       {exportError && <Alert variant="destructive">{exportError}</Alert>}
       {reportQuery.isError && (
         <Alert variant="destructive">{reportQuery.error.message}</Alert>

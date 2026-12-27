@@ -27,7 +27,6 @@ from app.reports.inventory_reports import (
     report_embedded_valuation,
     report_inventory_valuation,
     report_loose_stock,
-    report_low_stock,
     report_manufacturing_history,
     report_serial_traceability,
     report_total_accounted,
@@ -44,6 +43,12 @@ from app.reports.shipment_reports import (
     report_shipment_history,
     report_shipment_returns,
     report_shipped_by_vendor,
+)
+from app.reports.stock_rules_reports import (
+    report_adjustments_by_reason,
+    report_cost_settlements,
+    report_low_stock,
+    report_negative_stock,
 )
 from app.services.branch_guard import BRANCH_SCOPE_HEADER, scope_header_value
 from app.services.branch_service import default_branch_id
@@ -502,3 +507,70 @@ def recurring_services_report_endpoint(
         user=_user,
     )
 
+
+@router.get("/adjustments-by-reason")
+def adjustments_by_reason_endpoint(
+    response: Response,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Cost of approved stock adjustments per reason, less reversals, by posting date."""
+    end = end_date or date.today()
+    start = start_date or end.replace(day=1)
+    return _format_or_csv(
+        report_adjustments_by_reason(db, start, end, scope=scope),
+        filename="adjustments_by_reason.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )
+
+
+@router.get("/negative-stock")
+def negative_stock_endpoint(
+    response: Response,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Stock below zero now."""
+    return _format_or_csv(
+        report_negative_stock(db, scope=scope),
+        filename="negative_stock.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )
+
+
+@router.get("/negative-stock-costs")
+def negative_stock_costs_endpoint(
+    response: Response,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Cost differences posted when goods arrived for stock below zero."""
+    end = end_date or date.today()
+    start = start_date or end.replace(day=1)
+    return _format_or_csv(
+        report_cost_settlements(db, start, end, scope=scope),
+        filename="negative_stock_costs.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )

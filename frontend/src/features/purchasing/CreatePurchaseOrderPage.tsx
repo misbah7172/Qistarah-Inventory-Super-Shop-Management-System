@@ -184,7 +184,6 @@ export function CreatePurchaseOrderPage() {
       queryClient.invalidateQueries({ queryKey: ["banking"] });
       queryClient.invalidateQueries({ queryKey: ["payables"] });
       queryClient.invalidateQueries({ queryKey: ["items"] });
-      queryClient.invalidateQueries({ queryKey: ["reorder-suggestions"] });
       navigate(`/purchase-orders/${created.id}`);
     },
   });

@@ -154,7 +154,6 @@ export function PurchaseOrderDetailPage() {
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["purchase-order", poId] });
     queryClient.invalidateQueries({ queryKey: ["purchase-orders"] });
-    queryClient.invalidateQueries({ queryKey: ["reorder-suggestions"] });
     queryClient.invalidateQueries({ queryKey: ["items"] });
     queryClient.invalidateQueries({ queryKey: ["balances"] });
     queryClient.invalidateQueries({ queryKey: ["movements"] });

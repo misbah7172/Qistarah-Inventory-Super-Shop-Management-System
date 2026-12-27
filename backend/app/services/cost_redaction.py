@@ -44,6 +44,8 @@ COSTS_PERMISSION = "costs:read"
 # Output keys that carry cost-type data, wherever they appear in a payload.
 INVENTORY_COST_FIELDS: frozenset[str] = frozenset(
     {
+        # audit details of a stock adjustment request
+        "estimated_cost_impact",
         # items, balances, movements, receipts
         "unit_cost",
         "total_cost",
@@ -91,6 +93,11 @@ INVENTORY_COST_FIELDS: frozenset[str] = frozenset(
         "embedded_value",
         "total_physical_value",
         "open_value",
+        # stock below zero: the cost difference when goods arrive; adjustments by reason
+        "held_unit_cost",
+        "incoming_unit_cost",
+        "settlement_amount",
+        "cost_value",
         # service subscriptions: what we pay the provider
         "recurring_cost",
         # purchase-price variance and inventory cost on bills / purchase returns

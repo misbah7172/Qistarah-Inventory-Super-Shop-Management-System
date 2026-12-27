@@ -321,10 +321,10 @@ General rules for every work item:
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.
 3. **Units** (1.3). Done (phase 33, migration `b6f1d8a3c724`). Units are edited in the item form.
 4. **Price tiers** (1.4). Done (phase 34, migration `f3a9c5d7e214`): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
-5. **Per-branch reorder.**
+5. **Per-branch reorder.** Done (phase 36, migration `d8b5f2c4e917`): `reorder_service`, levels edited on the item page or as a grid under Purchase Orders. CSV import of levels waits for item 11.
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.
    - Low-stock report and dashboard count per branch.
-   - Purchase suggestions are computed: `reorder_qty` when `on_hand + open PO ≤ reorder_level`.
+   - Purchase suggestions are computed when available + open PO + incoming transfers ≤ reorder level, rounded up to the purchase pack; draft orders are shown, not counted.
 6. **Barcodes.** Done (phase 35, migrations `b9d4f7a1c286` and `c3e8a1f5d702`). Differences from the first plan:
    - `barcode_kind` is `manufacturer|internal|legacy`. Carton is not a kind: it means `barcodes.item_unit_id` is set.
    - Scale labels: one list `system_settings.scale_barcode_formats` (prefix, digits, weight or price, divisor) and `inventory_items.scale_code`, instead of `scale_barcode_prefixes`.
@@ -332,8 +332,8 @@ General rules for every work item:
    - Owner decision: cashiers scan and print, but do not add, change or delete product barcodes.
    - Barcode CSV import and export moved to item 11 (opening stock import).
 7. **Batch/expiry** (1.5): migration `phase2x_batches` including the balance unique-key change, FEFO allocator, batch and expiry report.
-8. **Negative stock.** `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
-9. **Adjustment reasons.** Extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
+8. **Negative stock.** Done (phase 36): only sales can cross zero; goods sold before arrival settle their cost difference in account 5050. First plan: `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
+9. **Adjustment reasons.** Done (phase 36): `sample` posts to 6300, `expiry` and `loss` to 5100, with a report by reason. First plan: extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
 10. **Stock take.**
     - `stock_counts`:
       - `id`, `number` (prefix `QSH-CNT`), `branch_id`, `location_id`

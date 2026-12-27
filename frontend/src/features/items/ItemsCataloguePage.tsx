@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import {
   categoryPath,
@@ -83,7 +83,8 @@ export function ItemsCataloguePage({
   const [itemType, setItemType] = useState<string>(fixedItemType ?? "");
   const [categoryId, setCategoryId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [stockStatus, setStockStatus] = useState("");
+  const [searchParams] = useSearchParams();
+  const [stockStatus, setStockStatus] = useState(searchParams.get("stock_status") ?? "");
   const [brandId, setBrandId] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
@@ -307,6 +308,7 @@ export function ItemsCataloguePage({
                   <option value="in_stock">In Stock</option>
                   <option value="low_stock">Low Stock</option>
                   <option value="out_of_stock">Out of Stock</option>
+                  <option value="negative">Below Zero</option>
                   <option value="service">Service (Non-Stock)</option>
                 </Select>
               </>
@@ -442,7 +444,9 @@ export function ItemsCataloguePage({
                         Non-stock ({item.unit_of_measure})
                       </span>
                     ) : (
-                      `${formatNumber(item.total_available)} ${item.unit_of_measure}`
+                      <span className={Number(item.total_available) < 0 ? "text-destructive" : undefined}>
+                        {formatNumber(item.total_available)} {item.unit_of_measure}
+                      </span>
                     )}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs">
@@ -466,6 +470,12 @@ export function ItemsCataloguePage({
                   )}
                   <TableCell>
                     <StockStatusBadge status={item.stock_status} />
+                    {item.negative_location_count > 0 && (
+                      <div className="mt-1 text-xs text-destructive">
+                        Below zero in {item.negative_location_count}{" "}
+                        {item.negative_location_count === 1 ? "location" : "locations"}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="sticky right-0 border-l bg-card text-right">
                     <div className="inline-flex items-center [&>button]:h-8 [&>button]:w-8 [&>button]:p-0">

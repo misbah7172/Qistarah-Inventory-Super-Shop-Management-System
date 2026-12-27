@@ -28,6 +28,7 @@ from app.schemas.catalogue import (
     VariantPreviewRequest,
 )
 from app.schemas.common import PaginatedResponse
+from app.schemas.settings import ItemNegativeStockRequest
 from app.schemas.units import ItemUnitCreateRequest, ItemUnitOut, ItemUnitUpdateRequest
 from app.services.catalogue_service import (
     create_item,
@@ -43,6 +44,7 @@ from app.services.item_image_service import (
     remove_item_image,
     set_item_image,
 )
+from app.services.stock_policy_service import set_item_negative_stock
 from app.services.unit_service import (
     create_item_unit,
     delete_item_unit,
@@ -303,6 +305,21 @@ def update_item_endpoint(
         actor_role=current_user.role,
         can_create_brand=has_permission(current_user, "categories:write"),
     )
+
+
+@router.put("/{item_id}/negative-stock", response_model=ItemWithStockOut)
+def set_item_negative_stock_endpoint(
+    item_id: uuid.UUID,
+    payload: ItemNegativeStockRequest,
+    current_user: User = Depends(require_permission("stock:negative_allow")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ItemWithStockOut:
+    """May sales take this item below zero? The reason goes to the audit log."""
+    set_item_negative_stock(
+        db, item_id, policy=payload.policy, reason=payload.reason, actor_id=current_user.id
+    )
+    return get_item_with_stock(db, item_id, scope=scope)
 
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)

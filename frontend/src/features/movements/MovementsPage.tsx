@@ -40,6 +40,14 @@ import type {
   StockMovement,
 } from "@/types/api";
 
+/** The server never reverses or deletes these on their own. */
+const KEPT_MOVEMENTS = new Set<string>([
+  "reversal",
+  "transfer_out",
+  "transfer_in",
+  "transfer_shortfall",
+]);
+
 export function MovementsPage() {
   const { hasPermission } = useAuth();
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
@@ -253,7 +261,7 @@ export function MovementsPage() {
                   {canReverse && (
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
-                        {m.movement_type !== "reversal" && (
+                        {!KEPT_MOVEMENTS.has(m.movement_type) && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -266,18 +274,20 @@ export function MovementsPage() {
                             <RotateCcw className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:text-destructive"
-                          onClick={() => {
-                            setDeleteErr(null);
-                            setDeletingMovement(m);
-                          }}
-                          title="Delete movement & revert balance"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {!KEPT_MOVEMENTS.has(m.movement_type) && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => {
+                              setDeleteErr(null);
+                              setDeletingMovement(m);
+                            }}
+                            title="Delete movement & revert balance"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   )}

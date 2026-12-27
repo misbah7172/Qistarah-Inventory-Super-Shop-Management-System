@@ -85,12 +85,26 @@ export const QUICK_ADD_SUBTYPES = {
   /** Category side of a bank deposit/withdrawal: any non-control account except banks. */
   bankOffset: ALL_SUBTYPES.filter((s) => !CONTROL_SUBTYPES.has(s) && s !== "cash_bank"),
   expense: SUBTYPES_BY_TYPE.expense.map((s) => s.value),
+  adjustmentOffset: [...SUBTYPES_BY_TYPE.expense, ...SUBTYPES_BY_TYPE.cogs].map((s) => s.value),
   fixedAsset: ["fixed_asset"] as AccountSubtype[],
   accumulatedDepreciation: ["accumulated_depreciation"] as AccountSubtype[],
   assetOffset: ALL_SUBTYPES.filter(
     (s) => !CONTROL_SUBTYPES.has(s) && s !== "fixed_asset" && s !== "accumulated_depreciation"
   ),
 };
+
+/** Accounts a stock adjustment may post to: expense or cost of goods sold, and other income when
+ * every line adds stock. The server checks the same. */
+export function isAdjustmentOffset(
+  account: { account_type: AccountType; account_subtype: AccountSubtype },
+  onlyIncreases: boolean
+): boolean {
+  return (
+    account.account_type === "expense" ||
+    account.account_type === "cogs" ||
+    (onlyIncreases && account.account_subtype === "other_income")
+  );
+}
 
 /** First free code in the conventional range for the account type (1xxx assets, ...). */
 export function suggestAccountCode(type: AccountType, existingCodes: string[]): string {

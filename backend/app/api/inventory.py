@@ -12,6 +12,7 @@ from app.core.exceptions import AppError
 from app.domain.enums import StockAdjustmentStatus
 from app.domain.permissions import has_permission
 from app.models.auth import User
+from app.schemas.common import PaginatedResponse
 from app.schemas.inventory import (
     BalanceOut,
     ReceiveStockRequest,
@@ -19,10 +20,18 @@ from app.schemas.inventory import (
     StockAdjustmentApproveRequest,
     StockAdjustmentCreateRequest,
     StockAdjustmentOut,
+    StockAdjustmentReasonOut,
     StockAdjustmentRejectRequest,
     StockAdjustmentReverseRequest,
     StockMovementOut,
     TransferStockRequest,
+)
+from app.schemas.reorder import (
+    LowStockRowOut,
+    LowStockSummaryOut,
+    ReorderSettingOut,
+    ReorderSettingsRequest,
+    ReorderSettingsSavedOut,
 )
 from app.services.cost_redaction import assert_can_write_costs
 from app.services.inventory_service import (
@@ -30,11 +39,18 @@ from app.services.inventory_service import (
     receive_stock,
     reconcile_balances,
 )
+from app.services.reorder_service import (
+    list_low_stock,
+    list_reorder_settings,
+    low_stock_summary,
+    save_branch_settings,
+)
 from app.services.stock_adjustment_service import (
     approve_adjustment_request,
     cancel_adjustment_request,
     create_adjustment_request,
     get_adjustment_request,
+    list_adjustment_reasons,
     list_adjustment_requests,
     reject_adjustment_request,
     reverse_adjustment_request,
@@ -96,6 +112,15 @@ def create_adjustment_endpoint(
     return create_adjustment_request(
         db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
     )
+
+
+@router.get("/adjustment-reasons", response_model=list[StockAdjustmentReasonOut])
+def list_adjustment_reasons_endpoint(
+    _user: User = Depends(require_permission("stock:adjust_request")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[StockAdjustmentReasonOut]:
+    """Reasons with the account each one posts to by default."""
+    return list_adjustment_reasons(db)
 
 
 @router.get("/adjustments/{adjustment_id}", response_model=StockAdjustmentOut)
@@ -195,6 +220,63 @@ def transfer_stock_endpoint(
         "use POST /api/transfers Dispatch -> In-Transit -> Receive workflow.",
         status_code=410,
     )
+
+
+@router.get("/low-stock", response_model=PaginatedResponse[LowStockRowOut])
+def low_stock_endpoint(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> PaginatedResponse[LowStockRowOut]:
+    """Items at or below their reorder level, one row per item and branch."""
+    rows, total = list_low_stock(db, scope=scope, page=page, page_size=page_size)
+    return PaginatedResponse(items=rows, total=total, page=page, page_size=page_size)
+
+
+@router.get("/low-stock/summary", response_model=LowStockSummaryOut)
+def low_stock_summary_endpoint(
+    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> LowStockSummaryOut:
+    return low_stock_summary(db, scope=scope)
+
+
+@router.get("/reorder-settings", response_model=PaginatedResponse[ReorderSettingOut])
+def list_reorder_settings_endpoint(
+    item_id: uuid.UUID | None = None,
+    search: str | None = Query(default=None, max_length=160),
+    only_own: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> PaginatedResponse[ReorderSettingOut]:
+    """All stock items in the active branch, or one item (``item_id``) in every branch."""
+    rows, total = list_reorder_settings(
+        db,
+        scope=scope,
+        item_id=item_id,
+        search=search,
+        only_own=only_own,
+        page=page,
+        page_size=page_size,
+    )
+    return PaginatedResponse(items=rows, total=total, page=page, page_size=page_size)
+
+
+@router.put("/reorder-settings", response_model=ReorderSettingsSavedOut)
+def save_reorder_settings_endpoint(
+    payload: ReorderSettingsRequest,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ReorderSettingsSavedOut:
+    changed = save_branch_settings(db, payload.rows, actor_id=current_user.id, scope=scope)
+    return ReorderSettingsSavedOut(changed=changed)
 
 
 @router.get("/reconcile", response_model=ReconciliationResponse)

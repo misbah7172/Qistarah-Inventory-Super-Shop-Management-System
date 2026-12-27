@@ -33,6 +33,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { ItemNegativeStockControl } from "@/features/inventory/NegativeStockSettings";
+import { ItemReorderCard } from "@/features/inventory/ReorderLevels";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
 import { ItemFormModal } from "@/features/items/ItemFormModal";
@@ -403,14 +405,27 @@ export function ItemDetailPage() {
           )}
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Minimum Threshold</CardDescription>
+              <CardDescription>
+                {item.effective_reorder_level === null
+                  ? "Default Reorder Level"
+                  : "Reorder Level (this branch)"}
+              </CardDescription>
               <CardTitle className="text-2xl font-mono">
-                {formatNumber(item.min_stock_threshold)} {item.unit_of_measure}
+                {formatNumber(item.effective_reorder_level ?? item.min_stock_threshold)}{" "}
+                {item.unit_of_measure}
               </CardTitle>
+              {item.effective_reorder_level === null && item.low_branch_count > 0 && (
+                <p className="text-xs text-amber-700">
+                  Low in {item.low_branch_count}{" "}
+                  {item.low_branch_count === 1 ? "branch" : "branches"}
+                </p>
+              )}
             </CardHeader>
           </Card>
         </div>
       )}
+
+      {!isService && !item.is_archived && <ItemReorderCard itemId={item.id} />}
 
       {variantGroupId && (
         <Card>
@@ -513,6 +528,7 @@ export function ItemDetailPage() {
                     : "Quantity-based"}
               </span>
             </div>
+            {!isService && <ItemNegativeStockControl item={item} />}
             {attrEntries.map(([k, v]) => (
               <div key={k} className="flex items-center justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">{formatSpecLabel(k)}</span>
@@ -622,7 +638,11 @@ export function ItemDetailPage() {
                           <span className="font-mono font-medium">{b.location_code}</span> —{" "}
                           {b.location_name}
                         </TableCell>
-                        <TableCell className="text-right font-mono">
+                        <TableCell
+                          className={`text-right font-mono ${
+                            Number(b.quantity_on_hand) < 0 ? "text-destructive" : ""
+                          }`}
+                        >
                           {formatNumber(b.quantity_on_hand)}
                         </TableCell>
                         <TableCell className="text-right font-mono">

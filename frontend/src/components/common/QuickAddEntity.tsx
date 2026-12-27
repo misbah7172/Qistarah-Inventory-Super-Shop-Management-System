@@ -65,7 +65,6 @@ const ENTITY_QUERY_PREFIXES: Record<EntityKind, string[][]> = {
     ["items"],
     ["item"],
     ["balances"],
-    ["reorder-suggestions"],
     ["variant-groups"],
     ["brands"],
   ],

@@ -211,7 +211,9 @@ export interface InventoryItem {
   units: ItemUnit[];
   /** Item number on the weighing scale; only for items sold by weight. */
   scale_code: number | null;
+  /** Company default; a branch can have its own level. */
   min_stock_threshold: string;
+  negative_stock_policy: "inherit" | "allow" | "block";
   unit_cost: string | null;
   /** Today's head-office retail price per base unit, VAT included. */
   selling_price: string | null;
@@ -266,6 +268,58 @@ export interface ItemWithStock extends InventoryItem {
   total_quarantined: string;
   total_stock_value: string | null;
   stock_status: "in_stock" | "low_stock" | "out_of_stock" | "archived" | "service";
+  /** Level that counts in the active branch; null under "All branches". */
+  effective_reorder_level: string | null;
+  low_branch_count: number;
+  /** Locations with stock below zero. */
+  negative_location_count: number;
+  /** A sale may take the item below zero (company setting and item policy together). */
+  negative_stock_allowed: boolean;
+}
+
+/** An item at or below its reorder level in one branch. */
+export interface LowStockRow {
+  item_id: string;
+  sku: string;
+  name: string;
+  unit_of_measure: string;
+  thumb_url: string | null;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  on_hand: string;
+  available: string;
+  reorder_level: string;
+  on_order: string;
+  in_transit: string;
+  status: "below_zero" | "out_of_stock" | "low_stock";
+}
+
+export interface LowStockSummary {
+  items: number;
+  rows: number;
+  out_of_stock: number;
+  negative: number;
+}
+
+/** Reorder settings of an item in one branch; null = not set there. */
+export interface ReorderSetting {
+  item_id: string;
+  sku: string;
+  name: string;
+  unit_of_measure: string;
+  whole_units_only: boolean;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  reorder_level: string | null;
+  reorder_qty: string | null;
+  max_level: string | null;
+  default_level: string;
+  effective_level: string;
+  is_carried: boolean;
+  available: string;
+  updated_at: string | null;
 }
 
 export interface Balance {
@@ -345,6 +399,10 @@ export interface SystemSetting {
   default_unbilled_clearing_account_id?: string | null;
   default_sni_account_id?: string | null;
   default_sales_returns_account_id?: string | null;
+  default_negative_stock_account_id?: string | null;
+  default_samples_account_id?: string | null;
+  /** Read-only in PATCH /settings: `PUT /settings/negative-stock` changes it. */
+  allow_negative_stock: boolean;
   quotation_prefix?: string;
   invoice_prefix?: string;
   customer_payment_prefix?: string;
@@ -1158,8 +1216,22 @@ export interface ReorderSuggestion {
   unit_of_measure: string;
   available_loose: string;
   on_order: string;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  in_transit: string;
+  /** On draft orders: shown, not counted as coming. */
+  in_draft: string;
+  projected: string;
   min_stock_threshold: string;
+  reorder_level: string;
+  max_level: string | null;
   suggested_order_qty: string;
+  /** The pack the item is bought in; null = the base unit. */
+  unit_code: string | null;
+  unit_factor: string | null;
+  packs: string | null;
+  over_max: boolean;
   unit_cost: string | null;
   estimated_cost: string | null;
 }
@@ -1213,7 +1285,19 @@ export type StockAdjustmentReason =
   | "found_stock"
   | "shrinkage"
   | "entry_correction"
-  | "internal_use";
+  | "internal_use"
+  | "expiry"
+  | "loss"
+  | "sample";
+
+export interface StockAdjustmentReasonInfo {
+  reason: StockAdjustmentReason;
+  /** The reason cannot be used to add stock. */
+  decrease_only: boolean;
+  account_id: string | null;
+  account_code: string | null;
+  account_name: string | null;
+}
 
 export interface StockAdjustmentLine {
   id: string;

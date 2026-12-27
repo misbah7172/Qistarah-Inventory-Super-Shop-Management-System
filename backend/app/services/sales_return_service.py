@@ -24,6 +24,7 @@ from app.domain.enums import (
 from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.catalogue import Location
+from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
     SalesInvoice,
@@ -58,6 +59,8 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import (
     apply_stock_movement,
+    arrived_below_zero,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
@@ -292,6 +295,7 @@ def create_sales_return(
     )
     for iid in good_item_ids:
         lock_or_create_balance(db, item_id=iid, location_id=loc.id)
+    lock_item_costs(db, good_item_ids)
 
     sys_settings = get_system_settings(db)
     return_number = next_sequence_codes(db, prefix=sys_settings.sales_return_prefix, count=1)[0]
@@ -299,6 +303,8 @@ def create_sales_return(
     ret_date = payload.return_date or date.today()
 
     je_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
     ret_lines: list[SalesReturnLine] = []
     created_movements = []
     total_credit = Decimal("0")
@@ -419,6 +425,7 @@ def create_sales_return(
                     total_cost=quantize_cost(line_cogs),
                     reason=f"Sales Return {return_number} (Good): {payload.reason.strip()}",
                     lock_already_held=True,
+                    settlement_lines=settlement_lines,
                 )
                 db.flush()
                 mv_id = mv.id
@@ -539,6 +546,7 @@ def create_sales_return(
             inv.status = SalesInvoiceStatus.PAID.value
 
     je_id: uuid.UUID | None = None
+    je_lines.extend(settlement_lines)
     if je_lines:
         je = create_and_post_journal_entry(
             db,
@@ -649,7 +657,24 @@ def reverse_sales_return(
     inv_default_id = acc_defaults["inventory"]
     assert ar_acc_id and sales_ret_acc_id and cogs_acc_id and inv_adj_acc_id and inv_default_id
 
+    # Balances first, in item order, as every document does (see ``lock_item_costs``).
+    stock_items = sorted(
+        {
+            ln.item_id
+            for ln in ret.lines
+            if ln.item.item_type != ItemType.SERVICE.value
+            and ln.condition == ReturnCondition.GOOD_CONDITION.value
+        },
+        key=str,
+    )
+    for item_id in stock_items:
+        lock_or_create_balance(db, item_id=item_id, location_id=loc.id)
+    lock_item_costs(db, stock_items)
+
     rev_lines: list[JournalLineInput] = []
+    # Undoing goods that came in while stock was below zero may leave a cost difference.
+    settlement_lines: list[JournalLineInput] = []
+    taken_out: list[StockMovement] = []
 
     for ln in ret.lines:
         item = ln.item
@@ -711,8 +736,10 @@ def reverse_sales_return(
                     su.notes = f"Reverted return {ret.return_number}"
 
             if ln.condition == ReturnCondition.GOOD_CONDITION.value:
-                lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
-                apply_stock_movement(
+                original = (
+                    db.get(StockMovement, ln.stock_movement_id) if ln.stock_movement_id else None
+                )
+                movement = apply_stock_movement(
                     db,
                     item=item,
                     location_id=loc.id,
@@ -727,7 +754,13 @@ def reverse_sales_return(
                     total_cost=quantize_cost(-ln.cogs_total),
                     reason=f"Reverse Sales Return {ret.return_number}: {payload.reason.strip()}",
                     lock_already_held=True,
+                    settlement_lines=(
+                        settlement_lines
+                        if original is not None and arrived_below_zero(db, original)
+                        else None
+                    ),
                 )
+                taken_out.append(movement)
                 if ln.cogs_total > Decimal("0"):
                     line_inv_acc = (
                         item.inventory_account_id or loc.inventory_account_id or inv_default_id
@@ -793,7 +826,9 @@ def reverse_sales_return(
         else:
             inv.status = SalesInvoiceStatus.POSTED.value
 
-    if ret.journal_entry_id is not None and rev_lines:
+    rev_lines.extend(settlement_lines)
+    # Without a return journal (no price, no cost) only a cost difference is posted.
+    if rev_lines and (ret.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
             entry_date=payload.reversal_date or date.today(),
@@ -807,10 +842,12 @@ def reverse_sales_return(
             branch_id=ret.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, ret.journal_entry_id)
+        orig_je = db.get(JournalEntry, ret.journal_entry_id) if ret.journal_entry_id else None
         if orig_je is not None:
             orig_je.status = JournalStatus.REVERSED.value
         ret.reversal_journal_entry_id = rev_je.id
+        for movement in taken_out:
+            movement.journal_entry_id = rev_je.id
 
     ret.status = SalesReturnStatus.REVERSED.value
     ret.reversed_by = actor_id

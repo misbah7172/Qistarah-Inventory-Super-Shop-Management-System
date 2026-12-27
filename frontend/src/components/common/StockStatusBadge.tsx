@@ -23,6 +23,14 @@ export function StockStatusBadge({ status }: StockStatusBadgeProps) {
       </Badge>
     );
   }
+  if (status === "below_zero") {
+    return (
+      <Badge variant="destructive">
+        <XCircle className="h-3 w-3" />
+        Below Zero
+      </Badge>
+    );
+  }
   if (status === "service") {
     return <Badge variant="outline">Service</Badge>;
   }

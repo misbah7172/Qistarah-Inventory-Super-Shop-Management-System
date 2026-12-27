@@ -62,6 +62,7 @@ from app.services.inventory_service import (
     apply_stock_movement,
     ensure_stock_tracked_item,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     normalize_serial_list,
     pick_in_stock_serials_for_location,
@@ -564,6 +565,7 @@ def _dispatch_transfer_tx(
             bal = lock_or_create_balance(db, item_id=line.item_id, location_id=lid)
             if lid == dest_loc.id:
                 dest_balances[line.item_id] = bal
+    lock_item_costs(db, (line.item_id for line in lines))
 
     total_dispatched_val = Decimal("0")
     je_lines: list[JournalLineInput] = []
@@ -833,6 +835,7 @@ def receive_transfer(
         dest_balances[ln.item_id] = lock_or_create_balance(
             db, item_id=ln.item_id, location_id=dest_loc.id
         )
+    lock_item_costs(db, dest_balances)
 
     receipt_number = next_sequence_codes(db, prefix="QST-XFR-RCV", count=1, width=5)[0]
     receipt_date = payload.received_date or utcnow().date()
@@ -849,6 +852,8 @@ def receive_transfer(
     je_lines: list[JournalLineInput] = []
     created_movements: list[StockMovement] = []
     receipt_value = Decimal("0")
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
 
     for rl_in in sorted_req_lines:
         ln = lines_by_id[rl_in.transfer_line_id]
@@ -935,6 +940,19 @@ def receive_transfer(
             )
         dest_bal.quantity_in_transit -= quantity
 
+        # Ensure full exact depletion of 1210 when finishing a line with no shortfall.
+        line_full_val = quantize_money(ln.quantity_dispatched * ln.unit_cost)
+        if (
+            ln.quantity_received + quantity + ln.quantity_shortfall == ln.quantity_dispatched
+            and ln.quantity_shortfall == Decimal("0")
+        ):
+            line_val = max(
+                Decimal("0"),
+                line_full_val - quantize_money(ln.quantity_received * ln.unit_cost),
+            )
+        else:
+            line_val = quantize_money(quantity * ln.unit_cost)
+
         # Recalculate destination warehouse moving WAC BEFORE adding received qty.
         update_weighted_average_cost(
             db,
@@ -955,12 +973,13 @@ def receive_transfer(
             reference_type=MovementReferenceType.TRANSFER,
             reference_id=transfer.transfer_number,
             unit_cost=ln.unit_cost,
-            total_cost=quantize_cost(quantity * ln.unit_cost),
+            total_cost=line_val,
             reason=(
                 f"Transfer receipt {receipt_number} "
                 f"({transfer.transfer_number}) <- {source_loc.code}"
             ),
             lock_already_held=True,
+            settlement_lines=settlement_lines,
         )
         db.flush()
         created_movements.append(in_mov)
@@ -978,20 +997,6 @@ def receive_transfer(
                 stock_movement_id=in_mov.id,
             )
         )
-
-        # Ensure full exact depletion of 1210 when finishing a line with no shortfall.
-        line_full_val = quantize_money(ln.quantity_dispatched * ln.unit_cost)
-        prior_recv_qty = ln.quantity_received - quantity
-        if (
-            ln.quantity_received + ln.quantity_shortfall == ln.quantity_dispatched
-            and ln.quantity_shortfall == Decimal("0")
-        ):
-            line_val = max(
-                Decimal("0"),
-                line_full_val - quantize_money(prior_recv_qty * ln.unit_cost),
-            )
-        else:
-            line_val = quantize_money(quantity * ln.unit_cost)
 
         if line_val > Decimal("0"):
             dest_inv_acc_id = (
@@ -1060,6 +1065,7 @@ def receive_transfer(
             )
         )
 
+    je_lines.extend(settlement_lines)
     if je_lines:
         je = create_and_post_journal_entry(
             db,
@@ -1451,45 +1457,11 @@ def cancel_transfer(
             bal = lock_or_create_balance(db, item_id=ln.item_id, location_id=lid)
             if lid == dest_loc.id:
                 dest_balances[ln.item_id] = bal
+    lock_item_costs(db, (ln.item_id for ln in lines))
 
-    rev_je_id: uuid.UUID | None = None
-    if transfer.dispatch_journal_entry_id is not None:
-        orig_je = db.scalar(
-            select(JournalEntry)
-            .options(joinedload(JournalEntry.lines))
-            .where(JournalEntry.id == transfer.dispatch_journal_entry_id)
-        )
-        if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
-            rev_je = create_and_post_journal_entry(
-                db,
-                entry_date=utcnow().date(),
-                memo=f"Cancel & Return Transfer {transfer.transfer_number}: {reason}",
-                lines=[
-                    JournalLineInput(
-                        account_id=jln.account_id,
-                        debit=jln.credit,
-                        credit=jln.debit,
-                        location_id=jln.location_id,
-                        item_id=jln.item_id,
-                        branch_id=jln.branch_id,
-                        description=(
-                            f"Cancel {transfer.transfer_number}: {jln.description or ''}"
-                        ).strip(),
-                    )
-                    for jln in orig_je.lines
-                ],
-                source_type=JournalSourceType.REVERSAL,
-                source_id=str(transfer.id),
-                source_reference=transfer.transfer_number,
-                reversed_entry_id=orig_je.id,
-                actor_id=actor_id,
-                branch_id=orig_je.branch_id,
-                commit=False,
-            )
-            orig_je.status = JournalStatus.REVERSED.value
-            rev_je_id = rev_je.id
-            transfer.cancel_journal_entry_id = rev_je.id
-
+    # Stock first: a cost difference (source stock below zero) goes into the same journal.
+    settlement_lines: list[JournalLineInput] = []
+    returned: list[StockMovement] = []
     for ln in lines:
         item = db.get(InventoryItem, ln.item_id)
         if item is None:
@@ -1509,7 +1481,7 @@ def cancel_transfer(
             incoming_unit_cost=ln.unit_cost,
             location_id=source_loc.id,
         )
-        apply_stock_movement(
+        movement = apply_stock_movement(
             db,
             item=item,
             location_id=source_loc.id,
@@ -1527,10 +1499,11 @@ def cancel_transfer(
             reversed_movement_id=ln.dispatch_movement_id,
             unit_cost=ln.unit_cost,
             total_cost=quantize_cost(ln.quantity_dispatched * ln.unit_cost),
-            journal_entry_id=rev_je_id,
             reason=f"Cancelled in-transit transfer {transfer.transfer_number}: {reason}",
             lock_already_held=True,
+            settlement_lines=settlement_lines,
         )
+        returned.append(movement)
 
         if item.is_serialized and ln.dispatched_serials:
             su_rows = list(
@@ -1555,6 +1528,55 @@ def cancel_transfer(
                     f"Returned to {source_loc.code} from cancelled "
                     f"{transfer.transfer_number}"
                 )
+
+    orig_je: JournalEntry | None = None
+    if transfer.dispatch_journal_entry_id is not None:
+        orig_je = db.scalar(
+            select(JournalEntry)
+            .options(joinedload(JournalEntry.lines))
+            .where(JournalEntry.id == transfer.dispatch_journal_entry_id)
+        )
+        if orig_je is not None and orig_je.status != JournalStatus.POSTED.value:
+            orig_je = None
+    rev_lines = [
+        JournalLineInput(
+            account_id=jln.account_id,
+            debit=jln.credit,
+            credit=jln.debit,
+            location_id=jln.location_id,
+            item_id=jln.item_id,
+            branch_id=jln.branch_id,
+            description=f"Cancel {transfer.transfer_number}: {jln.description or ''}".strip(),
+        )
+        for jln in (orig_je.lines if orig_je is not None else [])
+    ]
+    rev_lines.extend(settlement_lines)
+    rev_je_id: uuid.UUID | None = None
+    if rev_lines:
+        # Without a dispatch journal (goods of no value) only a cost difference is posted.
+        rev_je = create_and_post_journal_entry(
+            db,
+            entry_date=utcnow().date(),
+            memo=f"Cancel & Return Transfer {transfer.transfer_number}: {reason}",
+            lines=rev_lines,
+            source_type=(
+                JournalSourceType.REVERSAL
+                if orig_je is not None
+                else JournalSourceType.STOCK_TRANSFER
+            ),
+            source_id=str(transfer.id),
+            source_reference=transfer.transfer_number,
+            reversed_entry_id=orig_je.id if orig_je is not None else None,
+            actor_id=actor_id,
+            branch_id=orig_je.branch_id if orig_je is not None else transfer.source_branch_id,
+            commit=False,
+        )
+        if orig_je is not None:
+            orig_je.status = JournalStatus.REVERSED.value
+        rev_je_id = rev_je.id
+        transfer.cancel_journal_entry_id = rev_je.id
+        for movement in returned:
+            movement.journal_entry_id = rev_je.id
 
     transfer.status = StockTransferStatus.CANCELLED.value
     transfer.cancel_reason = reason

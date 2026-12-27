@@ -31,6 +31,7 @@ from app.domain.enums import (
 from app.domain.pricing import business_today
 from app.models.barcode import Barcode
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
+from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.disassembly import DisassemblyRecovery
 from app.models.inventory import InventoryBalance, StockMovement
@@ -48,6 +49,7 @@ from app.models.sales import (
 from app.models.service_subscription import ServiceSubscription
 from app.models.shipment import Shipment, ShipmentItem
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_rules import ItemBranchSetting
 from app.models.transfer import StockTransfer, StockTransferLine, StockTransferReceiptLine
 from app.schemas.units import (
     ItemUnitCreateRequest,
@@ -768,6 +770,7 @@ def assert_base_unit_can_change(db: Session, item: InventoryItem) -> None:
         ),
         ("pack units", ItemUnit, ItemUnit.item_id == item.id),
         ("prices", ItemPrice, ItemPrice.item_id == item.id),
+        ("branch reorder levels", ItemBranchSetting, ItemBranchSetting.item_id == item.id),
         # The code on the product keeps meaning one of what it was put on.
         ("a barcode", Barcode, Barcode.item_id == item.id),
     ]
@@ -898,4 +901,28 @@ def assert_can_be_whole(db: Session, item: InventoryItem) -> None:
     ):
         raise ConflictError(
             f"'{item.sku}' has stock that is not a whole number; adjust the stock first"
+        )
+    branch = db.scalar(
+        select(Branch.code)
+        .join(ItemBranchSetting, ItemBranchSetting.branch_id == Branch.id)
+        .where(
+            ItemBranchSetting.item_id == item.id,
+            or_(
+                *(
+                    level % 1 != 0
+                    for level in (
+                        ItemBranchSetting.reorder_level,
+                        ItemBranchSetting.reorder_qty,
+                        ItemBranchSetting.max_level,
+                    )
+                )
+            ),
+        )
+        .order_by(Branch.code)
+        .limit(1)
+    )
+    if branch is not None:
+        raise ConflictError(
+            f"'{item.sku}' has a reorder level in branch {branch} that is not a whole number; "
+            "change it first"
         )

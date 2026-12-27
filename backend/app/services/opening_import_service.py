@@ -55,6 +55,7 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     create_received_serial_units,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
@@ -477,6 +478,7 @@ def import_opening_stock_csv(
         parsed_lines, key=lambda x: (str(x[0].id), str(x[1].id))
     ):
         lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
+    lock_item_costs(db, (line[0].id for line in parsed_lines))
 
     batch_code = next_sequence_codes(db, prefix="OPEN-STK", count=1, width=5)[0]
     # Keyed by (inventory account, location branch) so each branch's stock lands on its branch.

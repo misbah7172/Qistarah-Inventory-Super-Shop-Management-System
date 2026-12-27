@@ -31,6 +31,7 @@ from app.models.accounting import JournalEntry
 from app.models.attachments import DocumentAttachment
 from app.models.auth import User
 from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.payables import (
     Expense,
@@ -82,6 +83,7 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     pick_in_stock_serials_for_location,
     update_weighted_average_cost,
@@ -982,6 +984,7 @@ def create_purchase_return(
             )
         lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
         items_by_id[iid] = item
+    lock_item_costs(db, item_ids)
 
     sys_settings = get_system_settings(db)
     return_number = next_sequence_codes(db, prefix=sys_settings.purchase_return_prefix, count=1)[0]
@@ -1406,11 +1409,18 @@ def reverse_purchase_return(
     assert ap_acc_id and grni_acc_id and ppv_acc_id
 
     rev_je_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
     total_ap_restore = Decimal("0")
+
+    # One order for all documents (by item), so that two of them cannot wait for each other.
+    for item_id in sorted({ln.item_id for ln in ret.lines}, key=str):
+        lock_or_create_balance(db, item_id=item_id, location_id=loc.id)
+    lock_item_costs(db, (ln.item_id for ln in ret.lines))
+    restored: list[StockMovement] = []
 
     for ln in ret.lines:
         item = ln.item
-        lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
         update_weighted_average_cost(
             db,
             item=item,
@@ -1434,6 +1444,7 @@ def reverse_purchase_return(
             total_cost=inv_val,
             reason=f"Reverse return {ret.return_number}: {payload.reason.strip()}",
             lock_already_held=True,
+            settlement_lines=settlement_lines,
         )
 
         if ln.serial_numbers:
@@ -1524,8 +1535,7 @@ def reverse_purchase_return(
                     description=f"Reverse return PPV on {ret.return_number}",
                 )
             )
-        db.flush()
-        _ = mv
+        restored.append(mv)
 
     if bill is not None and total_ap_restore > Decimal("0"):
         bill.amount_credited = quantize_money(
@@ -1539,7 +1549,9 @@ def reverse_purchase_return(
         else:
             bill.status = VendorBillStatus.POSTED.value
 
-    if ret.journal_entry_id is not None and rev_je_lines:
+    rev_je_lines.extend(settlement_lines)
+    # Without a return journal (goods of no value) only a cost difference is posted.
+    if rev_je_lines and (ret.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
             entry_date=payload.reversal_date or date.today(),
@@ -1553,10 +1565,14 @@ def reverse_purchase_return(
             branch_id=ret.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, ret.journal_entry_id)
+        orig_je = (
+            db.get(JournalEntry, ret.journal_entry_id) if ret.journal_entry_id else None
+        )
         if orig_je is not None:
             orig_je.status = JournalStatus.REVERSED.value
         ret.reversal_journal_entry_id = rev_je.id
+        for mv in restored:
+            mv.journal_entry_id = rev_je.id
 
     ret.status = PurchaseReturnStatus.REVERSED.value
     ret.reversed_by = actor_id

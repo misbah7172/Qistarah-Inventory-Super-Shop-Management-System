@@ -25,7 +25,7 @@ from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, Location
-from app.models.inventory import InventoryBalance
+from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.shipment import (
     Recipient,
@@ -77,6 +77,7 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
@@ -429,6 +430,7 @@ def confirm_shipment(
             lock_or_create_balance(
                 db, item_id=s_item.item_id, location_id=shipment.source_location_id
             )
+    lock_item_costs(db, (s_item.item_id for s_item in shipment.items))
 
     serials_by_item_line: dict[uuid.UUID, list[ShipmentSerial]] = {}
     for ss in shipment.serials:
@@ -820,18 +822,24 @@ def cancel_shipment(
         default_inv_acc_id = acc_defaults["inventory"]
         rev_je_lines: list[JournalLineInput] = []
         rev_sni_total = Decimal("0")
-
-        for s_item in sorted(shipment.items, key=lambda x: str(x.item_id)):
-            if s_item.item.item_type == ItemType.SERVICE.value:
-                continue
+        restored: list[StockMovement] = []
+        stock_lines = [
+            s_item
+            for s_item in sorted(shipment.items, key=lambda x: str(x.item_id))
+            if s_item.item.item_type != ItemType.SERVICE.value
+        ]
+        for s_item in stock_lines:
             lock_or_create_balance(
                 db, item_id=s_item.item_id, location_id=shipment.source_location_id
             )
+        lock_item_costs(db, (s_item.item_id for s_item in stock_lines))
+
+        for s_item in stock_lines:
             eff_cogs = (
                 s_item.unit_cost if s_item.unit_cost is not None else s_item.item.unit_cost
             )
             line_cogs = quantize_money(s_item.quantity * eff_cogs)
-            apply_stock_movement(
+            movement = apply_stock_movement(
                 db,
                 item=s_item.item,
                 location_id=shipment.source_location_id,
@@ -845,6 +853,7 @@ def cancel_shipment(
                 reason=f"Cancelled prepared shipment {shipment.shipment_code}: {payload.reason}",
                 lock_already_held=True,
             )
+            restored.append(movement)
             inv_acc_id = (
                 s_item.item.inventory_account_id
                 or shipment.source_location.inventory_account_id
@@ -879,7 +888,7 @@ def cancel_shipment(
                     description=f"Reverse Shipped Not Invoiced ({shipment.shipment_code})",
                 )
             )
-            create_and_post_journal_entry(
+            rev_je = create_and_post_journal_entry(
                 db,
                 entry_date=date.today(),
                 memo=f"Reverse Shipment {shipment.shipment_code}: {payload.reason}",
@@ -892,6 +901,8 @@ def cancel_shipment(
                 branch_id=_journal_branch_id(db, shipment.journal_entry_id),
                 commit=False,
             )
+            for movement in restored:
+                movement.journal_entry_id = rev_je.id
             orig_je = db.get(JournalEntry, shipment.journal_entry_id)
             if orig_je is not None:
                 orig_je.status = JournalStatus.REVERSED.value

@@ -32,6 +32,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
 import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
+import { NegativeStockCard } from "@/features/inventory/NegativeStockSettings";
 import { ScaleFormatsCard } from "@/features/users/ScaleFormatsCard";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
@@ -603,6 +604,9 @@ export function SettingsPage() {
               saved={settingsQuery.data.scale_barcode_formats}
               canEdit={canManageSettings}
             />
+          )}
+          {settingsQuery.data && (
+            <NegativeStockCard allowed={settingsQuery.data.allow_negative_stock} />
           )}
           <Card>
             <CardHeader>

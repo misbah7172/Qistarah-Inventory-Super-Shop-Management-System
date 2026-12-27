@@ -77,6 +77,7 @@ from app.models.shipment import (
     ShipmentTrackingEvent,
 )
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_rules import ItemBranchSetting, StockCostSettlement
 from app.models.transfer import (
     StockTransfer,
     StockTransferLine,
@@ -119,6 +120,7 @@ __all__ = [
     "IdempotencyKey",
     "InventoryBalance",
     "InventoryItem",
+    "ItemBranchSetting",
     "ItemImage",
     "ItemPrice",
     "ItemUnit",
@@ -155,6 +157,7 @@ __all__ = [
     "ShipmentTrackingEvent",
     "StockAdjustment",
     "StockAdjustmentLine",
+    "StockCostSettlement",
     "StockMovement",
     "StockTransfer",
     "StockTransferLine",

@@ -16,7 +16,13 @@ from pydantic import (
 )
 
 from app.domain.barcodes import MAX_SCALE_CODE
-from app.domain.enums import ItemStatus, ItemType, LocationType, VariantAxis
+from app.domain.enums import (
+    ItemStatus,
+    ItemType,
+    LocationType,
+    NegativeStockPolicy,
+    VariantAxis,
+)
 from app.domain.text import clean_name
 from app.schemas.units import ItemUnitOut
 
@@ -281,7 +287,9 @@ class ItemOut(BaseModel):
     scale_code: int | None = None
     # Pack units (the base unit is not listed), including switched-off ones.
     units: list[ItemUnitOut] = Field(default_factory=list)
+    # Company default; a branch can have its own (see ItemWithStockOut).
     min_stock_threshold: Decimal
+    negative_stock_policy: NegativeStockPolicy = NegativeStockPolicy.INHERIT
     unit_cost: Decimal | None
     # Today's head-office retail price per base unit, VAT-inclusive.
     selling_price: Decimal | None = None
@@ -310,6 +318,14 @@ class ItemWithStockOut(ItemOut):
     total_quarantined: Decimal = Decimal("0")
     total_stock_value: Decimal | None = Decimal("0")
     stock_status: str = "in_stock"
+    # Level that counts in the active branch (0 = no alert); null under "All branches".
+    effective_reorder_level: Decimal | None = None
+    # Branches at or below their reorder level.
+    low_branch_count: int = 0
+    # Locations with stock below zero.
+    negative_location_count: int = 0
+    # A sale may take the item below zero (company setting and item policy together).
+    negative_stock_allowed: bool = False
 
 
 class ItemSuggestionsOut(BaseModel):

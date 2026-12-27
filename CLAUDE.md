@@ -35,13 +35,13 @@ backend/
   app/domain/              enums.py (all StrEnums/statuses), permissions.py (PERMISSION_CATALOG, SYSTEM_ROLES), *_rules.py
   app/core/                config.py (reads repo-root .env), database.py (engine/SessionLocal/get_db),
                            security.py (cookies/hashing), exceptions.py, logging.py
-  app/reports/*.py         report queries exposed by api/reports.py (21 endpoints) and
+  app/reports/*.py         report queries exposed by api/reports.py (24 endpoints) and
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        36 migrations (through phase 35, barcodes);
-                           head = c3e8a1f5d702.
-  tests/                   49 pytest files, 533 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        37 migrations (through phase 36, stock rules);
+                           head = d8b5f2c4e917.
+  tests/                   55 pytest files, 632 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -128,12 +128,15 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Frontend: every scan box uses `useScan` + `ScanBox` (queue, Enter never submits); add quantities with `addScan` (exact), never clamp silently and never change the unit of a line that has a cost.
 - **Whole units:** test `item.whole_units_only`, not `unit_of_measure == "pcs"`.
 - **Brands (`brand_service.py`, `/api/brands`):** `inventory_items.brand_id` → `brands`; names are unique by `match_key` (`domain/text.py`: case and spacing ignored). Free text (import, seeds) goes through the brand resolver, never straight to a column. New names need `categories:write`; inactive brands cannot be chosen for new items.
-- **Variants (`variant_service.py`, `/api/variant-groups`):** each variant is its own item/SKU in an `item_variant_groups` row (axes size, colour, material); stock, cost and barcodes are per item. New variants start with cost 0 and no stock.
+- **Variants (`variant_service.py`, `/api/variant-groups`):** each variant is its own item/SKU in an `item_variant_groups` row (axes size, colour, material); stock, cost and barcodes are per item. New variants start with cost 0 and no stock; negative stock policy `block` is copied, anything else becomes `inherit`.
 - **Item photos (`item_image_service.py`, `image_storage.py`):** uploads are checked, turned upright, stripped of metadata and re-encoded under generated names; replaced files are kept on disk. `encode_webp` always needs `DimensionLimits` (JPEG 60 megapixels, decoded at a reduced scale; other formats 16) and runs at most two at a time per process, because Pillow needs four bytes per pixel.
 - **Request size:** `core/body_limit.py` answers 413 before sign-in above max(`ATTACHMENT_MAX_UPLOAD_MB`, 15) + 5 MB; `deploy/Caddyfile` has the same limit (`request_body max_size 20MiB`), raise both together.
 - **Text and price input:** catalogue request bodies inherit `CatalogueRequest` (refuses NUL) and use `ItemName` / `CategoryName` / `BrandName` / `Price` from `schemas/catalogue.py`; outside schemas use `domain.text.clean_name`. Prices round to four decimals and must fit `numeric(14,4)`.
 - **Lock order for catalogue writes:** SKU → category → brand (advisory locks) → item row `FOR UPDATE` → `item_units`. VAT % and HS code are only stored; no posting uses them.
 - **Audit:** `audit_service.record_audit(db, actor_id=..., action=..., entity_type=..., entity_id=..., details={...})` → `audit_logs` (actor, action, entity, JSON details, created_at).
+- **Reorder levels (phase 36, `reorder_service.py`):** `item_branch_settings` holds the level, order quantity and maximum per item and branch; `inventory_items.min_stock_threshold` is the company default. Low = level > 0 and available <= level, per branch that carries the item (settings row, balance row or head office). `reorder_service.branch_levels` is the only source: item list, dashboard, report and purchase suggestions all read it. Branch rows need `items:write` and one active branch; the default of an existing item also needs `branches:all`.
+- **Negative stock (phase 36, `stock_policy_service.py`, `inventory_service`):** only posting a sales invoice / Quick Sale may cross zero (`apply_stock_movement(..., allow_negative=True)`), and only when the company setting and item policy allow it (`stock:negative_allow`, read after the balance lock) and `may_go_negative(item)` is true (goods without serials, nothing reserved, cost above 0). While on hand is below zero the balance keeps its cost; goods that arrive at another cost give a settlement (account 5050, row in `stock_cost_settlements`). **Every path that brings stock in must pass `settlement_lines=[...]` and post those lines in its own journal, with `total_cost` equal to what it books to Inventory;** without the list the movement is refused (409). Undoing such an arrival passes the list too (`arrived_below_zero`). **Lock order of every document with several lines: all balances in item order, then `lock_item_costs(db, item_ids)`** (movements update the shared `inventory_items.unit_cost`). A movement that posts a journal must get its `journal_entry_id`. Reversal and transfer movements are never deleted.
+- **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.
 - **Frontend:** API calls only through `apiRequest` (`@/lib/api`); server state via TanStack Query; forms RHF + Zod; money via `lib/currency.ts`; CSV export `lib/csvExport.ts`; print via `lib/printHtml.ts`; permission-gated buttons via `useAuth().hasPermission("x:y")`. Pages are large (600–1500 lines) — read ranges, not whole files.

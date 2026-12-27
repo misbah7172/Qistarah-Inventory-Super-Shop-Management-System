@@ -41,6 +41,7 @@ from app.services.catalogue_service import get_default_location
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     unwind_weighted_average_cost,
@@ -117,6 +118,7 @@ def execute_disassembly(
         locked_balances[iid] = lock_or_create_balance(
             db, item_id=iid, location_id=location.id
         )
+    lock_item_costs(db, touched_item_ids)
 
     dis_code = next_sequence_codes(db, prefix="QST-DIS", count=1)[0]
 
@@ -402,6 +404,7 @@ def reverse_assembly_batch(
     )
     for iid in item_ids:
         lock_or_create_balance(db, item_id=iid, location_id=batch.location_id)
+    lock_item_costs(db, item_ids)
 
     # Deduct output quantity via reversal movement and unwind weighted-average cost
     rev_out_unit_cost = (

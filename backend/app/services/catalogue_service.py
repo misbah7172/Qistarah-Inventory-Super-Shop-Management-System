@@ -5,11 +5,16 @@ import uuid
 from collections.abc import Collection
 from decimal import Decimal
 
-from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased, contains_eager, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
 from app.domain.barcodes import UNITS_PER_KG, scan_key
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
@@ -17,9 +22,10 @@ from app.domain.enums import (
     ItemStatus,
     ItemType,
     LocationType,
+    NegativeStockPolicy,
     PurchaseOrderStatus,
 )
-from app.domain.permissions import PermissionHolder
+from app.domain.permissions import PermissionHolder, has_permission
 from app.domain.text import clean_text, match_key
 from app.models.barcode import Barcode
 from app.models.branch import Branch
@@ -31,6 +37,7 @@ from app.models.purchasing import (
     PurchaseOrderReceipt,
     PurchaseOrderReceiptLine,
 )
+from app.models.stock_rules import StockCostSettlement
 from app.schemas.catalogue import (
     CategoryCreateRequest,
     CategoryUpdateRequest,
@@ -46,12 +53,18 @@ from app.schemas.units import ItemUnitOut
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
 from app.services.brand_service import resolve_brand
+from app.services.inventory_service import (
+    company_allows_negative,
+    may_go_negative,
+    policy_allows,
+)
 from app.services.price_list_service import (
     add_first_prices,
     lock_price_list,
     remove_item_prices,
     set_central_retail_price,
 )
+from app.services.reorder_service import low_branches_per_item, low_item_ids
 from app.services.unit_service import (
     assert_base_unit_can_change,
     assert_can_be_whole,
@@ -140,19 +153,20 @@ def _remove_item_barcodes(db: Session, item: InventoryItem) -> list[dict[str, st
 
 def compute_stock_status(
     available: Decimal,
-    threshold: Decimal,
+    is_low: bool,
     is_archived: bool,
     *,
     item_type: str | None = None,
 ) -> str:
-    """Compute human-readable stock status label."""
+    """Stock status label. ``is_low``: at or below the reorder level in one of the branches
+    (``reorder_service``); a surplus in another branch does not hide it."""
     if is_archived:
         return "archived"
     if item_type == ItemType.SERVICE.value:
         return "service"
     if available <= Decimal("0"):
         return "out_of_stock"
-    if threshold > Decimal("0") and available <= threshold:
+    if is_low:
         return "low_stock"
     return "in_stock"
 
@@ -703,6 +717,7 @@ def _audited_item_fields(item: InventoryItem, brand_name: str | None) -> dict[st
         "unit_of_measure": item.unit_of_measure,
         "whole_units_only": str(item.whole_units_only).lower(),
         "scale_code": None if item.scale_code is None else str(item.scale_code),
+        "min_stock_threshold": format(item.min_stock_threshold.normalize(), "f"),
     }
 
 
@@ -800,7 +815,15 @@ def update_item(
     if whole_units_only and not item.whole_units_only:
         assert_can_be_whole(db, item)
     item.whole_units_only = whole_units_only
-    if payload.min_stock_threshold is not None:
+    if (
+        payload.min_stock_threshold is not None
+        and payload.min_stock_threshold != item.min_stock_threshold
+    ):
+        if actor_role is not None and not has_permission(actor_role, "branches:all"):
+            raise ForbiddenError(
+                "Only users with access to all branches can change the default reorder level. "
+                "Set the level of your own branch instead"
+            )
         item.min_stock_threshold = payload.min_stock_threshold
     if payload.unit_cost is not None:
         item.unit_cost = payload.unit_cost
@@ -896,6 +919,7 @@ def get_item_with_stock(
         func.coalesce(
             func.sum(InventoryBalance.quantity_on_hand * InventoryBalance.unit_cost), 0
         ),
+        func.count().filter(InventoryBalance.quantity_on_hand < 0),
     ).where(InventoryBalance.item_id == item.id)
     if scope is not None:
         agg_stmt = scope.filter(
@@ -932,11 +956,12 @@ def get_item_with_stock(
     if scope is not None:
         on_order_stmt = scope.filter(on_order_stmt, PurchaseOrder.branch_id)
     on_order = Decimal(db.scalar(on_order_stmt) or 0)
+    low = low_branches_per_item(scope, item_ids=[item.id])
+    low_row = db.execute(select(low.c.low_branches, low.c.level)).one_or_none()
+    low_branches: int = low_row.low_branches if low_row is not None else 0
+    level: Decimal = low_row.level if low_row is not None else Decimal("0")
     status = compute_stock_status(
-        available,
-        item.min_stock_threshold,
-        item.is_archived,
-        item_type=item.item_type,
+        available, low_branches > 0, item.is_archived, item_type=item.item_type
     )
 
     return ItemWithStockOut(
@@ -948,7 +973,17 @@ def get_item_with_stock(
         total_quarantined=quarantined,
         total_stock_value=total_value,
         stock_status=status,
+        effective_reorder_level=level if _one_branch(scope) else None,
+        low_branch_count=low_branches,
+        negative_location_count=agg[4],
+        negative_stock_allowed=may_go_negative(item)
+        and policy_allows(item.negative_stock_policy, company_allows_negative(db)),
     )
+
+
+def _one_branch(scope: BranchScope | None) -> bool:
+    """One reorder level can be shown; over several branches there is no single one."""
+    return scope is not None and scope.active_branch_id is not None
 
 
 def list_items_with_stock(
@@ -982,6 +1017,7 @@ def list_items_with_stock(
         func.coalesce(
             func.sum(InventoryBalance.quantity_on_hand * InventoryBalance.unit_cost), 0
         ).label("stock_value"),
+        func.count().filter(InventoryBalance.quantity_on_hand < 0).label("negative"),
     )
     if location_id is not None:
         bal_subq = bal_subq.where(InventoryBalance.location_id == location_id)
@@ -1026,6 +1062,7 @@ def list_items_with_stock(
     stock_value_expr = func.coalesce(bal_cte.c.stock_value, 0)
     on_order_expr = func.coalesce(po_cte.c.on_order, 0)
     available_expr = on_hand_expr - reserved_expr
+    negative_expr = func.coalesce(bal_cte.c.negative, 0)
 
     filters: list[ColumnElement[bool]] = []
     parent_category = aliased(Category)
@@ -1079,19 +1116,14 @@ def list_items_with_stock(
         filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
         filters.append(available_expr <= 0)
     elif stock_status == "low_stock":
-        filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
-        filters.append(available_expr > 0)
-        filters.append(InventoryItem.min_stock_threshold > 0)
-        filters.append(available_expr <= InventoryItem.min_stock_threshold)
+        # Everything to reorder, also with nothing left.
+        filters.append(InventoryItem.id.in_(low_item_ids(scope, location_id=location_id)))
     elif stock_status == "in_stock":
         filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
         filters.append(available_expr > 0)
-        filters.append(
-            or_(
-                InventoryItem.min_stock_threshold == 0,
-                available_expr > InventoryItem.min_stock_threshold,
-            )
-        )
+        filters.append(InventoryItem.id.not_in(low_item_ids(scope, location_id=location_id)))
+    elif stock_status == "negative":
+        filters.append(negative_expr > 0)
 
     base_stmt = (
         select(
@@ -1102,17 +1134,7 @@ def list_items_with_stock(
             on_order_expr.label("total_on_order"),
             quarantined_expr.label("total_quarantined"),
             stock_value_expr.label("total_stock_value"),
-            case(
-                (InventoryItem.is_archived.is_(True), "archived"),
-                (InventoryItem.item_type == ItemType.SERVICE.value, "service"),
-                (available_expr <= 0, "out_of_stock"),
-                (
-                    (InventoryItem.min_stock_threshold > 0)
-                    & (available_expr <= InventoryItem.min_stock_threshold),
-                    "low_stock",
-                ),
-                else_="in_stock",
-            ).label("stock_status"),
+            negative_expr.label("negative_locations"),
         )
         .outerjoin(Category, InventoryItem.category_id == Category.id)
         .outerjoin(parent_category, Category.parent_id == parent_category.id)
@@ -1149,6 +1171,13 @@ def list_items_with_stock(
         .limit(page_size)
     ).all()
 
+    # The levels of the items of this page only: for all items it doubles the time of the list.
+    low = low_branches_per_item(
+        scope, location_id=location_id, item_ids=[row[0].id for row in rows]
+    )
+    levels = {r.item_id: (r.level, r.low_branches) for r in db.execute(select(low))}
+    company_allows = company_allows_negative(db)
+    one_level = _one_branch(scope) or location_id is not None
     results = [
         ItemWithStockOut(
             **to_item_out(row[0]).model_dump(),
@@ -1158,9 +1187,20 @@ def list_items_with_stock(
             total_on_order=Decimal(row[4]),
             total_quarantined=Decimal(row[5]),
             total_stock_value=Decimal(row[6]).quantize(Decimal("0.0001")),
-            stock_status=str(row[7]),
+            stock_status=compute_stock_status(
+                Decimal(row.total_available),
+                low_branches > 0,
+                row[0].is_archived,
+                item_type=row[0].item_type,
+            ),
+            effective_reorder_level=Decimal(level) if one_level else None,
+            low_branch_count=low_branches,
+            negative_location_count=row.negative_locations,
+            negative_stock_allowed=may_go_negative(row[0])
+            and policy_allows(row[0].negative_stock_policy, company_allows),
         )
         for row in rows
+        for level, low_branches in [levels.get(row[0].id, (Decimal("0"), 0))]
     ]
     return results, total
 
@@ -1196,6 +1236,7 @@ def to_item_out(item: InventoryItem) -> ItemOut:
         scale_code=item.scale_code,
         units=[ItemUnitOut.model_validate(unit) for unit in item.units],
         min_stock_threshold=item.min_stock_threshold,
+        negative_stock_policy=NegativeStockPolicy(item.negative_stock_policy),
         unit_cost=item.unit_cost,
         selling_price=item.selling_price,
         price_locked=item.price_locked,
@@ -1629,6 +1670,7 @@ def delete_item(
         .where(StockMovement.item_id == item_id)
         .values(reversed_movement_id=None)
     )
+    db.execute(delete(StockCostSettlement).where(StockCostSettlement.item_id == item_id))
     db.execute(delete(StockMovement).where(StockMovement.item_id == item_id))
     db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
 

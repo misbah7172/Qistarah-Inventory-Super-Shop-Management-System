@@ -51,6 +51,7 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import (
     apply_stock_movement,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
@@ -251,6 +252,7 @@ def execute_assembly(
         locked_balances[item_id] = lock_or_create_balance(
             db, item_id=item_id, location_id=location.id
         )
+    lock_item_costs(db, lock_item_ids)
 
     # Validate stock availability & serialized child allocations before mutating anything
     consumed_serial_units_by_item: dict[uuid.UUID, list[SerialUnit]] = {}

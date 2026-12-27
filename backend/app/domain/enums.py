@@ -34,6 +34,14 @@ SIMPLE_PRODUCT_TYPES: frozenset[str] = frozenset(
 )
 
 
+class NegativeStockPolicy(StrEnum):
+    """May sales take this item below zero? ``inherit`` = the company setting."""
+
+    INHERIT = "inherit"
+    ALLOW = "allow"
+    BLOCK = "block"
+
+
 class ItemStatus(StrEnum):
     """``discontinued``: sell what is left, but do not order more. ``archived``: hidden."""
 
@@ -171,6 +179,9 @@ class StockAdjustmentReason(StrEnum):
     SHRINKAGE = "shrinkage"
     ENTRY_CORRECTION = "entry_correction"
     INTERNAL_USE = "internal_use"
+    EXPIRY = "expiry"
+    LOSS = "loss"
+    SAMPLE = "sample"
 
 
 class AccountType(StrEnum):
