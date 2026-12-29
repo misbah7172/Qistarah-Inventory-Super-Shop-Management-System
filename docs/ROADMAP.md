@@ -334,16 +334,12 @@ General rules for every work item:
 7. **Batch/expiry** (1.5). Done (phases 37 and 38): batch numbers and expiry dates on receipts, sales, returns, transfers, adjustments and the opening import; "Expiry Dates" page, dashboard tile, report and warning days. Available stock no longer includes expired goods.
 8. **Negative stock.** Done (phase 36): only sales can cross zero; goods sold before arrival settle their cost difference in account 5050. First plan: `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
 9. **Adjustment reasons.** Done (phase 36): `sample` posts to 6300, `expiry` and `loss` to 5100, with a report by reason. First plan: extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
-10. **Stock take.**
-    - `stock_counts`:
-      - `id`, `number` (prefix `QSH-CNT`), `branch_id`, `location_id`
-      - `status`: `draft | counting | submitted | approved | posted | cancelled`
-      - `is_blind bool`, `snapshot_at`, `created_by`, `approved_by`, `stock_adjustment_id`
-    - `stock_count_lines`:
-      - `count_id`, `item_id`, `batch_id`, `item_unit_id`
-      - `system_qty_at_snapshot`, `counted_base_qty`, `variance_qty`, `unit_cost`, `variance_value`
-      - `counted_by`, `counted_at`
-    - Batches (ready since phase 37): `batch_id` per count line for items that track batches; the variance per batch goes into the `batches` of the adjustment line. This is also how batch quantities that drifted (another box was sold than the system took) are put right.
+10. **Stock take.** Done (phase 39). Differences from the first plan:
+    - No snapshot of the stock at the start. The expected quantity is calculated per item from the movements: stock now − what moved after the item was counted. Selling goes on during the count, and an item that moved while it was being counted is counted again. The approval posts the difference, it does not set the stock to the counted number.
+    - Tables `stock_counts`, `stock_count_lines` (one per item) and `stock_count_entries` (who counted what, when, in which unit and batch; entries are taken back, never changed).
+    - States `counting → submitted → posted`, or `cancelled`. Approving and posting are one step.
+    - Items that track batches are counted per batch. A shortage in one batch and a surplus in another become a move between batches, without a journal; the rest goes into the adjustment. This is also how batch quantities that drifted are put right.
+    - Items that were not counted keep their stock; items with serial numbers are left out.
     - Variance = counted − snapshot. At posting, the variance is applied as a delta, so sales after the snapshot are not double-counted.
     - Posting creates **one** stock adjustment through `stock_adjustment_service` (reuses GL and approvals).
     - Blind mode hides `system_qty` from users without `stock:count_approve`.

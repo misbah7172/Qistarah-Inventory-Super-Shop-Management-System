@@ -87,7 +87,7 @@ def remove_unit_endpoint(
 @router.get("/audit-logs", response_model=list[AuditLogOut])
 def get_audit_logs_endpoint(
     limit: int = Query(default=100, ge=1, le=500),
-    _user: User = Depends(require_permission("audit:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("audit:read")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AuditLogOut]:
-    return list_audit_logs(db, limit=limit)
+    return list_audit_logs(db, user=current_user, limit=limit)

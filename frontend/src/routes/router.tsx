@@ -50,6 +50,8 @@ import { CreateShipmentPage } from "@/features/shipments/CreateShipmentPage";
 import { RecipientsPage } from "@/features/shipments/RecipientsPage";
 import { ShipmentDetailPage } from "@/features/shipments/ShipmentDetailPage";
 import { ShipmentsListPage } from "@/features/shipments/ShipmentsListPage";
+import { StockCountPage } from "@/features/stock-counts/StockCountPage";
+import { StockCountsPage } from "@/features/stock-counts/StockCountsPage";
 import { RolesPage } from "@/features/users/RolesPage";
 import { SettingsPage } from "@/features/users/SettingsPage";
 import { isHiddenModulePath } from "@/lib/modules";
@@ -122,6 +124,14 @@ export const router = createBrowserRouter([
       {
         path: "stock-adjustments",
         element: <StockAdjustmentsPage />,
+      },
+      {
+        path: "stock-counts",
+        element: <StockCountsPage />,
+      },
+      {
+        path: "stock-counts/:countId",
+        element: <StockCountPage />,
       },
       {
         path: "expiry-dates",

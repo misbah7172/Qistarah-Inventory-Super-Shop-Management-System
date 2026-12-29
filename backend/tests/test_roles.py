@@ -55,6 +55,10 @@ LATER_SEED_MIGRATIONS = [
     / "alembic"
     / "versions"
     / "c6d2f9a8e314_phase38_batch_correct.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "e2b7d4f1a693_phase39_stock_counts.py",
 ]
 
 

@@ -47,6 +47,7 @@ Use the left sidebar to switch between areas:
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
 - **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
+- **Stock Take:** Count the goods at a location and correct the stock after a manager approves.
 - **Expiry Dates:** Batches that are expired or expire soon, and all other batches.
 - **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
 - **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
@@ -253,6 +254,49 @@ On any item row (or on an item's detail page):
 An item with batches cannot be sold below zero.
 
 ---
+
+### Stock take (`Inventory → Stock Take`)
+
+You count what is really on the shelf. You can go on selling. The stock changes only when a manager approves the count.
+
+**Start**
+1. First enter all goods that came in or went out. A delivery entered later looks like extra or missing stock.
+2. Click **Start a stock take** and choose the location. Count everything, some categories, or *Only what I scan*.
+3. **Hide the system quantity while counting** is on. Leave it on, so that people count what they see. Only a manager who may approve can switch it off. The printed sheet never shows the system quantity.
+
+Only one stock take can be open at a location. Products with serial numbers are not part of it; correct them in Stock Adjustments.
+
+**Count with a tablet or scanner**
+- Scan every piece, or scan one piece and type the quantity. Packs have their own field: 3 cartons and 5 pieces.
+- The item is saved when you press Enter, click **Save**, or scan the next product.
+- Products with batches: choose the batch first. **Other batch** adds one that is not in the list. Every batch with stock needs a number; use **None of the others (0)** when they are gone.
+- Nothing there? Enter **0**. An item without any number is *not counted* and keeps its stock.
+- Counted before? Choose **Add (another place)** or **Count again (replace)**.
+- *NOT saved yet* means the network failed. Click **Try again** before you close the page.
+- Typed something wrong? Open the item and click **Take back** at your entry.
+- No barcode? Find the item on the **Items** tab and click **Count**.
+
+**Count on paper**
+1. Click **Print sheet**. Write down when you start and when you finish.
+2. On the **Paper sheet** tab enter both times, then for every row: code, Enter, quantity, Enter. Click **Save**.
+
+The times are important. The system uses them to see which sales came after the counting.
+
+**Send for approval**
+- The **Problems** tab shows what must be solved first. An item that was sold or received while somebody counted it must be counted again.
+- Then click **Send for approval**.
+
+**Approve (Branch Manager for the own branch, Owner, Super Admin)**
+- The manager sees expected, counted and difference, what was sold after the counting, and the value (only with the right to see costs). **CSV** and **Print differences** give the list.
+- Choose items and click **Count again**, or **Leave out** to keep their stock as it is.
+- Look at *Not counted*: these products keep their stock.
+- **Approve and correct the stock** makes one stock adjustment. The loss or gain is booked on that day, so approve a year-end count before midnight. Approve a large count after closing time.
+- You cannot approve a count that you submitted or helped to count, unless nobody else may approve in this branch. Taking your own entry back, or sending the item back yourself, does not change that: you still count as somebody who worked on it. If you want to stay free to approve, the **other** person must count the item with **Count again**.
+- When goods of one batch are missing and there are more of a batch with a later expiry date, or without a date, only the Owner or the Super Admin can approve. Have the product counted again, or leave it out.
+- Read the orange notes. *In the last 90 days* means that goods with an earlier date were written off and goods with a later date were found, in this count or an earlier one. The same goods may have a new date on them: look at the goods.
+- To undo an approved count, reverse its adjustment on the Stock Adjustments page. Do it **before you buy these products again**; after a purchase at another price the stock value is no longer exact.
+
+While an item is counted and not yet approved, it cannot be corrected by hand at that location. The message names the stock take. A manager can cancel a forgotten one. A count that was cancelled after it was sent for approval can still be read, with its differences. Its values are at **today's cost** (the screen, the print and the *cost_basis* column of the CSV say so); the values at the time of cancelling are in the audit log.
 
 ## 6. Barcodes, QR Codes & Printing Labels
 

@@ -63,6 +63,10 @@ export const COST_FIELDS: ReadonlySet<string> = new Set([
   "incoming_unit_cost",
   "settlement_amount",
   "cost_value",
+  "loss_value",
+  "gain_value",
+  "net_value",
+  "uncounted_value",
   "effective_min_price",
 ]);
 

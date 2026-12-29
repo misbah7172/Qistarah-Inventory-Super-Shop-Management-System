@@ -1398,7 +1398,206 @@ export interface StockAdjustment {
   reversed_by_username?: string | null;
   reversed_at?: string | null;
   reversal_reason?: string | null;
+  /** Set when a stock take made it. The list then has only `line_count`, not the lines. */
+  stock_count_id: string | null;
+  stock_count_number: string | null;
+  line_count: number;
+  /** Value of the lines that lose stock. */
+  loss_value: string | null;
   lines: StockAdjustmentLine[];
+}
+
+export type StockCountStatus = "counting" | "submitted" | "posted" | "cancelled";
+export type StockCountScope = "all" | "categories" | "chosen";
+
+export interface StockCountProgress {
+  listed: number;
+  counted: number;
+  not_counted: number;
+  recount: number;
+  left_out: number;
+}
+
+export interface StockCount {
+  id: string;
+  number: string;
+  status: StockCountStatus;
+  branch_id: string;
+  branch_code: string;
+  location_id: string;
+  location_code: string;
+  location_name: string;
+  scope_kind: StockCountScope;
+  is_blind: boolean;
+  notes: string | null;
+  revision: number;
+  created_by: string;
+  created_by_username: string;
+  created_at: string;
+  submitted_by_username: string | null;
+  submitted_at: string | null;
+  approved_by_username: string | null;
+  approved_at: string | null;
+  cancelled_by_username: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  decision_notes: string | null;
+  stock_adjustment_id: string | null;
+  adjustment_code: string | null;
+  adjustment_status: StockAdjustmentStatus | null;
+  progress: StockCountProgress;
+}
+
+export interface StockCountDetail extends StockCount {
+  category_names: string[];
+  /** Items with serial numbers at the location; they are not part of the count. */
+  serial_items: number;
+  /** This user submitted the count or entered something that is still valid. */
+  worked_on: boolean;
+}
+
+export interface CountLine {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  category_name: string | null;
+  unit_of_measure: string;
+  whole_units_only: boolean;
+  track_batch: boolean;
+  track_expiry: boolean;
+  is_found: boolean;
+  counted_qty: string | null;
+  counted_at: string | null;
+  needs_recount: boolean;
+  left_out: boolean;
+  /** Only sent for a count that shows the system quantity. */
+  on_hand?: string;
+}
+
+export interface CountBatch {
+  batch_id: string | null;
+  batch_no: string;
+  mfg_date: string | null;
+  expiry_date: string | null;
+  is_placeholder: boolean;
+}
+
+export interface CountEntry {
+  id: string;
+  quantity: string;
+  entry: UnitEntry | null;
+  batch: CountBatch | null;
+  source: string;
+  started_at: string;
+  counted_at: string;
+  counted_by_username: string;
+  is_mine: boolean;
+  voided_at: string | null;
+  void_reason: string | null;
+}
+
+export interface CountItem extends CountLine {
+  on_list: boolean;
+  units: { unit_code: string; unit_factor: string }[];
+  batches: CountBatch[];
+  entries: CountEntry[];
+}
+
+export interface CountScanResult {
+  status: "matched" | "unknown" | "refused";
+  message: string | null;
+  unit_code: string | null;
+  unit_factor: string | null;
+  quantity: string | null;
+  item: CountItem | null;
+}
+
+export interface CountSheet {
+  number: string;
+  location_code: string;
+  location_name: string;
+  rows: {
+    sku: string;
+    name: string;
+    name_bn: string | null;
+    category_name: string | null;
+    unit_of_measure: string;
+    tracks_batches: boolean;
+    batches: CountBatch[];
+  }[];
+}
+
+export interface CountProblem {
+  item_id: string;
+  sku: string;
+  name: string;
+  code: string;
+  message: string;
+  batches: CountBatch[];
+}
+
+export interface CountReviewLine {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  category_name: string | null;
+  unit_of_measure: string;
+  is_found: boolean;
+  left_out: boolean;
+  left_out_reason: string | null;
+  counted: string | null;
+  expected: string | null;
+  difference: string | null;
+  moved_after: string;
+  moved_after_count: number;
+  movements: {
+    created_at: string;
+    movement_type: string;
+    reference_id: string | null;
+    quantity_delta: string;
+  }[];
+  in_transit: string;
+  unit_cost: string | null;
+  cost_value: string | null;
+  batches: (CountBatch & { expected: string; counted: string; difference: string })[];
+  moves: { from_batch_no: string; to_batch_no: string; quantity: string; later: boolean }[];
+  counted_by: string[];
+  counted_at: string | null;
+  /** Entries that were taken back, replaced or sent back. */
+  voided_count: number;
+  voided: {
+    quantity: string;
+    batch_no: string | null;
+    counted_by: string;
+    counted_at: string;
+    voided_by: string;
+    voided_at: string;
+    reason: string;
+  }[];
+  problems: string[];
+  warnings: string[];
+}
+
+export interface CountReview extends PaginatedResponse<CountReviewLine> {
+  count: StockCountDetail;
+  totals: {
+    differences: number;
+    losses: number;
+    gains: number;
+    batch_changes: number;
+    moved_after: number;
+    not_counted: number;
+    left_out: number;
+    problems: number;
+    loss_value: string | null;
+    gain_value: string | null;
+    net_value: string | null;
+    uncounted_value: string | null;
+  };
+  archived: { item_id: string; sku: string; name: string }[];
+  needs_batch_correct: boolean;
 }
 
 export type StockTransferStatus =

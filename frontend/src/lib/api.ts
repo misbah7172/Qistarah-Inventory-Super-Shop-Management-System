@@ -75,8 +75,12 @@ export async function apiRequestWithScope<T>(
 }
 
 /** Download a CSV export with the active branch header (a plain link cannot send it). */
-export async function downloadApiFile(path: string, filename: string): Promise<void> {
-  const response = await apiFetch(path, {});
+export async function downloadApiFile(
+  path: string,
+  filename: string,
+  init: RequestInit = {}
+): Promise<void> {
+  const response = await apiFetch(path, init);
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

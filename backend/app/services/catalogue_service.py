@@ -38,6 +38,7 @@ from app.models.purchasing import (
     PurchaseOrderReceipt,
     PurchaseOrderReceiptLine,
 )
+from app.models.stock_count import StockCount, StockCountEntry, StockCountLine
 from app.models.stock_rules import StockCostSettlement
 from app.schemas.catalogue import (
     CategoryCreateRequest,
@@ -67,6 +68,7 @@ from app.services.price_list_service import (
     set_central_retail_price,
 )
 from app.services.reorder_service import low_branches_per_item, low_item_ids
+from app.services.stock_count_guard import open_count_at, open_count_of_item
 from app.services.unit_service import (
     assert_base_unit_can_change,
     assert_can_be_whole,
@@ -479,6 +481,17 @@ def update_location(
     if payload.description is not None:
         location.description = payload.description
     if payload.is_active is not None:
+        if not payload.is_active and location.is_active:
+            # Waits for a stock take that is just being started here.
+            db.execute(
+                select(Location.id).where(Location.id == location.id).with_for_update()
+            ).all()
+            open_count = open_count_at(db, location_id=location.id)
+            if open_count is not None:
+                raise ConflictError(
+                    f"Stock take {open_count} is still open at '{location.code}'; finish or "
+                    "cancel it first"
+                )
         location.is_active = payload.is_active
 
     record_audit(
@@ -1385,6 +1398,7 @@ def delete_location(
         db.scalar(
             select(StockBatchEntry.id).where(StockBatchEntry.location_id == location_id).limit(1)
         )
+        or db.scalar(select(StockCount.id).where(StockCount.location_id == location_id).limit(1))
         or db.scalar(select(Location.id).where(Location.parent_id == location_id).limit(1))
         or db.scalar(
             select(SerialUnit.id)
@@ -1539,6 +1553,10 @@ def delete_item(
         ):
             reasons.append("stock adjustment requests")
         if db.scalar(
+            select(StockCountLine.id).where(StockCountLine.item_id == item_id).limit(1)
+        ):
+            reasons.append("stock takes")
+        if db.scalar(
             select(JournalLine.id).where(JournalLine.item_id == item_id).limit(1)
         ):
             reasons.append("accounting journal entries")
@@ -1627,6 +1645,12 @@ def delete_item(
     if active_po is not None:
         raise ConflictError(
             f"Complete or cancel active PO '{active_po}' first before force-deleting '{item.sku}'."
+        )
+
+    open_count = open_count_of_item(db, item_id)
+    if open_count is not None:
+        raise ConflictError(
+            f"Finish or cancel stock take '{open_count}' first before force-deleting '{item.sku}'."
         )
 
     own_batch_ids = list(
@@ -1721,6 +1745,8 @@ def delete_item(
     )
     db.execute(delete(PurchaseOrderItem).where(PurchaseOrderItem.item_id == item_id))
     db.execute(delete(StockAdjustmentLine).where(StockAdjustmentLine.item_id == item_id))
+    db.execute(delete(StockCountEntry).where(StockCountEntry.item_id == item_id))
+    db.execute(delete(StockCountLine).where(StockCountLine.item_id == item_id))
 
     db.execute(
         update(StockMovement)

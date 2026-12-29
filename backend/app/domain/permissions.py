@@ -260,6 +260,8 @@ _BRANCH_MANAGER = frozenset(
         "stock:transfer_shortfall",
         "stock:adjust_request",
         "stock:batches",  # phase 37: move quantity between batches of their own branch
+        "stock:count",
+        "stock:count_approve",  # phase 39 (owner decision): counts of their own branch
         "movements:read",
         "boms:read",
         "boms:write",

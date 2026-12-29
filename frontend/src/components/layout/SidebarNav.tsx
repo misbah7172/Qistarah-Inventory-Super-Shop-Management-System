@@ -10,6 +10,7 @@ import {
   CalendarX2,
   ChevronDown,
   ClipboardCheck,
+  ClipboardList,
   CornerDownLeft,
   Cpu,
   Factory,
@@ -88,6 +89,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Stock Adjustments",
         icon: SlidersHorizontal,
         permissions: ["stock:adjust_request", "stock:adjust"],
+      },
+      {
+        to: "/stock-counts",
+        label: "Stock Take",
+        icon: ClipboardList,
+        permissions: ["stock:count", "stock:count_approve"],
       },
       {
         to: "/expiry-dates",

@@ -17,6 +17,7 @@ from app.models.catalogue import Location
 from app.models.inventory import InventoryBalance
 from app.schemas.branches import BranchCreateRequest, BranchUpdateRequest
 from app.services.audit_service import record_audit
+from app.services.stock_count_guard import open_count_in_branch
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +348,12 @@ def update_branch(
         if _branch_holds_stock(db, branch.id):
             raise ConflictError(
                 "Branch cannot be deactivated while its locations hold stock"
+            )
+        open_count = open_count_in_branch(db, branch.id)
+        if open_count is not None:
+            raise ConflictError(
+                f"Branch cannot be deactivated while stock take {open_count} is open; finish or "
+                "cancel it first"
             )
         if _branch_has_open_transfers(db, branch.id):
             raise ConflictError(

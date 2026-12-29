@@ -214,7 +214,33 @@ Last updated: 2026-12-26.
     - Older: the default roles cashier and branch_manager lack `sales:post`, so they cannot complete a Quick Sale. Decide before the shop opens (Roles page, or the Phase 3 POS).
     - Older: the Transfer button on the item page (`StockActionModal`) posts to `/inventory/transfer`, which answers 410. Remove it or link it to Stock Transfers.
   - Tests: `test_batch_rules.py`, `test_batches.py`, `test_concurrent_batches.py` (two sessions), `test_expiry_lists.py`, `test_batches_migration.py`, `test_batch_review_fixes.py`.
-- Alembic head `c6d2f9a8e314` (phase 38, right to correct batches; previous `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 10 (stock take, step 2f) is built** on branch `phase-2/stock-take`. The findings of the accounting and security reviews are fixed (`test_stock_count_review_fixes.py`); the main flows were checked in the browser.
+  - Migration `e2b7d4f1a693` (phase 39): `stock_counts`, `stock_count_lines`, `stock_count_entries`; `stock:count` and `stock:count_approve` for branch managers. The downgrade refuses while stock takes exist, unless `alembic -x drop_counts=yes`.
+  - Inventory → Stock Take: start (everything, some categories, or only what is scanned), count on a tablet, type a paper sheet with its start and finish time, solve problems, send for approval, review with CSV and print, approve. Selling goes on; sales after the counting of an item are taken into account.
+  - Approval makes one stock adjustment (reason *Cycle count*) with one journal, and moves between batches without a journal. It is undone by reversing that adjustment on the Stock Adjustments page; moves between batches stay.
+  - While a counted item waits in an open count, corrections by hand of that item at that location are refused (409 `being_counted`): adjustments and their reversal, direct corrections, reversing or deleting a movement, moving between batches, switching batch tracking. Sales, receipts and transfers go on.
+  - The extraction from the approval of adjustments (`post_adjustment_locked`) did not change their journals: the characterization and adjustment tests pass unchanged. Two small changes there: a reversal is never dated before the original journal, and the adjustment list sends `line_count` and `loss_value` instead of the lines for an adjustment made by a stock take.
+  - Measured on the development PC with 5,000 items: start 0.5 s, saving 100 items 0.35 s, send for approval 0.6 s, review 0.4 s, approval 4.0 s with 500 differences and 11.3 s with 1,500 (target 30 s), undoing 1,500 differences 14.7 s. Sales of the items being corrected wait that long, so approve large counts after closing time.
+  - Known limits:
+    - Undoing an approved count has the older cost defect of adjustment reversals: when the average cost changed since the approval, the goods go back at the old cost of the adjustment, and stock value and ledger can differ. It matters more now, because a count corrects many items at once. Undo a count before new purchases of its items. To be fixed for all adjustments together, not only for counts.
+    - A hidden count still tells which batches have some stock (*Count these batches too*), because they must be confirmed. It does not depend on what was entered.
+    - A receipt or sale that is entered late, after its goods were counted, looks like a difference. The review shows goods on the way and all movements after the count, but a person has to decide.
+    - The review values differences at the cost of that moment; the cost at the approval is booked.
+    - A blind count hides the system quantity only in the stock take. A strict counter needs a role with just `branches:read` and `stock:count`; such a user cannot start a count (that needs the list of locations), only work in one.
+    - Undoing the adjustment does not undo moves between batches.
+    - Items with serial numbers are corrected in Stock Adjustments. No offline mode: unsaved entries stay on the screen with *Try again*, but are lost when the page is closed.
+  - Fixed after the reviews:
+    - Hidden counts: problems before the submit no longer depend on the expected quantity (*Too many entered as older stock* is for the approver only, and *More was sold than counted* also appears without a loss). Only an approver can start a count that shows the quantity.
+    - Who worked on a count: taking back or replacing the own entry does not make a person neutral. The check for another approver looks only at people who can work in the branch of the count, so a count can no longer get stuck because of a manager elsewhere; the audit log says when approvers exist in other branches.
+    - Later expiry dates: the owner must approve when a product lost dated goods and has more of a later-dated or undated batch, however the goods are paired. The review warns (no block) when the two halves are up to 90 days apart in the branch, in either order: a gain now after earlier-dated goods were written off, or a loss now after later-dated goods were found.
+    - Sending back and cancelling write the totals and up to 200 differing lines (largest value first, `lines_not_listed` has the rest) to the audit log, because sending back clears all results. Lines left out are listed and marked, but not in the totals.
+    - A cancelled count shows values at today's cost and says so; only a posted count has booked costs (`cost_basis` in the CSV).
+    - A counted total above 100,000,000 is refused when it is saved (`MAX_COUNTED`), so that the submit cannot fail on the size and tell that stock is below zero.
+    - Audit log without `costs:read`: `redact_audit_details` also hides purchase and stock totals whose key says nothing by itself (bill, vendor payment, vendor advance, purchase return, opening import, journal totals, transfer shortfall). A new audit entry with such a total needs its entity type in `AUDIT_ENTITY_COST_FIELDS`.
+    - Audit: entries taken back, entries of other people that were replaced, expected and counted quantity of items sent back, and the loss and gain of a submitted count that is cancelled. Such a count can still be read. Replaced entries are in the review.
+    - A receipt entered by hand and undone between counting on paper and typing means "count again". New balance rows are made in item order (two sessions could deadlock). The account of a count is always the one of *Cycle count*.
+  - Tests: `test_stock_count_rules.py`, `test_stock_counts.py`, `test_stock_count_access.py`, `test_concurrent_stock_counts.py` (two sessions), `test_stock_counts_migration.py`; driver `tests/stock_take.py`.
+- Alembic head `e2b7d4f1a693` (phase 39, stock take; previous `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -230,12 +256,18 @@ Last updated: 2026-12-26.
   - Older stock without a date is sold first.
   - The expiry warning is 30 days, changeable in Settings.
   - Only `owner_admin` and `super_admin` correct a batch number or date (own permission `stock:batch_correct`), and so only they move goods to a later expiry date.
+- Stock take (owner decisions, 2026-12-29):
+  - Products that were not counted keep their stock. Only a typed 0 makes zero. The manager sees the list of uncounted products.
+  - A branch manager may approve counts of the own branch, but not one he worked on (submitted or entered something), while somebody else can approve in that branch. Owner and super admin may approve for any branch. A sole approver may approve his own count; the audit log marks it.
+  - The system quantity is hidden on the count screens and the printed sheet by default. It can be switched on for one count (the printed sheet never shows it), and stays visible on the normal stock pages.
+  - Items with serial numbers are left out of the first version and corrected in Stock Adjustments; the count says so.
+  - Default, not asked: the difference is booked on the day of approval (Asia/Dhaka).
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 9 are done; next is part 10, stock take, with a count per batch for items that track them (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 9 are done and part 10, stock take, is built and reviewed; next is part 11 (`docs/ROADMAP.md` → "Phase 2").
 
 From Phase 1:
 
@@ -253,14 +285,16 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-27, Phase 2 parts 1-9)
+## Verification baseline (2026-12-29, Phase 2 parts 1-10)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 175 source files |
-| `uv run python tests/run_parallel.py` | 707 passed, collected = executed = 707 (2026-12-29) |
+| `uv run mypy app` | Success, 182 source files |
+| `uv run python tests/run_parallel.py` | 849 passed, collected = executed = 849 (2026-12-29) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
+
+Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".
 
 ## Open items outside the code
 

@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        39 migrations (through phase 38, batch correction right);
-                           head = c6d2f9a8e314.
-  tests/                   61 pytest files, 707 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        40 migrations (through phase 39, stock take);
+                           head = e2b7d4f1a693.
+  tests/                   67 pytest files, 849 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -145,6 +145,15 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - The flags change only through `PUT /items/{id}/batch-tracking` (`items:write` + `stock:batches` + `stock:batch_correct` + `branches:all`), never in `update_item` (lock order: balances before item). Tracking cannot stop while a batch with stock is expired in any branch (409).
   - **Rights:** `stock:batches` (branch managers too) moves goods between batches in the own branch and is needed, with `stock:receive`, for `POST /inventory/receive` of a tracked item; receiving against a purchase order does not need it. `stock:batch_correct` (only `owner_admin` and `super_admin`, owner decision) corrects a number or date (with `branches:all`) and is needed to move dated goods to a later expiry date or to a batch without one.
   - `reconcile_balances` also checks the batches (`batch_discrepancies`). `serial_units.batch_id` is an assembly batch and has nothing to do with this.
+- **Stock take (phase 39, `stock_count_service.py`, `stock_count_review.py`, `domain/stock_counts.py`, `/api/stock-counts`):** counting → submitted → posted, or cancelled; one open count per location; selling goes on meanwhile.
+  - Expected quantity = stock now − movements after the item was counted; the difference is posted as a delta, never "set stock to the counted number". A movement between the first and last entry of an item means "count again", and so does a correction between counting on paper and typing it.
+  - Items without an entry keep their stock; only a typed 0 makes zero. Items with serial numbers are refused.
+  - Approval makes one adjustment (`create_count_adjustment` → `post_adjustment_locked`, one journal, dated `business_today()`) and moves between batches (`batch_service.write_move`, no journal). Undo = reverse that adjustment; its journal alone cannot be reversed. `post_adjustment_locked` expects that the caller holds the locks.
+  - Lock order: idempotency, count (entries `FOR SHARE`, all else `FOR UPDATE`), count lines in item order, items, balances in item order, item costs, accounts.
+  - **Every new path that corrects stock by hand must call `assert_not_being_counted`** (`stock_count_guard.py`) after the balance lock, or the same loss is booked twice. Normal documents (sales, receipts, transfers) must not call it.
+  - **Blind count:** answers to counters use `CountLineOut` / `CountItemOut`, which have no field for the system quantity, and messages before submission never contain one (`test_stock_count_access.py` searches them). A `Problem` of stage `count` must not depend on the expected quantity either, or people can try quantities until it appears; use stage `approval`. These routes need no `items:read`; do not add it. A count that shows the quantity needs `stock:count_approve` to start, and sends `on_hand` only to `inventory:read` or `stock:count_approve`.
+  - Rights: `stock:count` (count, submit), `stock:count_approve` (review, send back, leave out, approve). Nobody approves a count he worked on (submitted, or entered something that nobody else replaced or sent back) while another active user who can work in the branch of the count holds `stock:count_approve` (`other_checker_exists(..., branch_id=)`; adjustments keep the check over all branches). When dated goods went missing and later-dated or undated goods were found (`gives_later_dates`), approval also needs `stock:batch_correct` and `branches:all`.
+  - Frontend `features/stock-counts/`: calls carry the branch of the count (`countApi.ts`); a retry keeps its Idempotency-Key, only `age_seconds` may differ.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

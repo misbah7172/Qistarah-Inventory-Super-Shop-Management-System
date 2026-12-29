@@ -178,6 +178,21 @@ class StockAdjustmentStatus(StrEnum):
     REVERSED = "reversed"
 
 
+class StockCountStatus(StrEnum):
+    COUNTING = "counting"
+    SUBMITTED = "submitted"
+    POSTED = "posted"
+    CANCELLED = "cancelled"
+
+
+class StockCountScope(StrEnum):
+    """Which items a count lists: every item, some categories, or only what is scanned."""
+
+    ALL = "all"
+    CATEGORIES = "categories"
+    CHOSEN = "chosen"
+
+
 class StockTransferStatus(StrEnum):
     DRAFT = "draft"
     IN_TRANSIT = "in_transit"

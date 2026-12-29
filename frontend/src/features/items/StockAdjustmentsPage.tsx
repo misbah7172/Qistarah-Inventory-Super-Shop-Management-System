@@ -116,6 +116,20 @@ function statusVariant(
   return "secondary";
 }
 
+/** An adjustment made by a stock take can have thousands of lines, so the list sends only their
+ * number and the stock take has the details. */
+function CountAdjustmentLines({ adjustment }: { adjustment: StockAdjustment }) {
+  const { hasPermission } = useAuth();
+  const text = `${formatNumber(adjustment.line_count)} items from ${adjustment.stock_count_number ?? "a stock take"}`;
+  return hasPermission("stock:count") || hasPermission("stock:count_approve") ? (
+    <Link to={`/stock-counts/${adjustment.stock_count_id}`} className="text-primary hover:underline">
+      {text}
+    </Link>
+  ) : (
+    <span>{text}</span>
+  );
+}
+
 export function StockAdjustmentsPage() {
   const { user, hasPermission } = useAuth();
   const { symbol } = useCurrency();
@@ -587,11 +601,7 @@ export function StockAdjustmentsPage() {
     0
   );
   const shrinkageWriteOffValue = approvedList.reduce(
-    (sum, a) =>
-      sum +
-      a.lines
-        .filter((l) => Number(l.line_cost_impact) < 0)
-        .reduce((ls, l) => ls + Math.abs(Number(l.line_cost_impact)), 0),
+    (sum, a) => sum + Number(a.loss_value || 0),
     0
   );
 
@@ -604,6 +614,7 @@ export function StockAdjustmentsPage() {
       a.reference_code.toLowerCase().includes(q) ||
       a.reason_notes.toLowerCase().includes(q) ||
       a.requested_by_username.toLowerCase().includes(q) ||
+      (a.stock_count_number ?? "").toLowerCase().includes(q) ||
       a.lines.some(
         (l) =>
           l.item_sku.toLowerCase().includes(q) ||
@@ -1487,6 +1498,7 @@ export function StockAdjustmentsPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-xs">
+                          {adj.stock_count_id && <CountAdjustmentLines adjustment={adj} />}
                           {adj.lines.map((l) => (
                             <div key={l.id} className="font-mono">
                               {l.direction === "increase" ? "+" : "-"}

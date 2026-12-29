@@ -78,6 +78,7 @@ from app.models.shipment import (
     ShipmentTrackingEvent,
 )
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_count import StockCount, StockCountEntry, StockCountLine
 from app.models.stock_rules import ItemBranchSetting, StockCostSettlement
 from app.models.transfer import (
     StockTransfer,
@@ -162,6 +163,9 @@ __all__ = [
     "StockAdjustment",
     "StockAdjustmentLine",
     "StockCostSettlement",
+    "StockCount",
+    "StockCountEntry",
+    "StockCountLine",
     "StockMovement",
     "StockTransfer",
     "StockTransferLine",

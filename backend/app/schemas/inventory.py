@@ -229,4 +229,10 @@ class StockAdjustmentOut(BaseModel):
     reversed_by_username: str | None = None
     reversed_at: datetime | None = None
     reversal_reason: str | None = None
+    # Empty in the list for the adjustment of a stock take; ``line_count`` is always right.
     lines: list[StockAdjustmentLineOut]
+    line_count: int = 0
+    # Value of the lines that lose stock.
+    loss_value: Decimal | None = None
+    stock_count_id: uuid.UUID | None = None
+    stock_count_number: str | None = None

@@ -1,8 +1,8 @@
 """Maker-checker stock adjustment request, GL posting, approval, rejection, and reversal service."""
 
 import uuid
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +35,7 @@ from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.role import Role, RolePermission
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_count import StockCount
 from app.schemas.accounting import JournalLineInput
 from app.schemas.batches import BatchIn, BatchQuantityOut
 from app.schemas.inventory import (
@@ -53,6 +54,7 @@ from app.services.accounting_service import (
 )
 from app.services.audit_service import record_audit
 from app.services.branch_guard import assert_location_in_scope, default_location_for_branch
+from app.services.branch_service import resolve_user_branch_access
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -74,6 +76,7 @@ from app.services.inventory_service import (
     validate_received_serials,
 )
 from app.services.sequence_service import next_sequence_codes
+from app.services.stock_count_guard import assert_not_being_counted
 
 APPROVE_PERMISSION = "stock:adjust"
 INTERNAL_USE_ACCOUNT_CODE = "6000"
@@ -203,20 +206,42 @@ def _approved_batches(
 
 
 def _to_adjustment_out(db: Session, adj: StockAdjustment) -> StockAdjustmentOut:
-    return _adjustments_out(db, [adj])[0]
+    return _adjustments_out(db, [adj], {adj.id: adj.lines})[0]
+
+
+def _counts_of(
+    db: Session, adjustment_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID | None, tuple[uuid.UUID, str]]:
+    """Stock take (id, number) of the adjustments that come from one."""
+    return {
+        adjustment_id: (count_id, number)
+        for adjustment_id, count_id, number in db.execute(
+            select(StockCount.stock_adjustment_id, StockCount.id, StockCount.number).where(
+                StockCount.stock_adjustment_id.in_(adjustment_ids)
+            )
+        )
+    }
 
 
 def _adjustments_out(
-    db: Session, adjustments: Sequence[StockAdjustment]
+    db: Session,
+    adjustments: Sequence[StockAdjustment],
+    lines: Mapping[uuid.UUID, Sequence[StockAdjustmentLine]],
 ) -> list[StockAdjustmentOut]:
     batches = batch_service.describe_stored(
-        db, {line.id: line.batches for adj in adjustments for line in adj.lines}
+        db, {line.id: line.batches for own in lines.values() for line in own}
     )
-    return [_adjustment_out(adj, batches) for adj in adjustments]
+    counts = _counts_of(db, [adj.id for adj in adjustments])
+    return [
+        _adjustment_out(adj, lines[adj.id], batches, counts.get(adj.id)) for adj in adjustments
+    ]
 
 
 def _adjustment_out(
-    adj: StockAdjustment, batches: dict[Any, list[BatchQuantityOut]]
+    adj: StockAdjustment,
+    lines: Sequence[StockAdjustmentLine],
+    batches: dict[Any, list[BatchQuantityOut]],
+    count: tuple[uuid.UUID, str] | None,
 ) -> StockAdjustmentOut:
     return StockAdjustmentOut(
         id=adj.id,
@@ -267,8 +292,14 @@ def _adjustment_out(
                 batches=batches.get(line.id, []),
                 movement_id=line.movement_id,
             )
-            for line in adj.lines
+            for line in lines
         ],
+        line_count=len(lines),
+        loss_value=-sum(
+            (min(line.line_cost_impact or Decimal(0), Decimal(0)) for line in lines), Decimal(0)
+        ),
+        stock_count_id=count[0] if count else None,
+        stock_count_number=count[1] if count else None,
     )
 
 
@@ -547,7 +578,11 @@ def list_adjustment_requests(
     limit: int = 100,
     scope: BranchScope,
 ) -> list[StockAdjustmentOut]:
-    """List maker-checker stock adjustment requests ordered newest first."""
+    """List maker-checker stock adjustment requests ordered newest first.
+
+    The adjustment of a stock take can have thousands of lines, so it only has ``line_count``
+    here; the detail has the lines.
+    """
     stmt = (
         select(StockAdjustment)
         .options(
@@ -557,7 +592,6 @@ def list_adjustment_requests(
             joinedload(StockAdjustment.rejector),
             joinedload(StockAdjustment.reverser),
             joinedload(StockAdjustment.offset_account),
-            joinedload(StockAdjustment.lines).joinedload(StockAdjustmentLine.item),
         )
         .order_by(StockAdjustment.requested_at.desc())
         .limit(limit)
@@ -565,8 +599,34 @@ def list_adjustment_requests(
     stmt = scope.filter(stmt, StockAdjustment.branch_id)
     if status_filter:
         stmt = stmt.where(StockAdjustment.status == status_filter)
-    rows = list(db.scalars(stmt).unique().all())
-    return _adjustments_out(db, rows)
+    rows = db.scalars(stmt).all()
+    ids = [adj.id for adj in rows]
+    counts = _counts_of(db, ids)
+    lines: dict[uuid.UUID, list[StockAdjustmentLine]] = {i: [] for i in ids}
+    for line in db.scalars(
+        select(StockAdjustmentLine)
+        .options(joinedload(StockAdjustmentLine.item))
+        .where(StockAdjustmentLine.adjustment_id.in_([i for i in ids if i not in counts]))
+        .order_by(StockAdjustmentLine.created_at)
+    ):
+        lines[line.adjustment_id].append(line)
+    impact = StockAdjustmentLine.line_cost_impact
+    numbers = {
+        adjustment_id: (number, loss)
+        for adjustment_id, number, loss in db.execute(
+            select(
+                StockAdjustmentLine.adjustment_id,
+                func.count(),
+                func.coalesce(-func.sum(impact).filter(impact < 0), Decimal(0)),
+            )
+            .where(StockAdjustmentLine.adjustment_id.in_(ids))
+            .group_by(StockAdjustmentLine.adjustment_id)
+        )
+    }
+    out = _adjustments_out(db, rows, lines)
+    for adj in out:
+        adj.line_count, adj.loss_value = numbers.get(adj.id, (0, Decimal(0)))
+    return out
 
 
 def get_adjustment_request(
@@ -577,104 +637,43 @@ def get_adjustment_request(
     return _to_adjustment_out(db, _load_adjustment(db, adjustment_id))
 
 
-def approve_adjustment_request(
+def other_checker_exists(
+    db: Session, actor_id: uuid.UUID, permission: str, *, branch_id: uuid.UUID | None = None
+) -> bool:
+    """Is there another active user whose active role holds ``permission``? Then nobody approves
+    their own work (maker-checker). With ``branch_id`` only users who may work in that branch."""
+    stmt = select(User).join(Role, Role.id == User.role_id).join(
+        RolePermission, RolePermission.role_id == Role.id
+    ).where(
+        RolePermission.permission == permission,
+        Role.is_active.is_(True),
+        User.is_active.is_(True),
+        User.id != actor_id,
+    )
+    if branch_id is None:
+        return db.scalar(stmt.with_only_columns(User.id).limit(1)) is not None
+    others = db.scalars(stmt.execution_options(populate_existing=True)).unique().all()
+    return any(branch_id in resolve_user_branch_access(db, u).allowed_ids for u in others)
+
+
+def post_adjustment_locked(
     db: Session,
-    adjustment_id: uuid.UUID,
+    adj: StockAdjustment,
+    lines: Sequence[StockAdjustmentLine],
     *,
-    decision_notes: str | None,
-    offset_account_id: uuid.UUID | None = None,
+    location: Location,
+    offset_account: Account,
+    batches: Mapping[uuid.UUID, list[Part]],
+    entry_date: date,
     actor_id: uuid.UUID,
-    scope: BranchScope,
-    idempotency_key: str | None = None,
-) -> StockAdjustmentOut:
-    """Admin-only approval that atomically posts stock movements and balanced GL entry.
+    decision_notes: str | None,
+) -> None:
+    """Move the stock of ``lines``, post one journal and mark ``adj`` approved; no commit.
 
-    Approval happens only within scope: the adjustment must belong to the active branch.
+    The caller has locked the balances and then the items of all lines, in item order, and has
+    checked the account and the batches under those locks.
     """
-    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
-    req_hash = hash_request_payload(
-        {
-            "adjustment_id": str(adjustment_id),
-            "decision_notes": decision_notes,
-            "offset_account_id": str(offset_account_id) if offset_account_id else None,
-        }
-    )
-    approve_scope = f"adj_app:{adjustment_id}"
-    cached = acquire_idempotency_guard(
-        db,
-        key=idempotency_key,
-        scope=approve_scope,
-        request_hash=req_hash,
-    )
-    if cached is not None:
-        return StockAdjustmentOut.model_validate(cached)
-
     acc_defaults = get_settings_for_account_resolution(db)
-    adj = db.scalar(
-        select(StockAdjustment)
-        .where(StockAdjustment.id == adjustment_id)
-        .with_for_update()
-    )
-    if adj is None:
-        raise NotFoundError("Stock adjustment request not found")
-    if adj.status != StockAdjustmentStatus.PENDING.value:
-        raise ConflictError(
-            f"Stock adjustment '{adj.reference_code}' is '{adj.status}', not pending"
-        )
-
-    # Other active users whose active role can approve adjustments (the checkers).
-    other_active_admins = db.scalar(
-        select(func.count(User.id))
-        .join(Role, Role.id == User.role_id)
-        .join(RolePermission, RolePermission.role_id == Role.id)
-        .where(
-            RolePermission.permission == APPROVE_PERMISSION,
-            Role.is_active.is_(True),
-            User.is_active.is_(True),
-            User.id != actor_id,
-        )
-    )
-    if adj.requested_by == actor_id and (other_active_admins or 0) > 0:
-        raise ForbiddenError(
-            "Maker-checker policy: another active administrator must approve your "
-            "adjustment request"
-        )
-
-    location = db.get(Location, adj.location_id)
-    if location is None or not location.is_active:
-        raise ConflictError("Target storage location is no longer active")
-
-    effective_offset_id = (
-        offset_account_id
-        or adj.offset_account_id
-        or _reason_account_id(db, adj.reason_category, acc_defaults)
-    )
-    if effective_offset_id is None:
-        raise ValidationDomainError(
-            "Default Inventory Adjustment & Shrinkage account (5100) is not configured"
-        )
-    lines = list(
-        db.scalars(
-            select(StockAdjustmentLine)
-            .where(StockAdjustmentLine.adjustment_id == adj.id)
-            .order_by(StockAdjustmentLine.item_id.asc())
-        ).all()
-    )
-    if not lines:
-        raise ValidationDomainError("Adjustment request has no lines")
-    offset_acc = validate_adjustment_offset_account(
-        db,
-        effective_offset_id,
-        only_increases=all(line.direction == "increase" for line in lines),
-    )
-    adj.offset_account_id = offset_acc.id
-
-    # Lock location balances deterministically in item_id order to avoid deadlocks.
-    for line in lines:
-        lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
-    lock_item_costs(db, (line.item_id for line in lines))
-    batches = _approved_batches(db, adj, lines, actor_id=actor_id)
-
     combined_reason = f"[{adj.reason_category}] {adj.reason_notes}"
     total_cost_impact = Decimal("0")
     created_movements: list[StockMovement] = []
@@ -731,7 +730,7 @@ def approve_adjustment_request(
                 )
                 je_lines.append(
                     JournalLineInput(
-                        account_id=offset_acc.id,
+                        account_id=offset_account.id,
                         debit=Decimal("0"),
                         credit=line_val,
                         location_id=location.id,
@@ -742,7 +741,7 @@ def approve_adjustment_request(
             else:
                 je_lines.append(
                     JournalLineInput(
-                        account_id=offset_acc.id,
+                        account_id=offset_account.id,
                         debit=line_val,
                         credit=Decimal("0"),
                         location_id=location.id,
@@ -765,7 +764,7 @@ def approve_adjustment_request(
     if je_lines:
         je = create_and_post_journal_entry(
             db,
-            entry_date=utcnow().date(),
+            entry_date=entry_date,
             memo=(
                 f"Stock Adjustment {adj.reference_code} "
                 f"({adj.reason_category}): {adj.reason_notes}"
@@ -788,6 +787,106 @@ def approve_adjustment_request(
     adj.decision_notes = decision_notes.strip() if decision_notes else None
     adj.total_cost_impact = total_cost_impact
 
+
+def approve_adjustment_request(
+    db: Session,
+    adjustment_id: uuid.UUID,
+    *,
+    decision_notes: str | None,
+    offset_account_id: uuid.UUID | None = None,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
+    idempotency_key: str | None = None,
+) -> StockAdjustmentOut:
+    """Admin-only approval that atomically posts stock movements and balanced GL entry.
+
+    Approval happens only within scope: the adjustment must belong to the active branch.
+    """
+    _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=True)
+    req_hash = hash_request_payload(
+        {
+            "adjustment_id": str(adjustment_id),
+            "decision_notes": decision_notes,
+            "offset_account_id": str(offset_account_id) if offset_account_id else None,
+        }
+    )
+    approve_scope = f"adj_app:{adjustment_id}"
+    cached = acquire_idempotency_guard(
+        db,
+        key=idempotency_key,
+        scope=approve_scope,
+        request_hash=req_hash,
+    )
+    if cached is not None:
+        return StockAdjustmentOut.model_validate(cached)
+
+    acc_defaults = get_settings_for_account_resolution(db)
+    adj = db.scalar(
+        select(StockAdjustment)
+        .where(StockAdjustment.id == adjustment_id)
+        .with_for_update()
+    )
+    if adj is None:
+        raise NotFoundError("Stock adjustment request not found")
+    if adj.status != StockAdjustmentStatus.PENDING.value:
+        raise ConflictError(
+            f"Stock adjustment '{adj.reference_code}' is '{adj.status}', not pending"
+        )
+
+    if adj.requested_by == actor_id and other_checker_exists(db, actor_id, APPROVE_PERMISSION):
+        raise ForbiddenError(
+            "Maker-checker policy: another active administrator must approve your "
+            "adjustment request"
+        )
+
+    location = db.get(Location, adj.location_id)
+    if location is None or not location.is_active:
+        raise ConflictError("Target storage location is no longer active")
+
+    effective_offset_id = (
+        offset_account_id
+        or adj.offset_account_id
+        or _reason_account_id(db, adj.reason_category, acc_defaults)
+    )
+    if effective_offset_id is None:
+        raise ValidationDomainError(
+            "Default Inventory Adjustment & Shrinkage account (5100) is not configured"
+        )
+    lines = list(
+        db.scalars(
+            select(StockAdjustmentLine)
+            .where(StockAdjustmentLine.adjustment_id == adj.id)
+            .order_by(StockAdjustmentLine.item_id.asc())
+        ).all()
+    )
+    if not lines:
+        raise ValidationDomainError("Adjustment request has no lines")
+    offset_acc = validate_adjustment_offset_account(
+        db,
+        effective_offset_id,
+        only_increases=all(line.direction == "increase" for line in lines),
+    )
+    adj.offset_account_id = offset_acc.id
+
+    # Lock location balances deterministically in item_id order to avoid deadlocks.
+    for line in lines:
+        lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
+    lock_item_costs(db, (line.item_id for line in lines))
+    assert_not_being_counted(db, [line.item_id for line in lines], location.id)
+    batches = _approved_batches(db, adj, lines, actor_id=actor_id)
+
+    post_adjustment_locked(
+        db,
+        adj,
+        lines,
+        location=location,
+        offset_account=offset_acc,
+        batches=batches,
+        entry_date=utcnow().date(),
+        actor_id=actor_id,
+        decision_notes=decision_notes,
+    )
+
     record_audit(
         db,
         actor_id=actor_id,
@@ -798,7 +897,7 @@ def approve_adjustment_request(
             "reference_code": adj.reference_code,
             "location": location.code,
             "offset_account_code": offset_acc.code,
-            "total_cost_impact": str(total_cost_impact),
+            "total_cost_impact": str(adj.total_cost_impact),
             "journal_entry_id": str(adj.journal_entry_id) if adj.journal_entry_id else None,
             "self_approved_sole_admin": adj.requested_by == actor_id,
         },
@@ -815,6 +914,77 @@ def approve_adjustment_request(
     )
     db.commit()
     return result
+
+
+def create_count_adjustment(
+    db: Session,
+    lines: list[StockAdjustmentLine],
+    *,
+    count_id: uuid.UUID,
+    count_number: str,
+    location: Location,
+    requested_by: uuid.UUID,
+    requested_at: datetime,
+    entry_date: date,
+    actor_id: uuid.UUID,
+    decision_notes: str | None,
+) -> StockAdjustment:
+    """The one adjustment of an approved stock take: made and posted at once, no commit.
+
+    The caller has checked the right to approve and holds the locks of
+    ``post_adjustment_locked``. ``lines`` must be in item order.
+    """
+    reason = StockAdjustmentReason.CYCLE_COUNT.value
+    account_id = _reason_account_id(db, reason, get_settings_for_account_resolution(db))
+    if account_id is None:
+        raise ValidationDomainError(
+            "Default Inventory Adjustment & Shrinkage account (5100) is not configured"
+        )
+    account = validate_adjustment_offset_account(
+        db, account_id, only_increases=all(line.direction == "increase" for line in lines)
+    )
+    adj = StockAdjustment(
+        reference_code=next_sequence_codes(db, prefix="QST-ADJ", count=1, width=5)[0],
+        branch_id=location.branch_id,
+        location_id=location.id,
+        reason_category=reason,
+        reason_notes=f"Stock take {count_number}",
+        status=StockAdjustmentStatus.PENDING.value,
+        offset_account_id=account.id,
+        requested_by=requested_by,
+        requested_at=requested_at,
+        lines=lines,
+    )
+    db.add(adj)
+    db.flush()
+    post_adjustment_locked(
+        db,
+        adj,
+        lines,
+        location=location,
+        offset_account=account,
+        batches=_approved_batches(db, adj, lines, actor_id=actor_id),
+        entry_date=entry_date,
+        actor_id=actor_id,
+        decision_notes=decision_notes,
+    )
+    record_audit(
+        db,
+        actor_id=actor_id,
+        action="stock_adjustment.approve",
+        entity_type="stock_adjustment",
+        entity_id=str(adj.id),
+        details={
+            "reference_code": adj.reference_code,
+            "location": location.code,
+            "offset_account_code": account.code,
+            "total_cost_impact": str(adj.total_cost_impact),
+            "journal_entry_id": str(adj.journal_entry_id) if adj.journal_entry_id else None,
+            "stock_count_id": str(count_id),
+            "stock_count": count_number,
+        },
+    )
+    return adj
 
 
 def reverse_adjustment_request(
@@ -865,6 +1035,7 @@ def reverse_adjustment_request(
     for line in lines:
         lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
     lock_item_costs(db, (line.item_id for line in lines))
+    assert_not_being_counted(db, [line.item_id for line in lines], location.id)
 
     orig_je = (
         db.scalar(
@@ -976,7 +1147,8 @@ def reverse_adjustment_request(
     if orig_je is not None and reverse_journal:
         rev_je = create_and_post_journal_entry(
             db,
-            entry_date=utcnow().date(),
+            # A stock take is booked on the day in Dhaka, which can be ahead of UTC.
+            entry_date=max(utcnow().date(), orig_je.entry_date),
             memo=f"Reversal of Stock Adjustment {adj.reference_code}: {reason.strip()}",
             lines=[
                 *(

@@ -55,6 +55,7 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import lock_item_costs, lock_or_create_balance, quantize_cost
 from app.services.settings_service import get_system_settings
+from app.services.stock_count_guard import assert_not_being_counted
 
 # Correct a batch number or date, switch tracking, move goods to a later expiry date.
 CORRECT_PERMISSION = "stock:batch_correct"
@@ -100,6 +101,7 @@ def set_batch_tracking(
             f"'{item.sku}' cannot track batches or expiry dates: only goods without serial "
             "numbers can"
         )
+    assert_not_being_counted(db, [item.id])
     if was_tracked != will_track:
         _assert_stock_at_rest(item, balances)
     if was_tracked and not will_track:
@@ -255,6 +257,7 @@ def move_between_batches(
         raise NotFoundError("Batch not found")
     lock_or_create_balance(db, item_id=source.item_id, location_id=location.id)
     lock_item_costs(db, [source.item_id])
+    assert_not_being_counted(db, [source.item_id], location.id)
     # Somebody may have corrected its date while this call waited for the lock.
     db.refresh(source)
     item = db.get(InventoryItem, source.item_id)
@@ -277,20 +280,17 @@ def move_between_batches(
             f"Batch {target.batch_no} has {'a later' if target.expiry_date else 'no'} expiry date. "
             "Only the owner can move goods to a later expiry date"
         )
-    group_id = uuid.uuid4()
-    for batch, sign in ((source, -1), (target, 1)):
-        batch_service.write_entries(
-            db,
-            item=item,
-            location_id=location.id,
-            branch_id=location.branch_id,
-            parts=[Part(batch.id, payload.quantity)],
-            sign=sign,
-            entry_type=BatchEntryType.MOVE,
-            actor_id=actor_id,
-            group_id=group_id,
-            reason=payload.reason,
-        )
+    group_id = batch_service.write_move(
+        db,
+        item=item,
+        location_id=location.id,
+        branch_id=location.branch_id,
+        from_batch_id=source.id,
+        to_batch_id=target.id,
+        quantity=payload.quantity,
+        actor_id=actor_id,
+        reason=payload.reason,
+    )
     record_audit(
         db,
         actor_id=actor_id,

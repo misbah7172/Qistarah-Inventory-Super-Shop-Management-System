@@ -32,6 +32,7 @@ permission to the set (and to the frontend ``COST_BEARING_PERMISSIONS`` in ``lib
 """
 
 from collections.abc import Iterable
+from copy import deepcopy
 from typing import Any
 
 from pydantic import BaseModel
@@ -98,6 +99,11 @@ INVENTORY_COST_FIELDS: frozenset[str] = frozenset(
         "incoming_unit_cost",
         "settlement_amount",
         "cost_value",
+        # stock take: value of what is missing, of what is extra, and of what was not counted
+        "loss_value",
+        "gain_value",
+        "net_value",
+        "uncounted_value",
         # service subscriptions: what we pay the provider
         "recurring_cost",
         # purchase-price variance and inventory cost on bills / purchase returns
@@ -145,6 +151,18 @@ PURCHASE_ORDER_COST_FIELDS: frozenset[str] = (
     }
 )
 
+# Audit details keep the key names of their document. Some of them say only together with the
+# kind of the record that they are a purchase or stock value ("total" of a bill, not of a sale).
+AUDIT_COST_FIELDS: frozenset[str] = INVENTORY_COST_FIELDS | {"shortfall_value", "total_value"}
+AUDIT_ENTITY_COST_FIELDS: dict[str, frozenset[str]] = {
+    "journal_entry": frozenset({"total_debit", "total_credit"}),
+    "opening_import_batch": frozenset({"total"}),
+    "purchase_return": frozenset({"total_amount"}),
+    "vendor_advance": frozenset({"amount"}),
+    "vendor_bill": frozenset({"total"}),
+    "vendor_payment": frozenset({"total_amount"}),
+}
+
 # Request fields a user without costs:read may not send with a value.
 COST_INPUT_FIELDS: frozenset[str] = frozenset({"unit_cost", "recurring_cost"})
 
@@ -187,6 +205,14 @@ def redact_costs[T](
         return data
     field_set = frozenset(fields) if fields is not None else INVENTORY_COST_FIELDS
     return redact_value(data, field_set)  # type: ignore[no-any-return]
+
+
+def redact_audit_details(
+    details: dict[str, Any], entity_type: str, user: PermissionHolder | None
+) -> dict[str, Any]:
+    """Audit details as ``user`` may see them; the stored ones are never changed."""
+    fields = AUDIT_COST_FIELDS | AUDIT_ENTITY_COST_FIELDS.get(entity_type, frozenset())
+    return redact_costs(deepcopy(details), user, fields)
 
 
 def _sent_cost_fields(model: BaseModel, fields: frozenset[str], prefix: str = "") -> list[str]:

@@ -75,6 +75,7 @@ from app.services.branch_guard import (
 from app.services.expired_stock import expired_stmt
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.stock_count_guard import assert_not_being_counted
 
 RAW_REVERSAL_BLOCKED_TYPES = frozenset(
     {
@@ -1229,6 +1230,7 @@ def adjust_stock(
     # Balance before item, as everywhere; the batches are read and made under both locks.
     lock_or_create_balance(db, item_id=item.id, location_id=location.id)
     lock_item_costs(db, [item.id])
+    assert_not_being_counted(db, [item.id], location.id)
     line = batch_service.BaseLine(payload.quantity)
     batches = (
         batch_service.arrivals(
@@ -1522,6 +1524,8 @@ def reverse_movement(
     if item is None:
         raise NotFoundError("Referenced inventory item not found")
 
+    lock_or_create_balance(db, item_id=item.id, location_id=original.location_id)
+    assert_not_being_counted(db, [item.id], original.location_id)
     orig_unit_cost = original.unit_cost if original.unit_cost is not None else item.unit_cost
     if (
         original.movement_type
@@ -1705,6 +1709,7 @@ def delete_movement(
             "Cannot delete this movement because that stock has already been used or reserved."
         )
 
+    assert_not_being_counted(db, [movement.item_id], movement.location_id)
     lock_item_costs(db, [movement.item_id])
     del_item = db.get(InventoryItem, movement.item_id)
     if (

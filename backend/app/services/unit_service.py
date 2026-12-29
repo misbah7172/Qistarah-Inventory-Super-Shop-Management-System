@@ -25,6 +25,7 @@ from app.domain.enums import (
     SalesInvoiceStatus,
     ShipmentStatus,
     StockAdjustmentStatus,
+    StockCountStatus,
     StockTransferStatus,
     VendorBillStatus,
 )
@@ -50,6 +51,7 @@ from app.models.sales import (
 from app.models.service_subscription import ServiceSubscription
 from app.models.shipment import Shipment, ShipmentItem
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_count import StockCount, StockCountEntry, StockCountLine
 from app.models.stock_rules import ItemBranchSetting
 from app.models.transfer import StockTransfer, StockTransferLine, StockTransferReceiptLine
 from app.schemas.units import (
@@ -752,6 +754,7 @@ def assert_base_unit_can_change(db: Session, item: InventoryItem) -> None:
         *(("documents", model, model.item_id == item.id) for model in ENTRY_MODELS),
         ("documents", ShipmentItem, ShipmentItem.item_id == item.id),
         ("stock adjustments", StockAdjustmentLine, StockAdjustmentLine.item_id == item.id),
+        ("stock takes", StockCountEntry, StockCountEntry.item_id == item.id),
         (
             "disassembly records",
             DisassemblyRecovery,
@@ -844,6 +847,13 @@ def _open_fractions(db: Session, item_id: uuid.UUID) -> list[str]:
             StockAdjustmentLine.adjustment_id == StockAdjustment.id,
             StockAdjustmentLine.quantity % 1 != 0,
             (StockAdjustmentStatus.PENDING,),
+        ),
+        (
+            StockCount.number,
+            StockCountLine,
+            StockCountLine.count_id == StockCount.id,
+            StockCountLine.counted_qty % 1 != 0,
+            (StockCountStatus.COUNTING, StockCountStatus.SUBMITTED),
         ),
         (
             Shipment.shipment_code,

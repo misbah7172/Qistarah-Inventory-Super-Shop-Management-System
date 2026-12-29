@@ -20,6 +20,7 @@ from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.settings import AuditLog, SystemSetting
 from app.schemas.settings import AuditLogOut, ScaleBarcodeFormat, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
+from app.services.cost_redaction import redact_audit_details
 
 SECURITY_SETTING_FIELDS = ("idle_timeout_minutes", "single_active_session")
 
@@ -299,7 +300,7 @@ def remove_allowed_unit(
     return settings
 
 
-def list_audit_logs(db: Session, *, limit: int = 100) -> list[AuditLogOut]:
+def list_audit_logs(db: Session, *, user: User, limit: int = 100) -> list[AuditLogOut]:
     rows = db.execute(
         select(AuditLog, User.username)
         .outerjoin(User, AuditLog.actor_id == User.id)
@@ -314,7 +315,7 @@ def list_audit_logs(db: Session, *, limit: int = 100) -> list[AuditLogOut]:
             action=log.action,
             entity_type=log.entity_type,
             entity_id=log.entity_id,
-            details=log.details,
+            details=redact_audit_details(log.details, log.entity_type, user),
             created_at=log.created_at,
         )
         for log, username in rows

@@ -44,6 +44,7 @@ from app.api.serials import router as serials_router
 from app.api.service_subscriptions import router as service_subscriptions_router
 from app.api.settings import router as settings_router
 from app.api.shipments import router as shipments_router
+from app.api.stock_counts import router as stock_counts_router
 from app.api.transfers import router as transfers_router
 from app.api.users import router as users_router
 from app.api.variant_groups import router as variant_groups_router
@@ -146,6 +147,7 @@ def create_app() -> FastAPI:
     app.include_router(expenses_router, prefix="/api")
     app.include_router(sales_router, prefix="/api")
     app.include_router(transfers_router, prefix="/api")
+    app.include_router(stock_counts_router, prefix="/api")
     app.include_router(banking_router, prefix="/api")
     app.include_router(recurring_router, prefix="/api")
     app.include_router(fixed_assets_router, prefix="/api")

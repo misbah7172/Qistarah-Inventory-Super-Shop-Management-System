@@ -920,6 +920,37 @@ def write_entries(
     )
 
 
+def write_move(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    from_batch_id: uuid.UUID,
+    to_batch_id: uuid.UUID,
+    quantity: Decimal,
+    actor_id: uuid.UUID,
+    reason: str,
+) -> uuid.UUID:
+    """Put goods of one batch into another; stock and value stay as they are. The caller has
+    checked the right to do so. Returns the group of the two ledger rows."""
+    group_id = uuid.uuid4()
+    for batch_id, sign in ((from_batch_id, -1), (to_batch_id, 1)):
+        write_entries(
+            db,
+            item=item,
+            location_id=location_id,
+            branch_id=branch_id,
+            parts=[Part(batch_id, quantity)],
+            sign=sign,
+            entry_type=BatchEntryType.MOVE,
+            actor_id=actor_id,
+            group_id=group_id,
+            reason=reason,
+        )
+    return group_id
+
+
 def _lower(db: Session, item: InventoryItem, location_id: uuid.UUID, part: Part) -> None:
     left = db.scalar(
         update(BatchBalance)

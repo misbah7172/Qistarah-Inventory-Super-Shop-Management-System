@@ -7,6 +7,7 @@ can run side by side, each on its own database; see ``tests/run_parallel.py``.
 import os
 import re
 from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,27 @@ def reset_schema(conn: Connection) -> None:
     """Empty the database this connection is really on, after checking its name there."""
     resolve_test_db_name(str(conn.scalar(text("SELECT current_database()"))))
     conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+
+
+# Any fixed number; every pytest process on this server uses the same one.
+RESET_LOCK = 7_203_911
+
+
+@contextmanager
+def one_reset_at_a_time() -> Generator[None, None, None]:
+    """Dropping a schema locks every table and index in it (about 3,200 locks), and the server has
+    room for two such drops: processes that start together wait here for each other. The lock is
+    held in the maintenance database, because advisory locks belong to one database."""
+    engine = create_engine(_TEST_URL.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": RESET_LOCK})
+            try:
+                yield
+            finally:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": RESET_LOCK})
+    finally:
+        engine.dispose()
 
 
 def _ensure_test_database() -> None:
@@ -103,7 +125,7 @@ def test_engine():  # type: ignore[no-untyped-def]
     try:
         # Reset public schema cleanly at session start so schema always matches migrations.
         eng = create_engine(TEST_DATABASE_URL, future=True)
-        with eng.begin() as conn:
+        with one_reset_at_a_time(), eng.begin() as conn:
             reset_schema(conn)
         command.upgrade(cfg, "head")
         yield eng
@@ -163,6 +185,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "bom_lines, bom_headers, factory_module_compositions, "
                 "stock_transfer_receipt_lines, stock_transfer_receipts, "
                 "stock_transfer_lines, stock_transfers, "
+                "stock_count_entries, stock_count_lines, stock_counts, "
                 "stock_adjustment_lines, stock_adjustments, "
                 "stock_cost_settlements, item_branch_settings, "
                 "stock_movements, inventory_balances, item_prices, item_units, inventory_items, "
