@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Iterable
+from datetime import time
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,7 +14,7 @@ from app.core.exceptions import (
     ValidationDomainError,
 )
 from app.domain.enums import AccountType
-from app.domain.permissions import has_permission
+from app.domain.permissions import SUPER_ADMIN, has_permission
 from app.models.accounting import Account
 from app.models.auth import User
 from app.models.barcode import Barcode
@@ -21,6 +22,7 @@ from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.settings import AuditLog, SystemSetting
 from app.schemas.settings import AuditLogOut, ScaleBarcodeFormat, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
+from app.services.cash_guard import refuse_drawer
 from app.services.cost_redaction import redact_audit_details
 
 SECURITY_SETTING_FIELDS = ("idle_timeout_minutes", "single_active_session")
@@ -77,6 +79,8 @@ def _set_scale_formats(
 LATER_ACCOUNT_TYPES = {
     "default_negative_stock_account_id": (AccountType.COGS.value, AccountType.EXPENSE.value),
     "default_samples_account_id": (AccountType.EXPENSE.value,),
+    "default_payment_charge_account_id": (AccountType.EXPENSE.value,),
+    "default_cash_over_short_account_id": (AccountType.EXPENSE.value,),
 }
 
 
@@ -210,11 +214,15 @@ def update_system_settings(
         "default_sales_returns_account_id",
         "default_negative_stock_account_id",
         "default_samples_account_id",
+        "default_payment_charge_account_id",
+        "default_cash_over_short_account_id",
     ):
         if acc_field in payload.model_fields_set:
             val = getattr(payload, acc_field)
             if val is not None and acc_field in LATER_ACCOUNT_TYPES:
                 _check_account(db, val, LATER_ACCOUNT_TYPES[acc_field])
+            if val is not None and acc_field == "default_bank_account_id":
+                refuse_drawer(db, val, "the default bank account")
             setattr(settings, acc_field, val)
             changes[acc_field] = str(val) if val else None
 
@@ -228,6 +236,34 @@ def update_system_settings(
     )
     db.commit()
     db.refresh(settings)
+    return settings
+
+
+def set_shop_day_end(db: Session, ends_at: time, *, actor: User) -> SystemSetting:
+    """When the shop day ends. Only the Super Admin role may change it (owner decision), so a
+    permission that could be given to other roles is not enough. Saved entries keep their dates;
+    open cash drawers follow the new time at once."""
+    if actor.role.code != SUPER_ADMIN or not actor.role.is_active:
+        raise ForbiddenError("Only the Super Admin can change when the shop day ends")
+    get_system_settings(db)  # creates the row when it is missing
+    settings = db.scalars(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+    old = settings.shop_day_ends_at
+    if old != ends_at:
+        settings.shop_day_ends_at = ends_at
+        record_audit(
+            db,
+            actor_id=actor.id,
+            action="settings.shop_day",
+            entity_type="system_settings",
+            entity_id="1",
+            details={"from": old.strftime("%H:%M"), "to": ends_at.strftime("%H:%M")},
+        )
+    db.commit()
     return settings
 
 

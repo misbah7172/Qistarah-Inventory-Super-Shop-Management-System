@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -224,6 +225,11 @@ class JournalLine(Base):
         ),
         Index("ix_journal_lines_account", "account_id"),
         Index("ix_journal_lines_recipient", "recipient_id"),
+        Index(
+            "ix_journal_lines_drawer_session",
+            "drawer_session_id",
+            postgresql_where=text("drawer_session_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -250,6 +256,12 @@ class JournalLine(Base):
     )
     item_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=True
+    )
+    # The open drawer this cash line belongs to; set by the posting engine only.
+    drawer_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("drawer_sessions.id", ondelete="RESTRICT"),
+        nullable=True,
     )
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     debit: Mapped[Decimal] = mapped_column(

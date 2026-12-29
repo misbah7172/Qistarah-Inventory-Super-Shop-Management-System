@@ -57,6 +57,7 @@ from app.services.accounting_service import (
 )
 from app.services.audit_service import record_audit
 from app.services.branch_guard import assert_record_in_scope, branch_codes
+from app.services.cash_guard import cash_date, reversal_date
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -532,7 +533,7 @@ def record_advance_locked(
 
     adv_acc = _advance_account(db)
     bank = _bank_account(db, payload.payment_account_id)
-    adv_date = payload.advance_date or date.today()
+    adv_date = cash_date(db, bank.id, payload.advance_date)
     number = next_sequence_codes(db, prefix=ADVANCE_PREFIX, count=1)[0]
     adv_id = uuid.uuid4()
     doc_branch_id = po.branch_id
@@ -899,7 +900,7 @@ def refund_advance(
         raise ConflictError(f"Advance {adv.advance_number} has no unused balance to refund")
 
     bank = _bank_account(db, payload.refund_account_id or adv.payment_account_id)
-    refund_date = payload.refund_date or date.today()
+    refund_date = cash_date(db, bank.id, payload.refund_date)
     je = create_and_post_journal_entry(
         db,
         entry_date=refund_date,
@@ -970,7 +971,7 @@ def reverse_advance(
     rev = _reverse_journal(
         db,
         adv.journal_entry_id,
-        entry_date=payload.reversal_date or date.today(),
+        entry_date=reversal_date(db, adv.journal_entry_id, payload.reversal_date),
         memo=f"Reverse vendor advance {adv.advance_number}: {payload.reason.strip()}",
         source_id=str(adv.id),
         reference=adv.advance_number,

@@ -400,6 +400,14 @@ export function AccountingPage() {
                   .join(", ")}
               </span>
             )}
+            {(rec.drawer_discrepancies ?? []).length > 0 && (
+              <span className="w-full font-mono">
+                Cash drawers with a wrong balance:{" "}
+                {(rec.drawer_discrepancies ?? [])
+                  .map((d) => `${d.account_code} ${formatCurrency(d.difference, symbol)}`)
+                  .join(", ")}
+              </span>
+            )}
           </div>
         </Alert>
       )}

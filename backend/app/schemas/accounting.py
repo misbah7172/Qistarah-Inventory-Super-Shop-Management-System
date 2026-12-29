@@ -49,6 +49,8 @@ class AccountOut(BaseModel):
     current_balance: Decimal
     is_system: bool
     is_active: bool
+    # Set for the cash drawer of a counter (phase 41); filled by the account list.
+    counter_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -198,6 +200,8 @@ class GlReconciliationOut(BaseModel):
     inventory_subledger_value: Decimal
     inventory_gl_balance: Decimal
     inventory_gl_variance: Decimal
+    # Cash drawers whose balance is not that of their open session (0 when closed).
+    drawer_discrepancies: list[AccountLedgerDiscrepancy] = Field(default_factory=list)
 
 
 def _refuse_nul(value: str) -> str:

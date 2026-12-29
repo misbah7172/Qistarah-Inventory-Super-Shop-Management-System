@@ -18,6 +18,12 @@ from app.api.barcodes import router as barcodes_router
 from app.api.boms import router as boms_router
 from app.api.branches import router as branches_router
 from app.api.brands import router as brands_router
+from app.api.cash import (
+    branch_days_router,
+    counters_router,
+    drawers_router,
+    payment_modes_router,
+)
 from app.api.categories import router as categories_router
 from app.api.disassembly import router as disassembly_router
 from app.api.expenses import router as expenses_router
@@ -154,6 +160,10 @@ def create_app() -> FastAPI:
     app.include_router(financial_reports_router, prefix="/api")
     app.include_router(vendor_advances_router, prefix="/api")
     app.include_router(attachments_router, prefix="/api")
+    app.include_router(counters_router, prefix="/api")
+    app.include_router(payment_modes_router, prefix="/api")
+    app.include_router(drawers_router, prefix="/api")
+    app.include_router(branch_days_router, prefix="/api")
     return app
 
 

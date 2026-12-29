@@ -448,6 +448,8 @@ export interface SystemSetting {
   default_samples_account_id?: string | null;
   /** Read-only in PATCH /settings: `PUT /settings/negative-stock` changes it. */
   allow_negative_stock: boolean;
+  /** Sales before this time count for the day before; "HH:MM:SS". */
+  shop_day_ends_at: string;
   /** Warn this many days before the expiry date. */
   near_expiry_days: number;
   quotation_prefix?: string;
@@ -504,6 +506,8 @@ export interface Account {
   current_balance: string;
   is_system: boolean;
   is_active: boolean;
+  /** Set for the cash drawer of a counter. */
+  counter_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -587,6 +591,8 @@ export interface GlReconciliation {
     total_credits: string;
     difference: string;
   }>;
+  /** Cash drawers whose balance is not that of their open drawer (must be empty). */
+  drawer_discrepancies?: Array<{ account_id: string; account_code: string; difference: string }>;
   accounts_reconciled: boolean;
   account_discrepancies: Array<{
     account_id: string;
@@ -2177,6 +2183,7 @@ export interface CustomerPaymentOut {
   deposit_account_code: string;
   deposit_account_name: string;
   payment_method: string;
+  payment_mode_name?: string | null;
   reference_number: string | null;
   total_amount: string;
   status: string;
@@ -2266,6 +2273,8 @@ export interface BankAccountSummary {
   code: string;
   name: string;
   is_active: boolean;
+  /** Set for the cash drawer of a counter: counted when it closes, never reconciled. */
+  counter_id: string | null;
   gl_balance: string;
   /** "company": company balance (All branches); "branch_activity": the scope's net
    * activity on the shared account (not a bank balance, may be negative). */
@@ -2850,4 +2859,122 @@ export interface ResolvedPrice {
   min_price: string | null;
   /** Packs only: rate for the part of a pack in a quantity like 1.5. */
   min_price_part: string | null;
+}
+
+// ------------------------------------------- counters, cash drawers, payment methods, day close
+
+export interface Counter {
+  id: string;
+  branch_id: string;
+  branch_code: string;
+  code: string;
+  name: string;
+  cash_account_id: string;
+  cash_account_code: string;
+  default_float: string;
+  is_active: boolean;
+  open_session_id: string | null;
+  opened_by_name: string | null;
+  opened_at: string | null;
+  business_date: string | null;
+}
+
+export interface SafeAccount {
+  account_id: string;
+  code: string;
+  name: string;
+}
+
+export interface CounterList {
+  counters: Counter[];
+  safe: SafeAccount | null;
+  suggested_safe: SafeAccount | null;
+}
+
+export interface PaymentMode {
+  id: string;
+  code: string;
+  name: string;
+  name_bn: string | null;
+  kind: "cash" | "card" | "bank" | "mfs";
+  settlement_account_id: string | null;
+  settlement_account_name: string | null;
+  charge_pct: string;
+  requires_reference: boolean;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export interface MethodTotal {
+  payment_mode_id: string | null;
+  name: string;
+  count: number;
+  amount: string;
+  charge: string;
+}
+
+export interface DrawerSession {
+  id: string;
+  number: string;
+  counter_id: string;
+  counter_code: string;
+  counter_name: string;
+  cash_account_id: string;
+  branch_id: string;
+  branch_code: string;
+  business_date: string;
+  status: "open" | "closed";
+  opened_by: string;
+  opened_by_name: string;
+  opened_at: string;
+  opening_float: string;
+  /** Null while the drawer is open, except for people who may close the day. */
+  expected_cash: string | null;
+  counted_cash: string | null;
+  /** Below 0: short, above 0: over. */
+  difference: string | null;
+  denominations: Record<string, string> | null;
+  note: string | null;
+  closed_by_name: string | null;
+  closed_at: string | null;
+  is_day_over: boolean;
+  flows: { kind: string; amount: string }[] | null;
+  methods: MethodTotal[] | null;
+}
+
+export interface CurrentDrawer {
+  session: DrawerSession | null;
+  branch_uses_drawers: boolean;
+  shop_day: string;
+  shop_day_ends_at: string;
+}
+
+export interface DayClosing {
+  id: string;
+  branch_id: string;
+  branch_code: string;
+  business_date: string;
+  status: "closed" | "reopened";
+  safe_expected: string;
+  safe_counted: string;
+  difference: string;
+  note: string | null;
+  closed_by_name: string;
+  closed_at: string;
+  reopened_by_name: string | null;
+  reopened_at: string | null;
+  reopen_reason: string | null;
+  is_latest: boolean;
+}
+
+export interface DayPreview {
+  branch_id: string;
+  branch_code: string;
+  business_date: string;
+  closing: DayClosing | null;
+  sessions: DrawerSession[];
+  methods: MethodTotal[];
+  safe: SafeAccount | null;
+  safe_expected: string | null;
+  blockers: string[];
 }

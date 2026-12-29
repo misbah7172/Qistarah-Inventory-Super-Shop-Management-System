@@ -73,6 +73,7 @@ from app.services.branch_guard import (
     assert_record_in_scope,
     branch_codes,
 )
+from app.services.cash_guard import cash_date, reversal_date
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -1881,7 +1882,7 @@ def create_vendor_payment(
         )
 
     total_amount = quantize_money(total_amount)
-    pay_date = payload.payment_date or date.today()
+    pay_date = cash_date(db, pay_acc.id, payload.payment_date)
     sys_settings = get_system_settings(db)
     payment_number = next_sequence_codes(db, prefix=sys_settings.bill_payment_prefix, count=1)[0]
     payment_id = uuid.uuid4()
@@ -2011,7 +2012,7 @@ def reverse_vendor_payment(
 
     rev_je = create_and_post_journal_entry(
         db,
-        entry_date=payload.reversal_date or date.today(),
+        entry_date=reversal_date(db, payment.journal_entry_id, payload.reversal_date),
         memo=f"Reverse Vendor Payment {payment.payment_number}: {payload.reason.strip()}",
         lines=[
             JournalLineInput(

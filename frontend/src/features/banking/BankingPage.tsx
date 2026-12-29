@@ -228,6 +228,7 @@ export function BankingPage() {
               <span className="font-medium">
                 {b.code} — {b.name}
               </span>
+              {b.counter_id && <Badge variant="outline">Cash drawer</Badge>}
               {!b.is_active && <Badge variant="secondary">Inactive</Badge>}
             </div>
             <div className="mt-2 font-mono text-lg font-semibold">
@@ -242,7 +243,9 @@ export function BankingPage() {
               </div>
             )}
             <div className="mt-1 text-xs text-muted-foreground">
-              {b.balance_scope === "branch_activity"
+              {b.counter_id
+                ? "Counted when the drawer is closed"
+                : b.balance_scope === "branch_activity"
                 ? "Reconciliation: company-wide (All branches)"
                 : b.last_reconciled_date
                 ? `Reconciled to ${b.last_reconciled_date} (${formatCurrency(

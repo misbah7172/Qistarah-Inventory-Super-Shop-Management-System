@@ -3,6 +3,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -277,6 +278,15 @@ class SalesInvoiceDetailOut(SalesInvoiceSummaryOut):
     lines: list[SalesInvoiceLineOut] = Field(default_factory=list)
 
 
+def _mode_or_account(request: Any) -> Any:
+    """A payment method decides the account; the two ways of paying cannot be mixed."""
+    if request.payment_mode_id is not None and (
+        request.deposit_account_id is not None or "payment_method" in request.model_fields_set
+    ):
+        raise ValueError("Send payment_mode_id without deposit_account_id and payment_method")
+    return request
+
+
 class CustomerPaymentAllocationInput(BaseModel):
     invoice_id: uuid.UUID
     amount_applied: Decimal = Field(gt=Decimal("0"))
@@ -287,9 +297,13 @@ class CustomerPaymentCreateRequest(BaseModel):
     payment_date: date | None = None
     deposit_account_id: uuid.UUID | None = None
     payment_method: PaymentMethod = PaymentMethod.BANK_TRANSFER
+    # Instead of an account and ``payment_method``; the transaction id is ``reference_number``.
+    payment_mode_id: uuid.UUID | None = None
     reference_number: str | None = Field(default=None, max_length=128)
     notes: str | None = Field(default=None, max_length=1000)
     allocations: list[CustomerPaymentAllocationInput] = Field(min_length=1, max_length=100)
+
+    _one_way = model_validator(mode="after")(_mode_or_account)
 
 
 class CustomerPaymentReverseRequest(BaseModel):
@@ -320,6 +334,11 @@ class CustomerPaymentOut(BaseModel):
     payment_method: str
     reference_number: str | None
     total_amount: Decimal
+    # Phase 41; the defaults keep older idempotency replays valid.
+    payment_mode_id: uuid.UUID | None = None
+    payment_mode_name: str | None = None
+    charge_amount: Decimal = Decimal("0")
+    drawer_session_id: uuid.UUID | None = None
     status: str
     notes: str | None
     journal_entry_id: uuid.UUID
@@ -444,10 +463,14 @@ class QuickSaleRequest(MinPriceOverrideFields):
     sale_date: date | None = None
     payment_method: PaymentMethod = PaymentMethod.CASH
     deposit_account_id: uuid.UUID | None = None  # default: 1000 Cash for cash, else bank
+    # Instead of the two fields above; required where the branch has counters.
+    payment_mode_id: uuid.UUID | None = None
     amount_tendered: Decimal | None = Field(default=None, ge=Decimal("0"))
     reference_number: str | None = Field(default=None, max_length=128)
     notes: str | None = Field(default=None, max_length=1000)
     lines: list[InvoiceLineInput] = Field(min_length=1, max_length=200)
+
+    _one_way = model_validator(mode="after")(_mode_or_account)
 
 
 class QuickSaleOut(BaseModel):

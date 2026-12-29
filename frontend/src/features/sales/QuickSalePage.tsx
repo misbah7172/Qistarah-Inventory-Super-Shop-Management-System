@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus, Printer, ShoppingBag, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import {
@@ -8,7 +9,13 @@ import {
   LocationQuickAddSelect,
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
-import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import {
+  dayText,
+  useCurrentDrawer,
+  useOwnDrawerAccount,
+  usePaymentModes,
+} from "@/features/pos/cashApi";
+import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { StockBatchChooser } from "@/components/common/BatchPicker";
 import { UnitPicker } from "@/components/common/UnitPicker";
@@ -40,7 +47,7 @@ import { ListPriceHint } from "@/features/sales/SalesLineEditor";
 import { StockWarning, useStockProblems } from "@/features/sales/StockWarning";
 import { ApiError, apiRequest } from "@/lib/api";
 import { chosenBody, chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
-import { useOnBranchSwitch } from "@/lib/branch";
+import { resolveWriteBranch, useOnBranchSwitch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride, trimDecimal, useListPrices } from "@/lib/prices";
 import {
@@ -130,7 +137,7 @@ function isBadQuantity(line: CartLine): boolean {
 }
 
 export function QuickSalePage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, defaultBranchId } = useAuth();
   const { symbol, companyName } = useCurrency();
   const queryClient = useQueryClient();
   const money = (v: string | number) => formatCurrency(String(v), symbol);
@@ -142,6 +149,7 @@ export function QuickSalePage() {
   const [locationId, setLocationId] = useState("");
   const [method, setMethod] = useState<PayMethod>("cash");
   const [depositId, setDepositId] = useState("");
+  const [modeId, setModeId] = useState("");
   const [tendered, setTendered] = useState("");
   const [reference, setReference] = useState("");
   const [saleKey, setSaleKey] = useState(newKey);
@@ -263,6 +271,21 @@ export function QuickSalePage() {
     queryFn: () => apiRequest<Account[]>("/accounting/accounts"),
   });
 
+  // Where the branch has counters, a sale belongs to the open drawer of the seller, and the payment
+  // method decides the account. Other branches choose an account as before.
+  const drawerQuery = useCurrentDrawer();
+  const usesDrawers = drawerQuery.data?.branch_uses_drawers ?? false;
+  const drawer = drawerQuery.data?.session ?? null;
+  const drawerHere =
+    drawer !== null && drawer.branch_id === resolveWriteBranch(defaultBranchId) ? drawer : null;
+  const modesQuery = usePaymentModes();
+  const modes = modesQuery.data ?? [];
+  const mode = modes.find((m) => m.id === modeId) ?? modes.find((m) => m.kind === "cash");
+  const needsReference = usesDrawers && mode !== undefined && mode.requires_reference;
+  const drawerReady =
+    !drawerQuery.isLoading &&
+    (!usesDrawers || (drawerHere !== null && !drawerHere.is_day_over && mode !== undefined));
+
   const sellable = useMemo(
     () =>
       (itemsQuery.data?.items ?? []).filter(
@@ -271,9 +294,8 @@ export function QuickSalePage() {
     [itemsQuery.data]
   );
   const matches = sellable.slice(0, 24);
-  const bankAccounts = (accountsQuery.data ?? []).filter(
-    (a) => a.is_active && a.account_subtype === "cash_bank"
-  );
+  const ownDrawer = useOwnDrawerAccount();
+  const bankAccounts = moneyAccounts(accountsQuery.data, ownDrawer);
 
   const prices = useListPrices(
     [...matches.map((i) => i.id), ...draftCart.map((l) => l.item.id)],
@@ -337,8 +359,9 @@ export function QuickSalePage() {
         body: JSON.stringify({
           customer_id: customerId || null,
           location_id: locationId || null,
-          payment_method: method,
-          deposit_account_id: depositId || null,
+          ...(usesDrawers
+            ? { payment_mode_id: mode?.id }
+            : { payment_method: method, deposit_account_id: depositId || null }),
           amount_tendered: tendered || null,
           reference_number: reference.trim() || null,
           ...minPriceOverride(reason),
@@ -360,11 +383,13 @@ export function QuickSalePage() {
       setCart([]);
       setTendered("");
       setReference("");
+      setModeId("");
       setSaleKey(newKey());
       queryClient.invalidateQueries({ queryKey: ["items"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["accounting"] });
       queryClient.invalidateQueries({ queryKey: ["banking"] });
+      queryClient.invalidateQueries({ queryKey: ["cash"] });
     },
   });
 
@@ -372,6 +397,8 @@ export function QuickSalePage() {
 
   const canCheckout =
     canSell &&
+    drawerReady &&
+    (!needsReference || reference.trim() !== "") &&
     cart.length > 0 &&
     totalDue > 0n &&
     // A scan on its way belongs to this sale.
@@ -400,6 +427,32 @@ export function QuickSalePage() {
           <ShoppingBag className="h-6 w-6" /> Quick Sale
         </h1>
       </div>
+      {usesDrawers &&
+        (drawerHere ? (
+          drawerHere.is_day_over ? (
+            <Alert variant="warning">
+              The shop day of your cash drawer is over.{" "}
+              <Link to="/cash-drawer" className="underline">
+                Count and close it
+              </Link>
+              , then open it again.
+            </Alert>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Counter {drawerHere.counter_code}, shop day {dayText(drawerHere.business_date)}.{" "}
+              <Link to="/cash-drawer" className="text-primary underline">
+                Cash drawer
+              </Link>
+            </p>
+          )
+        ) : (
+          <Alert variant="warning">
+            Open your cash drawer before you sell.{" "}
+            <Link to="/cash-drawer" className="underline">
+              Open drawer
+            </Link>
+          </Alert>
+        ))}
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="space-y-4">
@@ -619,34 +672,58 @@ export function QuickSalePage() {
                     ))}
                 </LocationQuickAddSelect>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              {usesDrawers ? (
                 <div className="space-y-1">
                   <Label>Payment</Label>
-                  <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-                    <option value="cash">Cash</option>
-                    <option value="card">Card</option>
-                    <option value="bank_transfer">Bank transfer</option>
-                    <option value="cheque">Cheque</option>
-                    <option value="other">Other</option>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Deposit to</Label>
-                  <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
-                    <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
-                    {bankAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.code} - {a.name}
-                      </option>
+                  <div role="group" aria-label="Payment method" className="grid grid-cols-2 gap-2">
+                    {modes.map((m) => (
+                      <Button
+                        key={m.id}
+                        type="button"
+                        variant={m.id === mode?.id ? "default" : "outline"}
+                        aria-pressed={m.id === mode?.id}
+                        className="h-11"
+                        onClick={() => setModeId(m.id)}
+                      >
+                        {m.name}
+                      </Button>
                     ))}
-                  </AccountQuickAddSelect>
+                  </div>
                 </div>
-              </div>
-              {method !== "cash" && (
+              ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label>Payment</Label>
+                      <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
+                        <option value="cash">Cash</option>
+                        <option value="card">Card</option>
+                        <option value="bank_transfer">Bank transfer</option>
+                        <option value="cheque">Cheque</option>
+                        <option value="other">Other</option>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Deposit to</Label>
+                      <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
+                        <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
+                        {bankAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.code} - {a.name}
+                          </option>
+                        ))}
+                      </AccountQuickAddSelect>
+                    </div>
+                  </div>
+              )}
+              {(usesDrawers ? mode !== undefined && mode.kind !== "cash" : method !== "cash") && (
                 <div className="space-y-1">
-                  <Label>Reference</Label>
+                  <Label htmlFor="payment-reference">
+                    {usesDrawers ? `Transaction ID${needsReference ? " *" : ""}` : "Reference"}
+                  </Label>
                   <Input
-                    placeholder="Card slip / transfer ref"
+                    id="payment-reference"
+                    maxLength={64}
+                    placeholder={usesDrawers ? undefined : "Card slip / transfer ref"}
                     value={reference}
                     onChange={(e) => setReference(e.target.value)}
                   />
@@ -765,7 +842,12 @@ export function QuickSalePage() {
                   <span>{money(receipt.invoice.total)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Paid ({receipt.payment.payment_method.replace("_", " ")})</span>
+                  <span>
+                    Paid (
+                    {receipt.payment.payment_mode_name ??
+                      receipt.payment.payment_method.replace("_", " ")}
+                    )
+                  </span>
                   <span>{money(receipt.amount_tendered ?? receipt.invoice.total)}</span>
                 </div>
                 <div className="flex justify-between">

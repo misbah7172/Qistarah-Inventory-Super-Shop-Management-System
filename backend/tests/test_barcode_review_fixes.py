@@ -372,7 +372,7 @@ def test_migrations_list_what_an_admin_should_know(
     coded: Prices, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = coded.db
-    for code, held in (("shelf_team", ["barcodes:write"]), ("counter", ["barcodes:scan"])):
+    for code, held in (("shelf_team", ["barcodes:write"]), ("scan_team", ["barcodes:scan"])):
         role = Role(code=code, name=code, data_scope="assigned")
         db.add(role)
         db.commit()
@@ -390,7 +390,7 @@ def test_migrations_list_what_an_admin_should_know(
     finally:
         db.close()
         out = run("upgrade", "head")
-    assert "shelf_team" in out and "counter" not in out
+    assert "shelf_team" in out and "scan_team" not in out
     held = "SELECT count(*) FROM role_permissions WHERE permission = 'barcodes:write'"
     assert db.scalar(text(held)) >= 2
     assert db.scalar(select(InventoryItem.id).where(InventoryItem.sku == "PAN")) is not None

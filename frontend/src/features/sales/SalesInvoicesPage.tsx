@@ -23,7 +23,8 @@ import {
   LocationQuickAddSelect,
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
-import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { useOwnDrawerAccount } from "@/features/pos/cashApi";
+import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -207,9 +208,8 @@ export function SalesInvoicesPage() {
   });
 
   const allItems = itemsQuery.data?.items ?? [];
-  const bankAccounts = (accountsQuery.data ?? []).filter(
-    (a) => a.is_active && a.account_subtype === "cash_bank"
-  );
+  const ownDrawer = useOwnDrawerAccount();
+  const bankAccounts = moneyAccounts(accountsQuery.data, ownDrawer);
 
   const openCreate = (presetCustomerId = "") => {
     createInvMut.reset();

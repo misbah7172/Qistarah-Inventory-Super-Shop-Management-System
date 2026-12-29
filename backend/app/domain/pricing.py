@@ -21,9 +21,14 @@ PRICE_START = date(2000, 1, 1)
 WALK_IN_NAME = "Walk-in Customer"
 
 
+def shop_now() -> datetime:
+    """The clock on the wall of the shop, whatever the time zone of the server is."""
+    return datetime.now(ZoneInfo(BUSINESS_TIMEZONE))
+
+
 def business_today() -> date:
     """Today in the shop, whatever the time zone of the server is."""
-    return datetime.now(ZoneInfo(BUSINESS_TIMEZONE)).date()
+    return shop_now().date()
 
 
 def business_today_sql() -> ColumnElement[date]:

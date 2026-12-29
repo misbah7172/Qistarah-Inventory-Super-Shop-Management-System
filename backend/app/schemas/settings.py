@@ -1,10 +1,11 @@
 """System settings and audit log schemas."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -100,6 +101,10 @@ class SystemSettingOut(BaseModel):
     default_interbranch_clearing_account_id: uuid.UUID | None = None
     default_negative_stock_account_id: uuid.UUID | None = None
     default_samples_account_id: uuid.UUID | None = None
+    default_payment_charge_account_id: uuid.UUID | None = None
+    default_cash_over_short_account_id: uuid.UUID | None = None
+    # Read-only here: PUT /settings/shop-day changes it (Super Admin).
+    shop_day_ends_at: time = time(6)
     # Warn about batches that expire within this many days.
     near_expiry_days: int = 30
     # Read-only here: PUT /settings/negative-stock changes it.
@@ -119,6 +124,22 @@ class NegativeStockSettingRequest(BaseModel):
 
     allow: StrictBool
     reason: Reason
+
+
+def _shop_day_end(value: time) -> time:
+    if value.tzinfo is not None or value.second or value.microsecond:
+        raise ValueError("Use whole minutes, like 06:00")
+    if value > time(12):
+        raise ValueError("Choose a time from 00:00 to 12:00")
+    return value
+
+
+class ShopDayRequest(BaseModel):
+    """Sales before this time still count for the day before; 00:00 = until midnight."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shop_day_ends_at: Annotated[time, AfterValidator(_shop_day_end)]
 
 
 class ItemNegativeStockRequest(BaseModel):
@@ -204,6 +225,8 @@ class SystemSettingUpdateRequest(BaseModel):
     default_sales_returns_account_id: uuid.UUID | None = None
     default_negative_stock_account_id: uuid.UUID | None = None
     default_samples_account_id: uuid.UUID | None = None
+    default_payment_charge_account_id: uuid.UUID | None = None
+    default_cash_over_short_account_id: uuid.UUID | None = None
 
     @field_validator("scale_barcode_formats")
     @classmethod

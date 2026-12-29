@@ -242,6 +242,8 @@ _CASHIER = frozenset(
         "sales:read",
         "documents:read",
         "sales:write",
+        "pos:open_drawer",  # phase 41: the own drawer
+        "pos:close_drawer",
     }
 )
 
@@ -298,6 +300,10 @@ _BRANCH_MANAGER = frozenset(
         "banking:read",
         "recurring:read",
         "fixed_assets:read",
+        "pos:open_drawer",
+        "pos:close_drawer",
+        "pos:day_close",  # phase 41: every drawer and the day close of their own branch
+        "counters:manage",
     }
 )
 

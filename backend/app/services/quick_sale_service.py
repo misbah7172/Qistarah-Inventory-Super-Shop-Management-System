@@ -1,5 +1,7 @@
 """POS-style Quick Sale: post a sales invoice and receive full payment atomically.
 
+Where the branch has counters, the seller needs an open cash drawer (phase 41).
+
 Reuses the regular invoice and customer-payment services (stock, serials, COGS, AR and
 the deposit posting all go through the same rules), but commits only once, so a failed
 payment never leaves an unpaid invoice behind.
@@ -21,6 +23,7 @@ from app.domain.enums import PaymentMethod, RecipientType
 from app.domain.permissions import PermissionHolder
 from app.domain.pricing import WALK_IN_NAME
 from app.models.accounting import Account
+from app.models.cash import DrawerSession
 from app.models.shipment import Recipient
 from app.schemas.sales import (
     CustomerPaymentAllocationInput,
@@ -29,12 +32,18 @@ from app.schemas.sales import (
     QuickSaleRequest,
     SalesInvoiceCreateRequest,
 )
-from app.services.accounting_service import quantize_money
+from app.services.accounting_service import bootstrap_accounting_defaults, quantize_money
+from app.services.cash_guard import (
+    branch_uses_drawers,
+    open_session_of,
+    require_own_session,
+)
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
     store_idempotency_result,
 )
+from app.services.payment_mode_service import resolve_payment_mode
 from app.services.sales_service import (
     create_customer_payment,
     create_sales_invoice,
@@ -69,6 +78,28 @@ def _walk_in_customer(db: Session) -> Recipient:
     return cust
 
 
+def _own_drawer(
+    db: Session, payload: QuickSaleRequest, *, branch_id: uuid.UUID, actor_id: uuid.UUID
+) -> DrawerSession | None:
+    """Where the branch has counters, every sale (bKash too) belongs to the open drawer of the
+    seller and to its shop day. Other branches sell as before."""
+    if not branch_uses_drawers(db, branch_id):
+        return None
+    session = require_own_session(db, actor_id, branch_id=branch_id)
+    if payload.payment_mode_id is None:
+        raise ValidationDomainError(
+            "Choose a payment method. This branch uses cash drawers, so a sale cannot name an "
+            "account"
+        )
+    if payload.sale_date is not None and payload.sale_date != session.business_date:
+        raise ValidationDomainError(
+            f"Your cash drawer is open for the day {session.business_date.isoformat()}; the sale "
+            "gets that date",
+            code="drawer_date",
+        )
+    return session
+
+
 def create_quick_sale(
     db: Session,
     payload: QuickSaleRequest,
@@ -88,19 +119,34 @@ def create_quick_sale(
     if cached is not None:
         return QuickSaleOut.model_validate(cached)
 
+    bootstrap_accounting_defaults(db)  # may commit, so before the locks
+    session = _own_drawer(db, payload, branch_id=branch_id, actor_id=actor_id)
+    sale_date = session.business_date if session is not None else payload.sale_date
     customer_id = payload.customer_id or _walk_in_customer(db).id
     deposit_id = payload.deposit_account_id
-    if deposit_id is None and payload.payment_method == PaymentMethod.CASH:
-        cash = db.scalar(select(Account).where(Account.code == CASH_ON_HAND_CODE))
-        deposit_id = cash.id if cash is not None and cash.is_active else None
+    pay_with: list[uuid.UUID | None] = []
+    if payload.payment_mode_id is not None:
+        resolved = resolve_payment_mode(
+            db,
+            payload.payment_mode_id,
+            branch_id=branch_id,
+            reference=payload.reference_number,
+            session=session or open_session_of(db, actor_id, branch_id=branch_id),
+        )
+        pay_with = [resolved.account_id, resolved.charge_account_id]
+    else:
+        if deposit_id is None and payload.payment_method == PaymentMethod.CASH:
+            cash = db.scalar(select(Account).where(Account.code == CASH_ON_HAND_CODE))
+            deposit_id = cash.id if cash is not None and cash.is_active else None
+        pay_with = [deposit_id or get_system_settings(db).default_bank_account_id]
 
     invoice = create_sales_invoice(
         db,
         SalesInvoiceCreateRequest(
             customer_id=customer_id,
             location_id=payload.location_id,
-            invoice_date=payload.sale_date,
-            due_date=payload.sale_date,
+            invoice_date=sale_date,
+            due_date=sale_date,
             notes=payload.notes,
             post_immediately=True,
             allow_min_price_override=payload.allow_min_price_override,
@@ -110,6 +156,7 @@ def create_quick_sale(
         actor_id=actor_id,
         actor_role=actor_role,
         scope=scope,
+        also_lock=pay_with,
         commit=False,
     )
     total = quantize_money(invoice.total)
@@ -131,17 +178,24 @@ def create_quick_sale(
         db,
         CustomerPaymentCreateRequest(
             customer_id=customer_id,
-            payment_date=payload.sale_date,
-            deposit_account_id=deposit_id,
-            payment_method=payload.payment_method,
+            payment_date=invoice.invoice_date,
             reference_number=payload.reference_number,
             notes=f"Quick Sale {invoice.invoice_number}",
             allocations=[
                 CustomerPaymentAllocationInput(invoice_id=invoice.id, amount_applied=total)
             ],
+            **(
+                {"payment_mode_id": payload.payment_mode_id}
+                if payload.payment_mode_id is not None
+                else {
+                    "deposit_account_id": deposit_id,
+                    "payment_method": payload.payment_method,
+                }
+            ),
         ),
         actor_id=actor_id,
         scope=scope,
+        session=session,
         commit=False,
     )
     db.expire_all()

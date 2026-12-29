@@ -157,6 +157,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_interbranch_clearing_account_id = NULL, "
                 "default_negative_stock_account_id = NULL, "
                 "default_samples_account_id = NULL, allow_negative_stock = false, "
+                "default_payment_charge_account_id = NULL, "
+                "default_cash_over_short_account_id = NULL, shop_day_ends_at = '06:00', "
                 "near_expiry_days = 30, "
                 "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
@@ -166,6 +168,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
             text(
                 "TRUNCATE TABLE sales_return_lines, sales_returns, "
                 "customer_payment_allocations, customer_payments, "
+                "branch_day_closings, drawer_sessions, counters, payment_modes, "
                 "sales_invoice_lines, sales_invoices, "
                 "quotation_lines, quotations, "
                 "purchase_return_lines, purchase_returns, "
@@ -199,6 +202,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
         session.execute(text("DELETE FROM price_tiers WHERE NOT is_system"))
         session.execute(text("UPDATE price_tiers SET is_active = true, name = initcap(code)"))
         session.execute(text("UPDATE accounts SET parent_id = NULL"))
+        session.execute(text("UPDATE branches SET safe_account_id = NULL"))
         session.execute(text("DELETE FROM accounts"))
         # Ensure any custom non-MAIN test locations are removed while keeping seeded MAIN.
         session.execute(text("DELETE FROM locations WHERE code <> 'MAIN'"))
@@ -214,7 +218,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
             text(
                 "UPDATE branches SET name = 'Head Office', name_bn = NULL, address = NULL, "
                 "phone = NULL, invoice_prefix = NULL, vat_bin = NULL, price_lock = false, "
-                "is_head_office = true, is_active = true WHERE code = 'HO'"
+                "is_head_office = true, is_active = true, safe_account_id = NULL "
+                "WHERE code = 'HO'"
             )
         )
         session.commit()

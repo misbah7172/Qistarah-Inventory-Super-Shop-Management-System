@@ -1,4 +1,4 @@
-import type { AccountSubtype, AccountType } from "@/types/api";
+import type { Account, AccountSubtype, AccountType } from "@/types/api";
 
 export const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [
   { value: "asset", label: "Asset" },
@@ -44,6 +44,19 @@ export const SUBTYPES_BY_TYPE: Record<
     { value: "depreciation_expense", label: "Depreciation Expense" },
   ],
 };
+
+/** Accounts a payment can use: every active cash or bank account, but of the cash drawers only the
+ * own open one (`ownDrawer` = its account). The server refuses the others. */
+export function moneyAccounts<
+  A extends Pick<Account, "id" | "is_active" | "account_subtype" | "counter_id">,
+>(accounts: A[] | undefined, ownDrawer: string | null): A[] {
+  return (accounts ?? []).filter(
+    (a) =>
+      a.is_active &&
+      a.account_subtype === "cash_bank" &&
+      (!a.counter_id || a.id === ownDrawer)
+  );
+}
 
 /** Subledger-controlled accounts: only posted by their own documents, never picked freely. */
 export const CONTROL_SUBTYPES = new Set<string>([

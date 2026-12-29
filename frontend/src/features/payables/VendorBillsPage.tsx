@@ -21,7 +21,8 @@ import {
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { AccountQuickAddSelect, PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
-import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
+import { useOwnDrawerAccount } from "@/features/pos/cashApi";
 import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -267,9 +268,8 @@ export function VendorBillsPage() {
     queryClient.invalidateQueries({ queryKey: ["balances"] });
   };
 
-  const bankAccounts = (accountsQuery.data ?? []).filter(
-    (a) => a.is_active && a.account_subtype === "cash_bank"
-  );
+  const ownDrawer = useOwnDrawerAccount();
+  const bankAccounts = moneyAccounts(accountsQuery.data, ownDrawer);
   const directAccounts = (accountsQuery.data ?? []).filter(
     (a) => a.is_active && !CONTROL_SUBTYPES.has(a.account_subtype)
   );
