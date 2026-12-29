@@ -4,7 +4,18 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,6 +31,13 @@ class SystemSetting(Base):
     """Singleton system configuration row."""
 
     __tablename__ = "system_settings"
+    __table_args__ = (
+        # Named ck_system_settings_idle_timeout_minutes by the metadata convention.
+        CheckConstraint(
+            "idle_timeout_minutes BETWEEN 5 AND 1440", name="idle_timeout_minutes"
+        ),
+        CheckConstraint("near_expiry_days BETWEEN 0 AND 365", name="near_expiry_days"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     company_name: Mapped[str] = mapped_column(
@@ -71,10 +89,14 @@ class SystemSetting(Base):
         String(32), nullable=False, default="50x30mm"
     )
     currency_code: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="USD", server_default="USD"
+        String(8), nullable=False, default="BDT", server_default="BDT"
     )
     currency_symbol: Mapped[str] = mapped_column(
-        String(8), nullable=False, default="$", server_default="$"
+        String(8), nullable=False, default="৳", server_default="৳"
+    )
+    # [{"prefix": "20", "item_digits": 5, ...}]: app.domain.barcodes.ScaleFormat; [] = off.
+    scale_barcode_formats: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
     )
     allowed_units: Mapped[list[str]] = mapped_column(
         JSONB,
@@ -94,6 +116,20 @@ class SystemSetting(Base):
     )
     fiscal_year_start_month: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
+    )
+    idle_timeout_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
+    )
+    single_active_session: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Changed only by ``stock_policy_service`` (``stock:negative_allow``).
+    allow_negative_stock: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Batches that expire within this many days are listed as "expiring soon".
+    near_expiry_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
     )
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -142,6 +178,12 @@ class SystemSetting(Base):
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
     default_interbranch_clearing_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    default_negative_stock_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    default_samples_account_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(

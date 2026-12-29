@@ -11,15 +11,12 @@ checked per document type: bills -> payables, expenses -> expenses, sales invoic
 """
 
 import hashlib
-import io
-import os
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -27,7 +24,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import AttachmentEntityType, AttachmentPartyType
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.attachments import DocumentAttachment
 from app.models.auth import User
 from app.models.payables import Expense, VendorBill
@@ -36,13 +33,17 @@ from app.models.shipment import Recipient
 from app.schemas.attachments import AttachmentOut, FolderMonthOut, FolderPartyOut
 from app.services.audit_service import record_audit
 from app.services.branch_guard import can_access_branch
+from app.services.image_storage import DimensionLimits, encode_webp, write_file
 
 # Invoice photos stay readable at this size while shrinking phone pictures a lot.
 MAX_IMAGE_EDGE = 2400
-WEBP_QUALITY = 82
-# Refuse decompression bombs well before they exhaust memory.
-Image.MAX_IMAGE_PIXELS = 60_000_000
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "MPO"}
+# Phone photos (JPEG) up to 60 megapixels; scans in other formats up to 16 (A4 at 400 dpi is 15.5).
+IMAGE_LIMITS = DimensionLimits(
+    min_edge=1, max_edge=20_000, max_pixels=60_000_000, max_pixels_other=16_000_000
+)
+UNSUPPORTED_FILE = (
+    "Unsupported file: upload a photo/scan (JPG, PNG, WebP, GIF, BMP, TIFF) or a PDF"
+)
 MAX_ATTACHMENTS_PER_DOCUMENT = 20
 
 READ_PERMISSION = {
@@ -80,11 +81,11 @@ def _root() -> Path:
     return get_settings().attachments_dir
 
 
-def readable_entity_types(role: str) -> list[AttachmentEntityType]:
+def readable_entity_types(role: PermissionHolder) -> list[AttachmentEntityType]:
     return [t for t, perm in READ_PERMISSION.items() if has_permission(role, perm)]
 
 
-def _require(role: str, entity_type: AttachmentEntityType, *, write: bool) -> None:
+def _require(role: PermissionHolder, entity_type: AttachmentEntityType, *, write: bool) -> None:
     perm = (WRITE_PERMISSION if write else READ_PERMISSION)[entity_type]
     if not has_permission(role, perm):
         raise ForbiddenError(f"Permission '{perm}' is required for this document")
@@ -205,27 +206,10 @@ def _optimize(data: bytes) -> _StoredFile:
     """PDF -> unchanged; image -> WebP (rotated upright, capped size, metadata dropped)."""
     if data[:5] == b"%PDF-":
         return _StoredFile(data, "application/pdf", "pdf", None, None)
-    try:
-        with Image.open(io.BytesIO(data)) as probe:
-            fmt = probe.format
-            probe.verify()
-        if fmt not in ALLOWED_IMAGE_FORMATS:
-            raise UnidentifiedImageError(fmt)
-        with Image.open(io.BytesIO(data)) as opened:
-            opened.seek(0)  # first frame of GIF/TIFF
-            img = ImageOps.exif_transpose(opened)
-            has_alpha = img.mode in ("RGBA", "LA") or (
-                img.mode == "P" and "transparency" in img.info
-            )
-            img = img.convert("RGBA" if has_alpha else "RGB")
-            img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-            out = io.BytesIO()
-            img.save(out, format="WEBP", quality=WEBP_QUALITY, method=6)
-            return _StoredFile(out.getvalue(), "image/webp", "webp", img.width, img.height)
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError) as exc:
-        raise ValidationDomainError(
-            "Unsupported file: upload a photo/scan (JPG, PNG, WebP, GIF, BMP, TIFF) or a PDF"
-        ) from exc
+    image = encode_webp(
+        data, edges=(MAX_IMAGE_EDGE,), message=UNSUPPORTED_FILE, limits=IMAGE_LIMITS
+    )[0]
+    return _StoredFile(image.data, "image/webp", "webp", image.width, image.height)
 
 
 def _to_out(att: DocumentAttachment, users: dict[uuid.UUID, str]) -> AttachmentOut:
@@ -262,7 +246,7 @@ def upload_attachment(
     filename: str,
     data: bytes,
     actor_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> AttachmentOut:
     _require(actor_role, entity_type, write=True)
@@ -292,10 +276,7 @@ def upload_attachment(
         f"{_slug(info.number, max_len=40)}_{att_id.hex[:8]}.{stored.extension}"
     )
     target = _root() / rel_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".part")
-    tmp.write_bytes(stored.data)
-    os.replace(tmp, target)
+    write_file(target, stored.data)
 
     try:
         att = DocumentAttachment(
@@ -347,7 +328,7 @@ def list_attachments(
     *,
     entity_type: AttachmentEntityType,
     entity_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> list[AttachmentOut]:
     _require(actor_role, entity_type, write=False)
@@ -373,7 +354,7 @@ def _get_live(db: Session, attachment_id: uuid.UUID) -> DocumentAttachment:
 
 
 def get_attachment_file(
-    db: Session, attachment_id: uuid.UUID, *, actor_role: str, scope: BranchScope
+    db: Session, attachment_id: uuid.UUID, *, actor_role: PermissionHolder, scope: BranchScope
 ) -> tuple[Path, DocumentAttachment]:
     att = _get_live(db, attachment_id)
     entity_type = AttachmentEntityType(att.entity_type)
@@ -394,7 +375,7 @@ def delete_attachment(
     attachment_id: uuid.UUID,
     *,
     actor_id: uuid.UUID,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> None:
     """Soft delete: hidden everywhere, file kept on disk for the audit trail."""
@@ -424,7 +405,7 @@ def delete_attachment(
 
 
 def list_folders(
-    db: Session, *, actor_role: str, scope: BranchScope
+    db: Session, *, actor_role: PermissionHolder, scope: BranchScope
 ) -> list[FolderMonthOut]:
     """Month folders (newest first), each with its vendors/ and clients/ sub-folders.
 
@@ -465,7 +446,7 @@ def browse_folder(
     period: str,
     party_type: AttachmentPartyType,
     party_name: str | None,
-    actor_role: str,
+    actor_role: PermissionHolder,
     scope: BranchScope,
 ) -> list[AttachmentOut]:
     if not re.fullmatch(r"\d{4}-\d{2}", period):

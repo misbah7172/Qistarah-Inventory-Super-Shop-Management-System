@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.domain.enums import ItemType, RecipientType, UserRole
-from app.domain.permissions import ROLE_PERMISSIONS
 from app.main import app
 from app.models.accounting import Account, JournalEntry
 from app.models.branch import Branch
@@ -23,7 +22,7 @@ from app.models.payables import Expense, PurchaseReturn, VendorBill, VendorPayme
 from app.models.purchasing import PurchaseOrder, PurchaseOrderReceipt
 from app.models.vendor_advances import VendorAdvance
 from app.services.accounting_service import bootstrap_accounting_defaults
-from tests.conftest import login_client, make_user
+from tests.conftest import login_client, make_user, set_role_permissions
 
 
 def _client(username: str) -> TestClient:
@@ -51,14 +50,13 @@ def attachments_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def branch_poster(monkeypatch: pytest.MonkeyPatch) -> None:
+def branch_poster(db_session: Session) -> None:
     """Give the (non-group) inventory manager posting rights so branch checks, not missing
     permissions, decide the outcome of their requests."""
-    perms = ROLE_PERMISSIONS[UserRole.INVENTORY_MANAGER] | {
+    set_role_permissions(db_session, UserRole.INVENTORY_MANAGER, add={
         "payables:post",
         "expenses:write",
-    }
-    monkeypatch.setitem(ROLE_PERMISSIONS, UserRole.INVENTORY_MANAGER, perms)
+    })
 
 
 class World:

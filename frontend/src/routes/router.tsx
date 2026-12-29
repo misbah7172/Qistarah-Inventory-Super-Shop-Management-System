@@ -7,6 +7,7 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { AccountingPage } from "@/features/accounting/AccountingPage";
 import { OpeningSetupPage } from "@/features/accounting/OpeningSetupPage";
+import { ChangePasswordPage } from "@/features/auth/ChangePasswordPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { BankingPage } from "@/features/banking/BankingPage";
 import { ReconcilePage } from "@/features/banking/ReconcilePage";
@@ -14,6 +15,7 @@ import { ProtectedRoute } from "@/features/auth/useAuth";
 import { BomsPage } from "@/features/boms/BomsPage";
 import { BranchesPage } from "@/features/branches/BranchesPage";
 import { DashboardPage } from "@/features/inventory/DashboardPage";
+import { ExpiryDatesPage } from "@/features/inventory/ExpiryDatesPage";
 import { StockTransfersPage } from "@/features/inventory/StockTransfersPage";
 import { ComponentsPage } from "@/features/items/ComponentsPage";
 import { DevicesPage } from "@/features/items/DevicesPage";
@@ -33,6 +35,7 @@ import { CreatePurchaseOrderPage } from "@/features/purchasing/CreatePurchaseOrd
 import { PurchaseOrderDetailPage } from "@/features/purchasing/PurchaseOrderDetailPage";
 import { PurchaseOrdersListPage } from "@/features/purchasing/PurchaseOrdersListPage";
 import { CustomersPage } from "@/features/sales/CustomersPage";
+import { PricesPage } from "@/features/prices/PricesPage";
 import { QuotationsPage } from "@/features/sales/QuotationsPage";
 import { SalesInvoicesPage } from "@/features/sales/SalesInvoicesPage";
 import { SalesReturnsPage } from "@/features/sales/SalesReturnsPage";
@@ -47,6 +50,9 @@ import { CreateShipmentPage } from "@/features/shipments/CreateShipmentPage";
 import { RecipientsPage } from "@/features/shipments/RecipientsPage";
 import { ShipmentDetailPage } from "@/features/shipments/ShipmentDetailPage";
 import { ShipmentsListPage } from "@/features/shipments/ShipmentsListPage";
+import { StockCountPage } from "@/features/stock-counts/StockCountPage";
+import { StockCountsPage } from "@/features/stock-counts/StockCountsPage";
+import { RolesPage } from "@/features/users/RolesPage";
 import { SettingsPage } from "@/features/users/SettingsPage";
 import { isHiddenModulePath } from "@/lib/modules";
 
@@ -65,6 +71,14 @@ export const router = createBrowserRouter([
   {
     path: "/login",
     element: <LoginPage />,
+  },
+  {
+    path: "/change-password",
+    element: (
+      <ProtectedRoute>
+        <ChangePasswordPage />
+      </ProtectedRoute>
+    ),
   },
   {
     path: "/",
@@ -112,6 +126,18 @@ export const router = createBrowserRouter([
         element: <StockAdjustmentsPage />,
       },
       {
+        path: "stock-counts",
+        element: <StockCountsPage />,
+      },
+      {
+        path: "stock-counts/:countId",
+        element: <StockCountPage />,
+      },
+      {
+        path: "expiry-dates",
+        element: <ExpiryDatesPage />,
+      },
+      {
         path: "transfers",
         element: <StockTransfersPage />,
       },
@@ -154,6 +180,10 @@ export const router = createBrowserRouter([
       {
         path: "customers",
         element: <CustomersPage />,
+      },
+      {
+        path: "prices",
+        element: <PricesPage />,
       },
       {
         path: "quotations",
@@ -230,6 +260,10 @@ export const router = createBrowserRouter([
       {
         path: "branches",
         element: <BranchesPage />,
+      },
+      {
+        path: "roles",
+        element: <RolesPage />,
       },
       {
         path: "settings",

@@ -116,8 +116,9 @@ class SalesByCustomerRow(BaseModel):
     gross_sales: Decimal
     returns: Decimal
     net_sales: Decimal
-    cogs: Decimal
-    gross_profit: Decimal
+    # None without costs:read (Phase 1 part 3b).
+    cogs: Decimal | None
+    gross_profit: Decimal | None
     margin_percent: Decimal | None
 
 
@@ -131,8 +132,9 @@ class SalesByItemRow(BaseModel):
     gross_sales: Decimal
     returns: Decimal
     net_sales: Decimal
-    cogs: Decimal
-    gross_profit: Decimal
+    # None without costs:read (Phase 1 part 3b).
+    cogs: Decimal | None
+    gross_profit: Decimal | None
     margin_percent: Decimal | None
 
 

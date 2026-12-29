@@ -1,28 +1,114 @@
-"""Pytest fixtures running against isolated PostgreSQL test database."""
+"""Pytest fixtures running against an isolated PostgreSQL test database.
 
+``QISTARAH_TEST_DB`` picks another database (created when missing), so several pytest processes
+can run side by side, each on its own database; see ``tests/run_parallel.py``.
+"""
+
+import os
+import re
 from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.domain.enums import UserRole
+from app.domain.permissions import LEGACY_ROLE_MAP
 from app.main import app
 from app.models.auth import User
 from app.services.auth_service import create_user
+from app.services.role_service import ensure_system_roles
 
-TEST_DATABASE_URL = (
-    make_url(get_settings().database_url)
-    .set(database="qistarah_inventory_test")
-    .render_as_string(hide_password=False)
-)
+TEST_DB_PREFIX = "qistarah_inventory_test"
+
+
+def resolve_test_db_name(raw: str | None) -> str:
+    """The schema is dropped at session start, so only clearly named test databases are allowed."""
+    name = raw or TEST_DB_PREFIX
+    if re.fullmatch(rf"{TEST_DB_PREFIX}[a-z0-9_]{{0,30}}", name) is None:
+        raise RuntimeError(
+            f"QISTARAH_TEST_DB must start with '{TEST_DB_PREFIX}' and use only a-z, 0-9 and _"
+        )
+    return name
+
+
+TEST_DB_NAME = resolve_test_db_name(os.environ.get("QISTARAH_TEST_DB"))
+_TEST_URL = make_url(get_settings().database_url).set(database=TEST_DB_NAME)
+TEST_DATABASE_URL = _TEST_URL.render_as_string(hide_password=False)
+
+
+def reset_schema(conn: Connection) -> None:
+    """Empty the database this connection is really on, after checking its name there."""
+    resolve_test_db_name(str(conn.scalar(text("SELECT current_database()"))))
+    conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+
+
+# Any fixed number; every pytest process on this server uses the same one.
+RESET_LOCK = 7_203_911
+
+
+@contextmanager
+def one_reset_at_a_time() -> Generator[None, None, None]:
+    """Dropping a schema locks every table and index in it (about 3,200 locks), and the server has
+    room for two such drops: processes that start together wait here for each other. The lock is
+    held in the maintenance database, because advisory locks belong to one database."""
+    engine = create_engine(_TEST_URL.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": RESET_LOCK})
+            try:
+                yield
+            finally:
+                conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": RESET_LOCK})
+    finally:
+        engine.dispose()
+
+
+def _ensure_test_database() -> None:
+    admin = create_engine(_TEST_URL.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            known = text("SELECT 1 FROM pg_database WHERE datname = :name")
+            if conn.scalar(known, {"name": TEST_DB_NAME}) is None:
+                conn.execute(text(f'CREATE DATABASE "{TEST_DB_NAME}"'))
+    finally:
+        admin.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_environment(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[None, None, None]:
+    """Keep the whole session off the development database and attachment folder.
+
+    ``SessionLocal`` (app startup, CLI, seeds) points at the test database, and the app's startup
+    bootstrap is switched off: tests create the roles and accounts they need.
+    """
+    _ensure_test_database()
+    engine = create_engine(TEST_DATABASE_URL, future=True)
+    original_bind = SessionLocal.kw["bind"]
+    SessionLocal.configure(bind=engine)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            get_settings(), "attachments_dir_raw", str(tmp_path_factory.mktemp("attachments"))
+        )
+        for name in (
+            "ensure_system_roles",
+            "bootstrap_admin_if_configured",
+            "bootstrap_accounting_defaults",
+        ):
+            mp.setattr(f"app.main.{name}", lambda _db: None)
+        yield
+    SessionLocal.configure(bind=original_bind)
+    engine.dispose()
 
 
 @pytest.fixture(scope="session")
@@ -39,8 +125,8 @@ def test_engine():  # type: ignore[no-untyped-def]
     try:
         # Reset public schema cleanly at session start so schema always matches migrations.
         eng = create_engine(TEST_DATABASE_URL, future=True)
-        with eng.begin() as conn:
-            conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+        with one_reset_at_a_time(), eng.begin() as conn:
+            reset_schema(conn)
         command.upgrade(cfg, "head")
         yield eng
         eng.dispose()
@@ -69,7 +155,10 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_ppv_account_id = NULL, default_unbilled_clearing_account_id = NULL, "
                 "default_sni_account_id = NULL, default_sales_returns_account_id = NULL, "
                 "default_interbranch_clearing_account_id = NULL, "
-                "accounting_go_live_date = NULL"
+                "default_negative_stock_account_id = NULL, "
+                "default_samples_account_id = NULL, allow_negative_stock = false, "
+                "near_expiry_days = 30, "
+                "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
         )
         session.execute(text("UPDATE locations SET inventory_account_id = NULL"))
@@ -96,12 +185,19 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "bom_lines, bom_headers, factory_module_compositions, "
                 "stock_transfer_receipt_lines, stock_transfer_receipts, "
                 "stock_transfer_lines, stock_transfers, "
+                "stock_count_entries, stock_count_lines, stock_counts, "
                 "stock_adjustment_lines, stock_adjustments, "
-                "stock_movements, inventory_balances, inventory_items, "
-                "categories, audit_logs, user_sessions, login_attempts, users "
+                "stock_cost_settlements, item_branch_settings, "
+                "stock_movements, inventory_balances, item_prices, item_units, inventory_items, "
+                "categories, brands, item_variant_groups, item_images, "
+                "audit_logs, user_sessions, login_attempts, users, "
+                "role_permissions, roles "
                 "RESTART IDENTITY CASCADE"
             )
         )
+        # Keep the four seeded price groups.
+        session.execute(text("DELETE FROM price_tiers WHERE NOT is_system"))
+        session.execute(text("UPDATE price_tiers SET is_active = true, name = initcap(code)"))
         session.execute(text("UPDATE accounts SET parent_id = NULL"))
         session.execute(text("DELETE FROM accounts"))
         # Ensure any custom non-MAIN test locations are removed while keeping seeded MAIN.
@@ -122,6 +218,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
             )
         )
         session.commit()
+        # Roles went with the truncation: reseed the system roles from the catalogue seed.
+        ensure_system_roles(session)
         yield session
 
 
@@ -148,16 +246,18 @@ def make_user(
     db: Session,
     *,
     username: str,
-    role: UserRole,
+    role: UserRole | str,
     password: str = "StrongPass123!",
 ) -> User:
+    """Create a user holding a role given as a legacy ``UserRole`` or a role code."""
+    code = LEGACY_ROLE_MAP.get(str(role), str(role))
     return create_user(
         db,
         username=username,
         email=f"{username}@qistarah.test",
         full_name=username.title(),
         password=password,
-        role=role,
+        role_code=code,
         actor_id=None,
     )
 
@@ -171,3 +271,22 @@ def login_client(
     csrf_token = client.cookies.get("qistarah_csrf")
     assert csrf_token
     return {"X-CSRF-Token": csrf_token}
+
+
+def set_role_permissions(
+    db: Session,
+    role: UserRole | str,
+    *,
+    add: set[str] | frozenset[str] = frozenset(),
+    remove: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Edit a role's DB permissions (system roles are reseeded before every test)."""
+    from app.models.role import RolePermission
+    from app.services.role_service import get_role_by_code
+
+    target = get_role_by_code(db, LEGACY_ROLE_MAP.get(str(role), str(role)))
+    current = target.permission_codes
+    target.permissions = [p for p in target.permissions if p.permission not in remove]
+    for code in sorted(set(add) - current):
+        target.permissions.append(RolePermission(permission=code))
+    db.commit()

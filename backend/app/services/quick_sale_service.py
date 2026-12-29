@@ -10,7 +10,7 @@ master data used by every branch.
 """
 
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import PaymentMethod, RecipientType
+from app.domain.permissions import PermissionHolder
+from app.domain.pricing import WALK_IN_NAME
 from app.models.accounting import Account
 from app.models.shipment import Recipient
 from app.schemas.sales import (
@@ -38,8 +40,8 @@ from app.services.sales_service import (
     create_sales_invoice,
     get_sales_invoice_detail,
 )
+from app.services.settings_service import get_system_settings
 
-WALK_IN_NAME = "Walk-in Customer"
 CASH_ON_HAND_CODE = "1000"
 
 
@@ -59,6 +61,7 @@ def _walk_in_customer(db: Session) -> Recipient:
             name=WALK_IN_NAME,
             recipient_type=RecipientType.CUSTOMER.value,
             payment_terms_days=0,
+            default_currency=get_system_settings(db).currency_code,
             notes="Created automatically for Quick Sale (POS) counter sales.",
         )
         db.add(cust)
@@ -72,7 +75,7 @@ def create_quick_sale(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> QuickSaleOut:
     branch_id = scope.require_write_branch()
@@ -100,6 +103,8 @@ def create_quick_sale(
             due_date=payload.sale_date,
             notes=payload.notes,
             post_immediately=True,
+            allow_min_price_override=payload.allow_min_price_override,
+            min_price_override_reason=payload.min_price_override_reason,
             lines=payload.lines,
         ),
         actor_id=actor_id,
@@ -113,9 +118,12 @@ def create_quick_sale(
     tendered = (
         quantize_money(payload.amount_tendered) if payload.amount_tendered is not None else None
     )
-    if tendered is not None and tendered < total:
+    # Weighed goods give totals like 41.0410. The customer pays what the screen shows (2 places);
+    # the payment settles the full total.
+    to_pay = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if tendered is not None and tendered < to_pay:
         raise ValidationDomainError(
-            f"Amount tendered {tendered} is less than the sale total {total}; "
+            f"Amount tendered {tendered} is less than the sale total {to_pay}; "
             "use a regular invoice for part payments"
         )
 
@@ -141,7 +149,11 @@ def create_quick_sale(
         invoice=get_sales_invoice_detail(db, invoice.id),
         payment=payment,
         amount_tendered=tendered,
-        change_due=quantize_money(tendered - total) if tendered is not None else Decimal("0"),
+        change_due=(
+            quantize_money(max(Decimal("0"), tendered - to_pay))
+            if tendered is not None
+            else Decimal("0")
+        ),
     )
     if idempotency_key:
         store_idempotency_result(

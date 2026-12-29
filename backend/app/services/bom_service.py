@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.bom_rules import detect_bom_cycle
-from app.domain.enums import ItemType, SerialStatus
+from app.domain.enums import SIMPLE_PRODUCT_TYPES, ItemType, SerialStatus
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.catalogue import InventoryItem
 from app.models.inventory import InventoryBalance
@@ -28,6 +28,7 @@ from app.schemas.bom import (
     FactoryCompositionSetRequest,
 )
 from app.services.audit_service import record_audit
+from app.services.expired_stock import expired_per_item
 from app.services.inventory_service import validate_quantity_for_item
 
 ALLOWED_BOM_OUTPUT_TYPES = {ItemType.CUSTOM_MODULE.value, ItemType.FINISHED_DEVICE.value}
@@ -357,7 +358,7 @@ def get_bom_tree(db: Session, bom_id: uuid.UUID) -> BomTreeNodeOut:
         root.id, Decimal("1"), {root.id}, explicit_bom=root_bom
     )
     root_est_cost = sum(
-        (c.line_cost for c in tree_children), Decimal("0")
+        (c.line_cost or Decimal("0") for c in tree_children), Decimal("0")
     ).quantize(Decimal("0.0001"))
     return BomTreeNodeOut(
         item_id=root.id,
@@ -477,8 +478,9 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
         ).group_by(InventoryBalance.item_id)
     ).all()
     on_hand_map: dict[uuid.UUID, Decimal] = {r[0]: Decimal(r[1]) for r in bal_rows}
+    expired = expired_per_item(db, [i.id for i in items if i.tracks_batches])
     available_map: dict[uuid.UUID, Decimal] = {
-        r[0]: Decimal(r[1]) - Decimal(r[2]) for r in bal_rows
+        r[0]: Decimal(r[1]) - Decimal(r[2]) - expired.get(r[0], Decimal("0")) for r in bal_rows
     }
 
     active_boms = {
@@ -585,7 +587,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
             child = items_by_id.get(line.child_item_id)
             if child is None:
                 continue
-            if child.item_type == ItemType.COMPONENT.value:
+            if child.item_type in SIMPLE_PRODUCT_TYPES:
                 add_embedded_component(
                     root_item, root_on_hand_qty, child.id, container_qty * next_mult, target_bucket
                 )
@@ -619,7 +621,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
             child = items_by_id.get(cons.consumed_item_id)
             if child is None:
                 continue
-            if child.item_type == ItemType.COMPONENT.value:
+            if child.item_type in SIMPLE_PRODUCT_TYPES:
                 add_embedded_component(
                     root_item,
                     root_on_hand_qty,
@@ -721,7 +723,7 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
         total = loose_oh + emb_cm + emb_fd + info_fm
 
         if (
-            item.item_type == ItemType.COMPONENT.value
+            item.item_type in SIMPLE_PRODUCT_TYPES
             or emb_cm > 0
             or emb_fd > 0
             or info_fm > 0

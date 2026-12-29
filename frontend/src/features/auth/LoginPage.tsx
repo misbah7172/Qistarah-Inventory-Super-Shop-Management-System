@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { z } from "zod";
 
 import { Alert } from "@/components/ui/alert";
@@ -9,9 +9,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { AUTH_QUERY_KEY } from "@/features/auth/useAuth";
+import {
+  getSignOutReason,
+  sendSignOut,
+  SIGN_OUT_MESSAGES,
+  startSession,
+  useSignOutStatus,
+} from "@/features/auth/session";
+import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
-import { setActiveBranch } from "@/lib/branch";
 import type { AuthMeResponse } from "@/types/api";
 
 const loginSchema = z.object({
@@ -22,9 +28,11 @@ const loginSchema = z.object({
 type LoginFormValues = z.infer<typeof loginSchema>;
 
 export function LoginPage() {
-  const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const signOutStatus = useSignOutStatus();
+  const signOutReason = getSignOutReason();
   const redirectTo =
     (location.state as { from?: string } | null)?.from || "/";
 
@@ -42,12 +50,13 @@ export function LoginPage() {
         method: "POST",
         body: JSON.stringify(values),
       }),
-    onSuccess: (data) => {
-      setActiveBranch(null);
-      queryClient.setQueryData(AUTH_QUERY_KEY, data);
-      navigate(redirectTo, { replace: true });
-    },
+    onSuccess: (data) => startSession(queryClient, data),
   });
+
+  // Just signed in, here or in another tab, or opened /login while signed in.
+  if (user) {
+    return <Navigate to={redirectTo} replace />;
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
@@ -60,6 +69,25 @@ export function LoginPage() {
             onSubmit={handleSubmit((values) => loginMutation.mutate(values))}
             className="space-y-4"
           >
+            {signOutReason && !loginMutation.isError && (
+              <Alert variant="warning">{SIGN_OUT_MESSAGES[signOutReason]}</Alert>
+            )}
+            {signOutStatus === "failed" && (
+              <Alert variant="destructive" className="space-y-2">
+                <p>
+                  Sign-out did not finish on the server, so your last session may still be open
+                  there. Please try again before you leave this computer.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void sendSignOut()}
+                >
+                  Try signing out again
+                </Button>
+              </Alert>
+            )}
             {loginMutation.isError && (
               <Alert variant="destructive">{loginMutation.error.message}</Alert>
             )}
@@ -93,9 +121,14 @@ export function LoginPage() {
             <Button
               type="submit"
               className="w-full"
-              disabled={loginMutation.isPending}
+              // A late sign-out answer would delete the cookies of a new sign-in.
+              disabled={loginMutation.isPending || signOutStatus === "sending"}
             >
-              {loginMutation.isPending ? "Signing in..." : "Sign in"}
+              {signOutStatus === "sending"
+                ? "Signing out..."
+                : loginMutation.isPending
+                  ? "Signing in..."
+                  : "Sign in"}
             </Button>
           </form>
         </CardContent>

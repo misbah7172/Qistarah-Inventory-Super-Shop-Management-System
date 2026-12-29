@@ -5,7 +5,15 @@ import uuid
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.enums import RecipientType
+from app.domain.permissions import PermissionHolder, has_permission
+from app.domain.pricing import WALK_IN_NAME
 from app.models.accounting import JournalLine
 from app.models.payables import Expense, PurchaseReturn, VendorBill, VendorPayment
 from app.models.purchasing import PurchaseOrder
@@ -20,6 +28,8 @@ from app.schemas.shipment import (
     RecipientUpdateRequest,
 )
 from app.services.audit_service import record_audit
+from app.services.price_list_service import assert_tier_for_customer
+from app.services.settings_service import get_system_settings
 
 
 def list_recipients(
@@ -57,9 +67,34 @@ def get_recipient(db: Session, recipient_id: uuid.UUID) -> RecipientOut:
     return RecipientOut.model_validate(rec)
 
 
+def _check_price_tier(
+    db: Session,
+    tier_id: uuid.UUID | None,
+    recipient_type: str,
+    name: str,
+    actor_role: PermissionHolder | None,
+) -> None:
+    """A price group decides what the customer pays, so head office sets it."""
+    if not has_permission(actor_role, "prices:manage"):
+        raise ForbiddenError("Changing a customer's price group requires prices:manage")
+    if tier_id is None:
+        return
+    if recipient_type == RecipientType.CUSTOMER.value and name.strip() == WALK_IN_NAME:
+        raise ValidationDomainError(f"'{WALK_IN_NAME}' always pays retail prices")
+    assert_tier_for_customer(db, tier_id)
+
+
 def create_recipient(
-    db: Session, payload: RecipientCreateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: RecipientCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
 ) -> RecipientOut:
+    if payload.price_tier_id is not None:
+        _check_price_tier(
+            db, payload.price_tier_id, payload.recipient_type.value, payload.name, actor_role
+        )
     rec = Recipient(
         recipient_type=payload.recipient_type.value,
         name=payload.name.strip(),
@@ -70,7 +105,10 @@ def create_recipient(
         tax_number=payload.tax_number.strip() if payload.tax_number else None,
         payment_terms_days=payload.payment_terms_days,
         credit_limit=payload.credit_limit,
-        default_currency=(payload.default_currency or "USD").strip().upper(),
+        default_currency=(
+            (payload.default_currency or "").strip() or get_system_settings(db).currency_code
+        ).upper(),
+        price_tier_id=payload.price_tier_id,
         notes=payload.notes,
         is_archived=False,
     )
@@ -111,11 +149,18 @@ def update_recipient(
     payload: RecipientUpdateRequest,
     *,
     actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
 ) -> RecipientOut:
-    rec = db.get(Recipient, recipient_id)
+    rec = db.scalar(
+        select(Recipient)
+        .where(Recipient.id == recipient_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if rec is None:
         raise NotFoundError("Recipient not found")
 
+    old_tier_id = rec.price_tier_id
     if payload.recipient_type is not None:
         rec.recipient_type = payload.recipient_type.value
     if payload.name is not None:
@@ -135,11 +180,17 @@ def update_recipient(
     if "credit_limit" in payload.model_fields_set:
         rec.credit_limit = payload.credit_limit
     if payload.default_currency is not None:
-        rec.default_currency = payload.default_currency.strip().upper() or "USD"
+        rec.default_currency = payload.default_currency.strip().upper() or rec.default_currency
     if payload.notes is not None:
         rec.notes = payload.notes
     if payload.is_archived is not None:
         rec.is_archived = payload.is_archived
+    if "price_tier_id" in payload.model_fields_set and payload.price_tier_id != old_tier_id:
+        _check_price_tier(db, payload.price_tier_id, rec.recipient_type, rec.name, actor_role)
+        rec.price_tier_id = payload.price_tier_id
+    elif rec.price_tier_id is not None and rec.name == WALK_IN_NAME:
+        # Renamed to the walk-in customer.
+        raise ValidationDomainError(f"'{WALK_IN_NAME}' always pays retail prices")
 
     record_audit(
         db,
@@ -147,7 +198,20 @@ def update_recipient(
         action="recipient.update",
         entity_type="recipient",
         entity_id=str(rec.id),
-        details={"name": rec.name, "is_archived": rec.is_archived},
+        details={
+            "name": rec.name,
+            "is_archived": rec.is_archived,
+            **(
+                {
+                    "price_tier_id": {
+                        "before": str(old_tier_id) if old_tier_id else None,
+                        "after": str(rec.price_tier_id) if rec.price_tier_id else None,
+                    }
+                }
+                if rec.price_tier_id != old_tier_id
+                else {}
+            ),
+        },
     )
     db.commit()
     return get_recipient(db, rec.id)

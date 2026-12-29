@@ -10,12 +10,50 @@ class UserRole(StrEnum):
     VIEWER = "viewer"
 
 
+class RoleDataScope(StrEnum):
+    """Branch data scope of a role: all branches, assigned branches, or the default only."""
+
+    ALL = "all"
+    ASSIGNED = "assigned"
+    SINGLE = "single"
+
+
 class ItemType(StrEnum):
+    # Shop products use GOODS; the other physical types belong to the hidden assembly modules.
+    GOODS = "goods"
     COMPONENT = "component"
     FACTORY_MODULE = "factory_module"
     CUSTOM_MODULE = "custom_module"
     FINISHED_DEVICE = "finished_device"
     SERVICE = "service"
+
+
+# Plain bought-and-sold stock: never assembled, so no BOM and no disassembly.
+SIMPLE_PRODUCT_TYPES: frozenset[str] = frozenset(
+    {ItemType.GOODS.value, ItemType.COMPONENT.value}
+)
+
+
+class NegativeStockPolicy(StrEnum):
+    """May sales take this item below zero? ``inherit`` = the company setting."""
+
+    INHERIT = "inherit"
+    ALLOW = "allow"
+    BLOCK = "block"
+
+
+class ItemStatus(StrEnum):
+    """``discontinued``: sell what is left, but do not order more. ``archived``: hidden."""
+
+    ACTIVE = "active"
+    DISCONTINUED = "discontinued"
+    ARCHIVED = "archived"
+
+
+class VariantAxis(StrEnum):
+    SIZE = "size"
+    COLOUR = "colour"
+    MATERIAL = "material"
 
 
 class LocationType(StrEnum):
@@ -60,6 +98,22 @@ class MovementReferenceType(StrEnum):
     SALES_INVOICE = "sales_invoice"
     SALES_RETURN = "sales_return"
     REVERSAL = "reversal"
+
+
+class BatchEntryType(StrEnum):
+    MOVEMENT = "movement"
+    TRACKING_ON = "tracking_on"
+    TRACKING_OFF = "tracking_off"
+    MOVE = "move"
+
+
+class BatchStatus(StrEnum):
+    """Of a batch today, by its expiry date."""
+
+    EXPIRED = "expired"
+    SOON = "soon"
+    OK = "ok"
+    NO_DATE = "no_date"
 
 
 class SerialStatus(StrEnum):
@@ -124,6 +178,21 @@ class StockAdjustmentStatus(StrEnum):
     REVERSED = "reversed"
 
 
+class StockCountStatus(StrEnum):
+    COUNTING = "counting"
+    SUBMITTED = "submitted"
+    POSTED = "posted"
+    CANCELLED = "cancelled"
+
+
+class StockCountScope(StrEnum):
+    """Which items a count lists: every item, some categories, or only what is scanned."""
+
+    ALL = "all"
+    CATEGORIES = "categories"
+    CHOSEN = "chosen"
+
+
 class StockTransferStatus(StrEnum):
     DRAFT = "draft"
     IN_TRANSIT = "in_transit"
@@ -141,6 +210,9 @@ class StockAdjustmentReason(StrEnum):
     SHRINKAGE = "shrinkage"
     ENTRY_CORRECTION = "entry_correction"
     INTERNAL_USE = "internal_use"
+    EXPIRY = "expiry"
+    LOSS = "loss"
+    SAMPLE = "sample"
 
 
 class AccountType(StrEnum):
@@ -229,6 +301,7 @@ class OpeningImportType(StrEnum):
     PRODUCTS = "products"
     OPENING_STOCK = "opening_stock"
     OPENING_ACCOUNTS = "opening_accounts"
+    BARCODES = "barcodes"
 
 
 class VendorBillStatus(StrEnum):
@@ -349,3 +422,20 @@ class FixedAssetAcquisitionMode(StrEnum):
 class DepreciationRunStatus(StrEnum):
     POSTED = "posted"
     REVERSED = "reversed"
+
+
+class SessionRevokeReason(StrEnum):
+    """Why a sign-in session ended (``user_sessions.revoke_reason``)."""
+
+    LOGOUT = "logout"
+    IDLE = "idle"
+    REPLACED = "replaced"  # single active session: signed in on another device
+    PASSWORD_CHANGE = "password_change"  # the user changed their own password elsewhere
+    ADMIN = "admin"  # password reset, role change or deactivation by an administrator
+
+
+class LoginAttemptKind(StrEnum):
+    """What a ``login_attempts`` row counts towards; each kind has its own limits."""
+
+    LOGIN = "login"
+    PASSWORD_CHANGE = "password_change"

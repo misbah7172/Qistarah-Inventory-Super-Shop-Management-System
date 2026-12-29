@@ -213,6 +213,14 @@ DEFAULT_ACCOUNTS_SPEC: tuple[
         "default_cogs_account_id",
     ),
     (
+        "5050",
+        "Negative Stock Cost Difference",
+        AccountType.COGS,
+        AccountSubtype.COGS,
+        NormalBalance.DEBIT,
+        "default_negative_stock_account_id",
+    ),
+    (
         "5100",
         "Inventory Adjustment & Shrinkage",
         AccountType.EXPENSE,
@@ -252,6 +260,14 @@ DEFAULT_ACCOUNTS_SPEC: tuple[
         NormalBalance.DEBIT,
         "",
     ),
+    (
+        "6300",
+        "Samples & Promotion",
+        AccountType.EXPENSE,
+        AccountSubtype.OPERATING_EXPENSE,
+        NormalBalance.DEBIT,
+        "default_samples_account_id",
+    ),
 )
 
 
@@ -290,6 +306,16 @@ DIRECTLY_REVERSIBLE_SOURCE_TYPES = frozenset(
 )
 
 
+# Settings of accounts added after the first release (1495, 5050, 6300).
+LATER_ACCOUNT_SETTINGS = frozenset(
+    {
+        "default_interbranch_clearing_account_id",
+        "default_negative_stock_account_id",
+        "default_samples_account_id",
+    }
+)
+
+
 def validate_non_control_account(db: Session, account_id: uuid.UUID) -> Account:
     """Ensure selected GL offset account exists, is active, and is not a system control account."""
     acc = db.get(Account, account_id)
@@ -303,6 +329,23 @@ def validate_non_control_account(db: Session, account_id: uuid.UUID) -> Account:
             "choose a non-control expense, shrinkage, COGS, or clearing account"
         )
     return acc
+
+
+def validate_adjustment_offset_account(
+    db: Session, account_id: uuid.UUID, *, only_increases: bool
+) -> Account:
+    """Account on the other side of a stock adjustment: an expense or cost of sales account, or
+    other income when every line adds stock. Money, assets, debts, equity and sales are not the
+    other side of a stock difference."""
+    acc = validate_non_control_account(db, account_id)
+    if acc.account_type in (AccountType.EXPENSE.value, AccountType.COGS.value) or (
+        only_increases and acc.account_subtype == AccountSubtype.OTHER_INCOME.value
+    ):
+        return acc
+    raise ValidationDomainError(
+        f"GL account '{acc.code} - {acc.name}' cannot take a stock adjustment; choose an expense "
+        "or cost of goods sold account (or other income when stock is only added)"
+    )
 
 
 def default_normal_balance_for_type(
@@ -387,12 +430,9 @@ def bootstrap_accounting_defaults(db: Session) -> None:
         if (
             settings_attr
             and getattr(sys_settings, settings_attr) is None
-            # Never wire a user-created account that happens to reuse the code of a
-            # later-added system account (e.g. 1495) into a control-account setting.
-            and (
-                subtype != AccountSubtype.INTERBRANCH_CLEARING
-                or acc.account_subtype == subtype.value
-            )
+            # Never wire an account a user made earlier with the code of a later-added system
+            # account into its setting, whatever its type.
+            and (settings_attr not in LATER_ACCOUNT_SETTINGS or acc.is_system)
         ):
             setattr(sys_settings, settings_attr, acc.id)
             dirty = True
@@ -730,6 +770,11 @@ def reopen_accounting_period(
 def resolve_open_period_for_date(db: Session, entry_date: date) -> AccountingPeriod:
     """Return the active OPEN AccountingPeriod covering `entry_date`, enforcing period locks."""
     bootstrap_accounting_defaults(db)
+    return find_open_period(db, entry_date)
+
+
+def find_open_period(db: Session, entry_date: date) -> AccountingPeriod:
+    """``resolve_open_period_for_date`` that never writes, for checks."""
     period = db.scalar(
         select(AccountingPeriod)
         .options(joinedload(AccountingPeriod.fiscal_year))
@@ -988,8 +1033,12 @@ def create_and_post_journal_entry(
     if reversed_entry_id is not None:
         # Central guard: a journal can be reversed only once and only while POSTED,
         # whichever document workflow triggers the reversal.
+        db.flush()
         reversed_original = db.scalar(
-            select(JournalEntry).where(JournalEntry.id == reversed_entry_id).with_for_update()
+            select(JournalEntry)
+            .where(JournalEntry.id == reversed_entry_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if reversed_original is None:
             raise NotFoundError("Journal entry being reversed was not found")
@@ -1005,11 +1054,15 @@ def create_and_post_journal_entry(
 
     account_ids = sorted({line_in.account_id for line_in in lines}, key=str)
     locked_accounts: dict[uuid.UUID, Account] = {}
+    # Read again under the lock: callers have often loaded an account already, and adding to an
+    # old balance would lose a posting that was committed since.
+    db.flush()
     for locked_acc in db.scalars(
         select(Account)
         .where(Account.id.in_(account_ids))
         .order_by(Account.id.asc())
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all():
         locked_accounts[locked_acc.id] = locked_acc
 
@@ -1244,6 +1297,7 @@ def post_draft_journal_entry(
             .where(Account.id.in_(account_ids))
             .order_by(Account.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     }
     for ln in je.lines:
@@ -1575,4 +1629,6 @@ def get_settings_for_account_resolution(db: Session) -> dict[str, Any]:
         "sni": s.default_sni_account_id,
         "sales_returns": s.default_sales_returns_account_id,
         "interbranch_clearing": s.default_interbranch_clearing_account_id,
+        "negative_stock": s.default_negative_stock_account_id,
+        "samples": s.default_samples_account_id,
     }

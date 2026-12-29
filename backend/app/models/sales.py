@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -33,7 +34,9 @@ from app.domain.enums import (
 from app.models.accounting import Account
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
+from app.models.price import APPROVAL_CHECK, MinimumPriceSnapshot
 from app.models.shipment import Recipient, Shipment, ShipmentItem
+from app.models.unit_entry import EnteredPrice, entry_checks
 
 
 def utcnow() -> datetime:
@@ -70,6 +73,10 @@ class Quotation(Base):
     )
     location_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("locations.id", ondelete="SET NULL"), nullable=True
+    )
+    # Price group of the customer when the document was last priced or posted.
+    price_tier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("price_tiers.id", ondelete="RESTRICT"), nullable=True
     )
     quote_date: Mapped[date] = mapped_column(Date, nullable=False)
     valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -116,7 +123,7 @@ class Quotation(Base):
     )
 
 
-class QuotationLine(Base):
+class QuotationLine(EnteredPrice, MinimumPriceSnapshot, Base):
     """Product or service line inside a Quotation."""
 
     __tablename__ = "quotation_lines"
@@ -130,6 +137,8 @@ class QuotationLine(Base):
         ),
         CheckConstraint("discount_amount >= 0", name="non_negative_quote_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_quote_line_total"),
+        CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -220,6 +229,10 @@ class SalesInvoice(Base):
     location_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
     )
+    # Price group of the customer when the document was last priced or posted.
+    price_tier_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("price_tiers.id", ondelete="RESTRICT"), nullable=True
+    )
     invoice_date: Mapped[date] = mapped_column(Date, nullable=False)
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(
@@ -301,7 +314,7 @@ class SalesInvoice(Base):
     )
 
 
-class SalesInvoiceLine(Base):
+class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
     """Product or service line inside a SalesInvoice capturing historical COGS cost."""
 
     __tablename__ = "sales_invoice_lines"
@@ -316,6 +329,8 @@ class SalesInvoiceLine(Base):
         CheckConstraint("discount_amount >= 0", name="non_negative_inv_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_inv_line_total"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_inv_line_qty_returned"),
+        CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -364,6 +379,11 @@ class SalesInvoiceLine(Base):
     )
     serial_numbers: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
+    )
+    # Batches the user chose, [{"batch_id", "quantity"}] in base units; NULL = the system picks
+    # them when the invoice is posted. The batches that left are in stock_batch_entries.
+    batch_choices: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
 
     invoice: Mapped[SalesInvoice] = relationship(back_populates="lines")
@@ -549,7 +569,7 @@ class SalesReturn(Base):
     )
 
 
-class SalesReturnLine(Base):
+class SalesReturnLine(EnteredPrice, Base):
     """Returned SKU line linked to historical SalesInvoiceLine."""
 
     __tablename__ = "sales_return_lines"
@@ -557,6 +577,7 @@ class SalesReturnLine(Base):
         UniqueConstraint("sales_return_id", "line_no", name="uq_sales_return_lines_no"),
         CheckConstraint("quantity > 0", name="positive_sales_return_qty"),
         CheckConstraint("return_unit_price >= 0", name="non_negative_sales_return_price"),
+        *entry_checks("quantity", "entered_unit_price"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -592,10 +613,18 @@ class SalesReturnLine(Base):
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     return_unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    # The credit is a typed price, not the returned share of the invoice line.
+    price_typed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     cogs_unit_cost: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     cogs_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     serial_numbers: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
+    )
+    # [{"batch_id", "quantity"}] in base units, also for defective goods, which have no movement.
+    batches: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
 
     sales_return: Mapped[SalesReturn] = relationship(back_populates="lines")

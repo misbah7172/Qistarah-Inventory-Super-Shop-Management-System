@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Copy,
+  Layers,
   Pencil,
   Printer,
   QrCode,
@@ -12,6 +13,7 @@ import {
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { categoryPath, ItemThumb, VariantChips } from "@/components/common/CatalogueBits";
 import {
   formatCurrency,
   formatItemType,
@@ -31,6 +33,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { ItemBatchesCard, ItemTrackingControl } from "@/features/inventory/ItemBatches";
+import { ItemNegativeStockControl } from "@/features/inventory/NegativeStockSettings";
+import { ItemReorderCard } from "@/features/inventory/ReorderLevels";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
 import { ItemFormModal } from "@/features/items/ItemFormModal";
@@ -38,6 +43,10 @@ import {
   StockActionModal,
   type StockActionMode,
 } from "@/features/items/StockActionModal";
+import {
+  canHaveVariants,
+  VariantGeneratorDialog,
+} from "@/features/items/VariantGeneratorDialog";
 import { LabelPrintDialog } from "@/features/scanner/LabelPrintDialog";
 import {
   formatRenewalStatus,
@@ -45,6 +54,8 @@ import {
 } from "@/features/items/ServicesPage";
 import { SpecValue } from "@/components/SpecValue";
 import { apiRequest } from "@/lib/api";
+import { useCanReceive } from "@/lib/batches";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { buildItemQrPayload } from "@/lib/qrItemParser";
 import {
@@ -61,17 +72,21 @@ import type {
   SerialUnit,
   ServiceSubscription,
   StockMovement,
+  VariantGroup,
 } from "@/types/api";
 
 export function ItemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
+  const canReceive = useCanReceive();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const [printBarcode, setPrintBarcode] = useState<string | null>(null);
   const [barcodeDialogOpen, setBarcodeDialogOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [variantsOpen, setVariantsOpen] = useState(false);
   const [formModalState, setFormModalState] = useState<{
     open: boolean;
     mode: "edit" | "clone";
@@ -81,6 +96,9 @@ export function ItemDetailPage() {
     sku: string;
     name: string;
     isNew: boolean;
+    photoError?: string;
+    barcodeError?: string;
+    packUnitsError?: string;
   } | null>(null);
   const [stockModal, setStockModal] = useState<{
     open: boolean;
@@ -102,6 +120,13 @@ export function ItemDetailPage() {
     queryKey: ["item", itemId],
     queryFn: () => apiRequest<ItemWithStock>(`/items/${itemId}`),
     enabled: Boolean(itemId),
+  });
+
+  const variantGroupId = itemQuery.data?.variant_group_id;
+  const variantGroupQuery = useQuery({
+    queryKey: ["variant-groups", variantGroupId],
+    queryFn: () => apiRequest<VariantGroup>(`/variant-groups/${variantGroupId}`),
+    enabled: Boolean(variantGroupId),
   });
 
   const balancesQuery = useQuery({
@@ -171,14 +196,21 @@ export function ItemDetailPage() {
               </Badge>
             )}
             <StockStatusBadge status={item.stock_status} />
+            {item.status === "discontinued" && <Badge variant="warning">Discontinued</Badge>}
+            <VariantChips item={item} />
           </div>
+          {item.name_bn && (
+            <p lang="bn" className="text-sm">
+              {item.name_bn}
+            </p>
+          )}
           {item.description && (
             <p className="text-sm text-muted-foreground">{item.description}</p>
           )}
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {!isService && hasPermission("stock:receive") && (
+          {!isService && canReceive(item) && (
             <Button
               size="sm"
               onClick={() => setStockModal({ open: true, mode: "receive" })}
@@ -218,6 +250,12 @@ export function ItemDetailPage() {
           )}
           {hasPermission("items:write") && (
             <>
+              {canHaveVariants(item) && (
+                <Button variant="outline" size="sm" onClick={() => setVariantsOpen(true)}>
+                  <Layers className="h-3.5 w-3.5" />
+                  Make variants
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -249,11 +287,22 @@ export function ItemDetailPage() {
       </div>
 
       {savedBanner && (
-        <Alert variant="success" className="flex flex-wrap items-center justify-between gap-2">
+        <Alert
+          variant={
+            savedBanner.photoError || savedBanner.barcodeError || savedBanner.packUnitsError
+              ? "warning"
+              : "success"
+          }
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
           <span>
             {savedBanner.isNew
               ? `Created cloned item ${savedBanner.sku} (${savedBanner.name}).`
               : `Updated item ${savedBanner.sku}.`}
+            {savedBanner.photoError && ` Photo not saved: ${savedBanner.photoError}`}
+            {savedBanner.barcodeError && ` Barcode not saved: ${savedBanner.barcodeError}`}
+            {savedBanner.packUnitsError &&
+              ` Pack units not saved: ${savedBanner.packUnitsError}`}
           </span>
           {savedBanner.isNew && savedBanner.id && (
             <Link
@@ -264,6 +313,16 @@ export function ItemDetailPage() {
             </Link>
           )}
         </Alert>
+      )}
+
+      {item.units.some((u) => u.is_active) && (
+        <p className="text-sm text-muted-foreground">
+          Pack units:{" "}
+          {item.units
+            .filter((u) => u.is_active)
+            .map((u) => `1 ${u.unit_code} = ${formatNumber(u.factor_to_base)} ${item.unit_of_measure}`)
+            .join(", ")}
+        </p>
       )}
 
       {isService ? (
@@ -282,14 +341,16 @@ export function ItemDetailPage() {
               </CardTitle>
             </CardHeader>
           </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Service Cost</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.unit_cost, symbol)}
-              </CardTitle>
-            </CardHeader>
-          </Card>
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Service Cost</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.unit_cost, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
           <Card>
             <CardHeader className="pb-2">
               <CardDescription>Service Price / Rate</CardDescription>
@@ -307,6 +368,11 @@ export function ItemDetailPage() {
               <CardTitle className="text-2xl font-mono">
                 {formatNumber(item.total_available)} {item.unit_of_measure}
               </CardTitle>
+              {Number(item.total_expired) > 0 && (
+                <p className="text-xs text-destructive">
+                  {formatNumber(item.total_expired)} {item.unit_of_measure} expired, not counted
+                </p>
+              )}
             </CardHeader>
           </Card>
           <Card>
@@ -325,31 +391,88 @@ export function ItemDetailPage() {
               </CardTitle>
             </CardHeader>
           </Card>
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Avg Unit Cost</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.unit_cost, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
+          {canSeeCosts && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>On-Hand Stock Value</CardDescription>
+                <CardTitle className="text-2xl font-mono">
+                  {formatCurrency(item.total_stock_value, symbol)}
+                </CardTitle>
+              </CardHeader>
+            </Card>
+          )}
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Avg Unit Cost</CardDescription>
+              <CardDescription>
+                {item.effective_reorder_level === null
+                  ? "Default Reorder Level"
+                  : "Reorder Level (this branch)"}
+              </CardDescription>
               <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.unit_cost, symbol)}
+                {formatNumber(item.effective_reorder_level ?? item.min_stock_threshold)}{" "}
+                {item.unit_of_measure}
               </CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>On-Hand Stock Value</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatCurrency(item.total_stock_value, symbol)}
-              </CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Minimum Threshold</CardDescription>
-              <CardTitle className="text-2xl font-mono">
-                {formatNumber(item.min_stock_threshold)} {item.unit_of_measure}
-              </CardTitle>
+              {item.effective_reorder_level === null && item.low_branch_count > 0 && (
+                <p className="text-xs text-amber-700">
+                  Low in {item.low_branch_count}{" "}
+                  {item.low_branch_count === 1 ? "branch" : "branches"}
+                </p>
+              )}
             </CardHeader>
           </Card>
         </div>
+      )}
+
+      {!isService && !item.is_archived && <ItemReorderCard itemId={item.id} />}
+
+      {variantGroupId && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Variants{variantGroupQuery.data ? ` — ${variantGroupQuery.data.name}` : ""}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {variantGroupQuery.isError && (
+              <Alert variant="destructive">{variantGroupQuery.error.message}</Alert>
+            )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {variantGroupQuery.data?.members.map((member) => (
+                <Link
+                  key={member.id}
+                  to={`/inventory/${member.id}`}
+                  aria-current={member.id === item.id ? "page" : undefined}
+                  className={`flex items-center gap-2.5 rounded-md border p-2 hover:bg-muted/50 ${
+                    member.id === item.id ? "border-primary bg-primary/5" : ""
+                  }`}
+                >
+                  <ItemThumb item={member} />
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap gap-1">
+                      <VariantChips item={member} />
+                    </span>
+                    <span className="block truncate font-mono text-xs text-muted-foreground">
+                      {member.sku}
+                      {member.selling_price &&
+                        ` • ${formatCurrency(member.selling_price, symbol)}`}
+                      {member.status !== "active" && ` • ${member.status}`}
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -358,9 +481,18 @@ export function ItemDetailPage() {
             <CardTitle>Item Specifications</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
+            {item.image_url && (
+              <a href={item.image_url} target="_blank" rel="noopener noreferrer">
+                <img
+                  src={item.image_url}
+                  alt={item.name}
+                  className="mb-3 max-h-64 w-full rounded border bg-background object-contain"
+                />
+              </a>
+            )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Category</span>
-              <span>{item.category_name ?? "—"}</span>
+              <span>{categoryPath(item)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Brand</span>
@@ -375,10 +507,20 @@ export function ItemDetailPage() {
               <span className="font-mono">{item.part_number ?? "—"}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Selling Price</span>
+              <span className="text-muted-foreground">Retail Price (incl. VAT)</span>
               <span className="font-mono">
                 {item.selling_price ? formatCurrency(item.selling_price, symbol) : "—"}
               </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">VAT %</span>
+              <span className="font-mono" title="Saved for later. Not added to bills yet.">
+                {formatNumber(item.vat_rate)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">HS code</span>
+              <span className="font-mono">{item.hs_code ?? "—"}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">
@@ -394,6 +536,8 @@ export function ItemDetailPage() {
                     : "Quantity-based"}
               </span>
             </div>
+            <ItemTrackingControl item={item} />
+            {!isService && <ItemNegativeStockControl item={item} />}
             {attrEntries.map(([k, v]) => (
               <div key={k} className="flex items-center justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">{formatSpecLabel(k)}</span>
@@ -481,14 +625,18 @@ export function ItemDetailPage() {
                     <TableHead className="text-right">On Hand</TableHead>
                     <TableHead className="text-right">Reserved</TableHead>
                     <TableHead className="text-right">Available</TableHead>
-                    <TableHead className="text-right">Warehouse Cost (WAC)</TableHead>
-                    <TableHead className="text-right">Stock Value</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Warehouse Cost (WAC)</TableHead>
+                    )}
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Stock Value</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {(balancesQuery.data ?? []).length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                      <TableCell colSpan={canSeeCosts ? 6 : 4} className="py-6 text-center text-muted-foreground">
                         No balance records yet at any location.
                       </TableCell>
                     </TableRow>
@@ -499,7 +647,11 @@ export function ItemDetailPage() {
                           <span className="font-mono font-medium">{b.location_code}</span> —{" "}
                           {b.location_name}
                         </TableCell>
-                        <TableCell className="text-right font-mono">
+                        <TableCell
+                          className={`text-right font-mono ${
+                            Number(b.quantity_on_hand) < 0 ? "text-destructive" : ""
+                          }`}
+                        >
                           {formatNumber(b.quantity_on_hand)}
                         </TableCell>
                         <TableCell className="text-right font-mono">
@@ -507,13 +659,22 @@ export function ItemDetailPage() {
                         </TableCell>
                         <TableCell className="text-right font-mono font-medium">
                           {formatNumber(b.quantity_available)}
+                          {Number(b.quantity_expired) > 0 && (
+                            <div className="text-xs font-normal text-destructive">
+                              {formatNumber(b.quantity_expired)} expired
+                            </div>
+                          )}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatCurrency(b.unit_cost, symbol)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs font-medium">
-                          {formatCurrency(b.stock_value, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatCurrency(b.unit_cost, symbol)}
+                          </TableCell>
+                        )}
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs font-medium">
+                            {formatCurrency(b.stock_value, symbol)}
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))
                   )}
@@ -523,6 +684,8 @@ export function ItemDetailPage() {
           </Card>
         )}
       </div>
+
+      <ItemBatchesCard item={item} />
 
       {!isService && (item.is_serialized || (itemSerialsQuery.data ?? []).length > 0) && (
         <Card>
@@ -638,7 +801,9 @@ export function ItemDetailPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead className="text-right">Delta</TableHead>
-                <TableHead className="text-right">Total Cost</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="text-right">Total Cost</TableHead>
+                )}
                 <TableHead>Reference / Reason</TableHead>
                 <TableHead>User</TableHead>
               </TableRow>
@@ -646,7 +811,7 @@ export function ItemDetailPage() {
             <TableBody>
               {(movementsQuery.data?.items ?? []).length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 7 : 6} className="py-6 text-center text-muted-foreground">
                     No movements recorded yet for this item.
                   </TableCell>
                 </TableRow>
@@ -666,9 +831,11 @@ export function ItemDetailPage() {
                         : formatNumber(m.quantity_delta)}{" "}
                       {m.unit_of_measure}
                     </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {formatCurrency(m.total_cost, symbol)}
-                    </TableCell>
+                    {canSeeCosts && (
+                      <TableCell className="text-right font-mono text-xs">
+                        {formatCurrency(m.total_cost, symbol)}
+                      </TableCell>
+                    )}
                     <TableCell className="text-sm text-muted-foreground">
                       {[m.reference_id, m.reason].filter(Boolean).join(" — ") || "—"}
                     </TableCell>
@@ -680,6 +847,11 @@ export function ItemDetailPage() {
           </Table>
         </CardContent>
       </Card>
+
+      <VariantGeneratorDialog
+        item={variantsOpen ? item : null}
+        onOpenChange={setVariantsOpen}
+      />
 
       <StockActionModal
         open={stockModal.open}
@@ -700,6 +872,7 @@ export function ItemDetailPage() {
                   code: printBarcode,
                   qrValue: buildItemQrPayload(item, printBarcode),
                   sku: item.sku,
+                  itemId: item.id,
                 },
               ]
             : []
@@ -730,6 +903,9 @@ export function ItemDetailPage() {
             sku: info.item.sku,
             name: info.item.name,
             isNew: info.isNew,
+            photoError: info.photoError,
+            barcodeError: info.barcodeError,
+            packUnitsError: info.packUnitsError,
           })
         }
       />

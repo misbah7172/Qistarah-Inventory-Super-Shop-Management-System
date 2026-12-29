@@ -12,6 +12,7 @@ from app.api.deps import (
     head_office_write,
     require_permission,
 )
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.domain.enums import ItemType
 from app.models.auth import User
@@ -30,7 +31,7 @@ from app.services.manufacturing_service import (
     preview_assembly,
 )
 
-router = APIRouter(prefix="/assemblies", tags=["assemblies"])
+router = APIRouter(prefix="/assemblies", tags=["assemblies"], route_class=cost_redacting_route())
 
 
 @router.post("/preview", response_model=AssemblyPreviewResponse)

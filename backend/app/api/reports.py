@@ -15,11 +15,12 @@ from collections.abc import Callable
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
+from app.domain.enums import BatchStatus
 from app.models.auth import User
 from app.reports.inventory_reports import (
     dict_rows_to_csv,
@@ -27,7 +28,6 @@ from app.reports.inventory_reports import (
     report_embedded_valuation,
     report_inventory_valuation,
     report_loose_stock,
-    report_low_stock,
     report_manufacturing_history,
     report_serial_traceability,
     report_total_accounted,
@@ -45,8 +45,16 @@ from app.reports.shipment_reports import (
     report_shipment_returns,
     report_shipped_by_vendor,
 )
+from app.reports.stock_rules_reports import (
+    report_adjustments_by_reason,
+    report_batch_expiry,
+    report_cost_settlements,
+    report_low_stock,
+    report_negative_stock,
+)
 from app.services.branch_guard import BRANCH_SCOPE_HEADER, scope_header_value
 from app.services.branch_service import default_branch_id
+from app.services.cost_redaction import redact_costs
 from app.services.subscription_service import report_recurring_services
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -60,7 +68,10 @@ def _format_or_csv(
     db: Session,
     scope: BranchScope,
     response: Response,
+    user: User,
 ) -> Any:
+    # Cost columns (unit cost, stock value, COGS, margin, PO cost) are blank without costs:read.
+    rows = redact_costs(rows, user)
     scope_value = scope_header_value(db, scope)
     if as_csv:
         csv_text = dict_rows_to_csv(rows)
@@ -98,6 +109,7 @@ def loose_stock_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -116,6 +128,7 @@ def embedded_components_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -134,6 +147,7 @@ def total_accounted_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -152,6 +166,27 @@ def low_stock_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
+    )
+
+
+@router.get("/batch-expiry")
+def batch_expiry_endpoint(
+    response: Response,
+    status: list[BatchStatus] = Query(default=[], max_length=4),  # noqa: B008
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    return _format_or_csv(
+        report_batch_expiry(db, scope=scope, statuses=status),
+        filename="batch_expiry.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
     )
 
 
@@ -170,6 +205,7 @@ def manufacturing_history_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -189,6 +225,7 @@ def where_used_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -207,6 +244,7 @@ def serial_traceability_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -231,6 +269,7 @@ def shipment_history_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -249,6 +288,7 @@ def shipment_in_transit_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -267,6 +307,7 @@ def shipment_delivered_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -285,6 +326,7 @@ def shipment_by_vendor_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -306,6 +348,7 @@ def shipment_by_serial_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -327,6 +370,7 @@ def shipment_by_recipient_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -345,6 +389,7 @@ def shipment_returns_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -363,6 +408,7 @@ def inventory_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -381,6 +427,7 @@ def warehouse_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -399,6 +446,7 @@ def embedded_valuation_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -421,6 +469,7 @@ def shipment_cogs_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -439,6 +488,7 @@ def purchase_orders_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -457,6 +507,7 @@ def open_po_items_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
 
@@ -475,5 +526,73 @@ def recurring_services_report_endpoint(
         db=db,
         scope=scope,
         response=response,
+        user=_user,
     )
 
+
+@router.get("/adjustments-by-reason")
+def adjustments_by_reason_endpoint(
+    response: Response,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Cost of approved stock adjustments per reason, less reversals, by posting date."""
+    end = end_date or date.today()
+    start = start_date or end.replace(day=1)
+    return _format_or_csv(
+        report_adjustments_by_reason(db, start, end, scope=scope),
+        filename="adjustments_by_reason.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )
+
+
+@router.get("/negative-stock")
+def negative_stock_endpoint(
+    response: Response,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Stock below zero now."""
+    return _format_or_csv(
+        report_negative_stock(db, scope=scope),
+        filename="negative_stock.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )
+
+
+@router.get("/negative-stock-costs")
+def negative_stock_costs_endpoint(
+    response: Response,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    """Cost differences posted when goods arrived for stock below zero."""
+    end = end_date or date.today()
+    start = start_date or end.replace(day=1)
+    return _format_or_csv(
+        report_cost_settlements(db, start, end, scope=scope),
+        filename="negative_stock_costs.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )

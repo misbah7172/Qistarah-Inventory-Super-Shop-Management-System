@@ -3,9 +3,10 @@
 import uuid
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permission
+from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.models.auth import User
 from app.models.branch import Branch, UserBranch
@@ -13,6 +14,7 @@ from app.schemas.branches import (
     BranchCreateRequest,
     BranchOut,
     BranchSummaryOut,
+    BranchUpdateOut,
     BranchUpdateRequest,
     UserBranchAssignmentOut,
     UserBranchAssignmentRequest,
@@ -25,6 +27,8 @@ from app.services.branch_service import (
     set_user_branches,
     update_branch,
 )
+from app.services.cost_redaction import can_see_costs
+from app.services.price_list_service import branch_unlock_conflicts
 
 router = APIRouter(prefix="/branches", tags=["branches"])
 
@@ -83,6 +87,7 @@ def set_user_branches_endpoint(
         branch_ids=payload.branch_ids,
         default_branch_id=payload.default_branch_id,
         actor_id=current_user.id,
+        actor=current_user,
     )
     return _assignment_out(user_id, rows)
 
@@ -96,13 +101,19 @@ def get_branch_endpoint(
     return BranchOut.model_validate(get_branch(db, current_user, branch_id))
 
 
-@router.patch("/{branch_id}", response_model=BranchOut)
+@router.patch("/{branch_id}", response_model=BranchUpdateOut)
 def update_branch_endpoint(
     branch_id: uuid.UUID,
     payload: BranchUpdateRequest,
     current_user: User = Depends(require_permission("branches:manage")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
-) -> BranchOut:
-    return BranchOut.model_validate(
-        update_branch(db, branch_id, payload, actor_id=current_user.id)
-    )
+) -> BranchUpdateOut:
+    # A column, not the object: ``update_branch`` must read the row when it has the lock.
+    was_locked = db.scalar(select(Branch.price_lock).where(Branch.id == branch_id))
+    branch = update_branch(db, branch_id, payload, actor_id=current_user.id)
+    out = BranchUpdateOut.model_validate(branch)
+    # Which prices are too low says something about the minimums.
+    if was_locked and not out.price_lock and can_see_costs(current_user):
+        out.conflicts, out.other_conflicts = branch_unlock_conflicts(db, branch_id, scope)
+    return out

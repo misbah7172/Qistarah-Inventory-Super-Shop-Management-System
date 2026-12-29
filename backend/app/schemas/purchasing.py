@@ -4,16 +4,28 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.batches import BatchList, BatchQuantityOut
+from app.schemas.units import UnitCostIn, UnitCostOut, check_one_form
 from app.schemas.vendor_advances import VendorAdvanceCreateRequest, VendorAdvanceOut
 
 
 class PurchaseOrderItemInput(BaseModel):
+    """Either ``entry`` (a pack unit as typed) or the quantity and cost per base unit."""
+
     item_id: uuid.UUID
-    quantity_ordered: Decimal = Field(gt=Decimal("0"))
+    quantity_ordered: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
     unit_cost: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    entry: UnitCostIn | None = None
     notes: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "PurchaseOrderItemInput":
+        check_one_form(self, "quantity_ordered", "unit_cost")
+        return self
 
 
 class PurchaseOrderCreateRequest(BaseModel):
@@ -41,9 +53,19 @@ class PurchaseOrderUpdateDraftRequest(BaseModel):
 
 class PurchaseOrderReceiveLineInput(BaseModel):
     po_item_id: uuid.UUID
-    quantity_received: Decimal = Field(gt=Decimal("0"))
+    quantity_received: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
     unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
+    entry: UnitCostIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    # Required for items that track batches or expiry dates; quantities in the unit of the line.
+    batches: BatchList | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "PurchaseOrderReceiveLineInput":
+        check_one_form(self, "quantity_received", "unit_cost")
+        return self
 
 
 class PurchaseOrderReceiveRequest(BaseModel):
@@ -67,15 +89,20 @@ class PurchaseOrderItemOut(BaseModel):
     item_name: str
     item_type: str
     unit_of_measure: str
+    whole_units_only: bool = False
     is_serialized: bool = False
+    track_batch: bool = False
+    track_expiry: bool = False
     quantity_ordered: Decimal
     quantity_received: Decimal
     quantity_remaining: Decimal
     quantity_billed: Decimal = Decimal("0")
     quantity_returned: Decimal = Decimal("0")
     quantity_unbilled: Decimal = Decimal("0")
-    unit_cost: Decimal
-    line_total: Decimal
+    unit_cost: Decimal | None
+    line_total: Decimal | None
+    # As typed, when ordered in a pack unit; the other fields are per base unit.
+    entry: UnitCostOut | None = None
     notes: str | None
 
 
@@ -91,8 +118,10 @@ class PurchaseOrderReceiptLineOut(BaseModel):
     quantity_returned: Decimal = Decimal("0")
     quantity_unbilled: Decimal = Decimal("0")
     quantity_returnable: Decimal = Decimal("0")
-    unit_cost: Decimal
-    line_cost: Decimal
+    unit_cost: Decimal | None
+    line_cost: Decimal | None
+    entry: UnitCostOut | None = None
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class PurchaseOrderReceiptOut(BaseModel):
@@ -133,14 +162,15 @@ class PurchaseOrderSummaryOut(BaseModel):
     supplier_ref: str | None
     total_ordered_qty: Decimal
     total_received_qty: Decimal
-    total_cost: Decimal
+    total_cost: Decimal | None
     created_at: datetime
-    advance_paid: Decimal = Decimal("0")
-    advance_refunded: Decimal = Decimal("0")
-    advance_applied: Decimal = Decimal("0")
-    advance_available: Decimal = Decimal("0")
-    bills_settled: Decimal = Decimal("0")
-    amount_due: Decimal = Decimal("0")
+    # Settlement position: null without costs:read (the PO total can be derived from it).
+    advance_paid: Decimal | None = Decimal("0")
+    advance_refunded: Decimal | None = Decimal("0")
+    advance_applied: Decimal | None = Decimal("0")
+    advance_available: Decimal | None = Decimal("0")
+    bills_settled: Decimal | None = Decimal("0")
+    amount_due: Decimal | None = Decimal("0")
 
 
 class PurchaseOrderDetailOut(PurchaseOrderSummaryOut):
@@ -161,9 +191,26 @@ class ReorderSuggestionOut(BaseModel):
     item_type: str
     supplier: str | None
     unit_of_measure: str
+    branch_id: uuid.UUID
+    branch_code: str
+    branch_name: str
     available_loose: Decimal
     on_order: Decimal
+    # On the way from another location.
+    in_transit: Decimal
+    # On draft orders: shown, but not counted as coming.
+    in_draft: Decimal
+    projected: Decimal
+    # Company default; ``reorder_level`` is the one that counts in the branch.
     min_stock_threshold: Decimal
+    reorder_level: Decimal
+    max_level: Decimal | None
     suggested_order_qty: Decimal
-    unit_cost: Decimal
-    estimated_cost: Decimal
+    # The pack the item is bought in; null = the base unit.
+    unit_code: str | None
+    unit_factor: Decimal | None
+    packs: Decimal | None
+    # The order would bring stock above the maximum (one pack is too big).
+    over_max: bool
+    unit_cost: Decimal | None
+    estimated_cost: Decimal | None

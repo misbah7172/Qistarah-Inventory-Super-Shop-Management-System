@@ -1,11 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, ExternalLink, GitBranch, Plus, QrCode, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, GitBranch, ImageOff, Plus, QrCode, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { BatchEntry } from "@/components/common/BatchPicker";
 import {
+  BrandSelectField,
   CategorySelectField,
   LocationSelectField,
   UnitSelectField,
@@ -37,10 +39,27 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemDeleteDialog } from "@/features/items/ItemDeleteDialog";
+import {
+  PackUnitsEditor,
+  packUnitDrafts,
+  savePackUnits,
+  type PackUnitDraft,
+} from "@/features/items/PackUnitsEditor";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  useCanReceive,
+  type TypedBatch,
+} from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
+import { trimDecimal } from "@/lib/prices";
 import type { QrItemPrefill } from "@/lib/qrItemParser";
+import { detectSymbology, resolveScan, SYMBOLOGY_LABELS } from "@/lib/scan";
 import {
   PRODUCT_SPEC_PRESETS,
   SERVICE_SPEC_PRESETS,
@@ -51,7 +70,10 @@ import {
   normalizeSpecValueOnSave,
 } from "@/lib/specUtils";
 import type {
+  BarcodeRecord,
+  BarcodeResolveResponse,
   BomHeader,
+  Brand,
   Category,
   FactoryCompositionLine,
   InventoryItem,
@@ -71,6 +93,8 @@ interface ItemFormSaveInfo {
   barcodeError?: string;
   receivedQuantity?: string;
   receiveError?: string;
+  photoError?: string;
+  packUnitsError?: string;
 }
 
 interface ItemFormSubmitPayload {
@@ -91,7 +115,9 @@ interface ItemFormModalProps {
 const itemSchema = z.object({
   sku: z.string().trim().min(1, "SKU is required").max(64),
   name: z.string().trim().min(1, "Name is required").max(160),
+  name_bn: z.string().trim().max(160),
   item_type: z.enum([
+    "goods",
     "component",
     "factory_module",
     "custom_module",
@@ -99,7 +125,18 @@ const itemSchema = z.object({
     "service",
   ]),
   category_id: z.string().optional(),
-  brand: z.string().optional(),
+  brand_id: z.string(),
+  hs_code: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9.]{0,16}$/, "Only letters, digits and dots (up to 16)"),
+  vat_rate: z
+    .string()
+    .refine(
+      (v) => /^\d{0,3}(\.\d{1,4})?$/.test(v.trim()) && Number(v) <= 100,
+      "Enter 0 to 100"
+    ),
+  status: z.enum(["active", "discontinued", "archived"]),
   supplier: z.string().optional(),
   part_number: z.string().optional(),
   unit_of_measure: z.string().min(1),
@@ -113,6 +150,8 @@ const itemSchema = z.object({
     .optional()
     .refine((v) => !v || (!Number.isNaN(Number(v)) && Number(v) >= 0), "Must be >= 0"),
   is_serialized: z.boolean(),
+  track_batch: z.boolean(),
+  track_expiry: z.boolean(),
   is_recurring: z.boolean(),
   billing_period_months: z
     .string()
@@ -123,7 +162,12 @@ const itemSchema = z.object({
     ),
   description: z.string().optional(),
   notes: z.string().optional(),
-  qr_barcode_value: z.string().max(128, "Barcode max 128 chars").optional(),
+  barcode: z.string().max(128, "At most 128 characters").optional(),
+  scale_code: z
+    .string()
+    .trim()
+    .regex(/^([1-9]\d{0,5})?$/, "Enter 1 to 999999")
+    .optional(),
   initial_quantity: z
     .string()
     .optional()
@@ -136,16 +180,67 @@ const itemSchema = z.object({
 
 type ItemFormValues = z.infer<typeof itemSchema>;
 
+interface BarcodeCheck {
+  code: string;
+  ok: boolean;
+  text: string;
+  /** The code as saved, when this item has it already. */
+  registered?: string;
+}
+
+function describeOwner(
+  code: string,
+  res: BarcodeResolveResponse,
+  itemId: string | undefined
+): BarcodeCheck {
+  if (res.status === "unknown") {
+    return { code, ok: true, text: `Free. Prints as ${SYMBOLOGY_LABELS[detectSymbology(code).symbology]}` };
+  }
+  if (res.source === "scale") {
+    return { code, ok: false, text: "This is a label of the weighing scale. Use the scale code." };
+  }
+  if (res.serial) return { code, ok: false, text: "Already in use as a serial number" };
+  if (!res.item) return { code, ok: false, text: "Already in use" };
+  const onPack = res.unit && Number(res.unit.unit_factor) !== 1;
+  if (res.item.id === itemId) {
+    return onPack
+      ? { code, ok: false, text: `Already on the ${res.unit?.unit_code} of this item` }
+      : {
+          code,
+          ok: true,
+          text: "Already on this item. Saving makes it the primary code.",
+          registered: res.source === "barcode" ? res.barcode_value : undefined,
+        };
+  }
+  const pack = onPack ? `, ${res.unit?.unit_code}` : "";
+  const archived = res.item.is_archived ? " (archived)" : "";
+  return {
+    code,
+    ok: false,
+    text: `Already belongs to SKU ${res.item.sku} (${res.item.name})${pack}${archived}`,
+  };
+}
+
+const SHOP_ITEM_TYPES: readonly ItemType[] = ["goods", "service"];
+
+/** Same rule as the API: brand names match ignoring case and spacing. */
+function brandKey(name: string): string {
+  return name.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+}
+
 export function ItemFormModal({
   open,
   onOpenChange,
   existingItem,
   cloneFromItem,
-  defaultItemType = "component",
+  defaultItemType = "goods",
   initialPrefill,
   onSaved,
 }: ItemFormModalProps) {
   const { hasPermission } = useAuth();
+  // The default counts in every branch without its own level: an existing one is changed only
+  // by people who see all branches (the API answers 403 otherwise).
+  const canEditDefaultLevel = !existingItem || hasPermission("branches:all");
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -154,23 +249,45 @@ export function ItemFormModal({
   const cloneBomAppliedRef = useRef<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [similarSavedNotice, setSimilarSavedNotice] = useState<string | null>(null);
+  const [packUnits, setPackUnits] = useState<PackUnitDraft[]>([]);
+  // null until the user decides; see wholeUnitsOnly.
+  const [wholeUnits, setWholeUnits] = useState<boolean | null>(null);
+  const [barcodeCheck, setBarcodeCheck] = useState<BarcodeCheck | null>(null);
   const [similarAddedCount, setSimilarAddedCount] = useState(0);
   const [specRows, setSpecRows] = useState<Array<{ key: string; value: string }>>([]);
   const [withBom, setWithBom] = useState(false);
   const [bomInStockOnly, setBomInStockOnly] = useState(false);
   const [initialSerials, setInitialSerials] = useState<string[]>([]);
+  const [initialBatches, setInitialBatches] = useState<TypedBatch[]>([newTypedBatch()]);
   const [bomLines, setBomLines] = useState<Array<{ child_item_id: string; quantity_per_unit: string }>>([
     { child_item_id: "", quantity_per_unit: "1" },
   ]);
   const [bomNotes, setBomNotes] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [photoRemoved, setPhotoRemoved] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const canWriteBarcodes = hasPermission("barcodes:write");
+  const canScanBarcodes = hasPermission("barcodes:scan");
   const canReceiveStock = hasPermission("stock:receive");
+  const canReceive = useCanReceive();
   const canWriteBoms = hasPermission("boms:write");
+  // Without costs:read the cost field is hidden and never sent (the API would answer 403).
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
+  // The first price comes with the item; later the head-office price needs prices:manage.
+  const canEditPrice = !existingItem || hasPermission("prices:manage");
+  const startPrice = trimDecimal(existingItem?.selling_price);
   const cloneSource = !existingItem ? (cloneFromItem ?? null) : null;
 
   const categoriesQuery = useQuery({
     queryKey: ["categories"],
     queryFn: () => apiRequest<Category[]>("/categories"),
+    enabled: open,
+  });
+
+  const brandsQuery = useQuery({
+    queryKey: ["brands", "all"],
+    queryFn: () => apiRequest<Brand[]>("/brands?include_inactive=true"),
     enabled: open,
   });
 
@@ -235,22 +352,53 @@ export function ItemFormModal({
       sku: "",
       name: "",
       item_type: defaultItemType,
+      name_bn: "",
       category_id: "",
+      brand_id: "",
+      hs_code: "",
+      vat_rate: "0",
+      status: "active",
       unit_of_measure: "pcs",
       min_stock_threshold: "0",
       unit_cost: "0",
       selling_price: "",
       is_serialized: defaultItemType === "custom_module" || defaultItemType === "finished_device",
+      track_batch: false,
+      track_expiry: false,
       is_recurring: false,
       billing_period_months: "12",
-      qr_barcode_value: "",
+      barcode: "",
+      scale_code: "",
       initial_quantity: "0",
       initial_location_id: "",
     },
   });
 
   const selectedType = watch("item_type");
+  const currentUnit = watch("unit_of_measure");
+  // Until the user decides: as the edited or cloned item, else whole for pcs (as the API does).
+  const sourceItem = existingItem ?? cloneFromItem;
+  const isSerialized = selectedType !== "service" && watch("is_serialized");
+  const canTrackBatches = selectedType === "goods" && !isSerialized;
+  // Switched on the item page later, where the stock that exists is dealt with.
+  const batchFlags = {
+    track_batch: canTrackBatches && watch("track_batch"),
+    track_expiry: canTrackBatches && watch("track_expiry"),
+  };
+  const canReceiveFirst = canReceive(batchFlags);
+  // A serial number is one whole unit.
+  const wholeUnitsOnly =
+    isSerialized ||
+    (wholeUnits ??
+      (sourceItem?.unit_of_measure === currentUnit
+        ? sourceItem.whole_units_only
+        : currentUnit === "pcs"));
   const skuField = register("sku");
+  const barcodeField = register("barcode");
+  const canHaveScaleCode =
+    selectedType !== "service" &&
+    !wholeUnitsOnly &&
+    ["kg", "g", "gm", "gram"].includes(currentUnit.toLowerCase());
 
   useEffect(() => {
     if (existingItem) {
@@ -268,7 +416,7 @@ export function ItemFormModal({
       );
     }
 
-    if (selectedType === "component" || selectedType === "service") {
+    if (["goods", "component", "service"].includes(selectedType)) {
       if (typeChanged) {
         setWithBom(false);
       }
@@ -323,19 +471,26 @@ export function ItemFormModal({
           name: existingItem.name,
           item_type: existingItem.item_type,
           category_id: existingItem.category_id ?? "",
-          brand: existingItem.brand ?? "",
+          name_bn: existingItem.name_bn ?? "",
+          brand_id: existingItem.brand_id ?? "",
+          hs_code: existingItem.hs_code ?? "",
+          vat_rate: String(Number(existingItem.vat_rate)),
+          status: existingItem.status,
           supplier: existingItem.supplier ?? "",
           part_number: existingItem.part_number ?? "",
           unit_of_measure: existingItem.unit_of_measure,
           min_stock_threshold: existingItem.min_stock_threshold,
           unit_cost: existingItem.unit_cost ?? "0",
-          selling_price: existingItem.selling_price ?? "",
+          selling_price: trimDecimal(existingItem.selling_price),
           is_serialized: existingItem.is_serialized,
+          track_batch: existingItem.track_batch,
+          track_expiry: existingItem.track_expiry,
           is_recurring: existingItem.is_recurring ?? false,
           billing_period_months: String(existingItem.billing_period_months ?? 12),
           description: existingItem.description ?? "",
           notes: existingItem.notes ?? "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: existingItem.scale_code ? String(existingItem.scale_code) : "",
           initial_quantity: "0",
           initial_location_id: "",
         });
@@ -350,19 +505,26 @@ export function ItemFormModal({
           name: cloneFromItem.name,
           item_type: cloneFromItem.item_type,
           category_id: cloneFromItem.category_id ?? "",
-          brand: cloneFromItem.brand ?? "",
+          name_bn: cloneFromItem.name_bn ?? "",
+          brand_id: cloneFromItem.brand_id ?? "",
+          hs_code: cloneFromItem.hs_code ?? "",
+          vat_rate: String(Number(cloneFromItem.vat_rate)),
+          status: "active",
           supplier: cloneFromItem.supplier ?? "",
           part_number: "",
           unit_of_measure: cloneFromItem.unit_of_measure,
           min_stock_threshold: cloneFromItem.min_stock_threshold,
           unit_cost: cloneFromItem.unit_cost ?? "0",
-          selling_price: cloneFromItem.selling_price ?? "",
+          selling_price: trimDecimal(cloneFromItem.selling_price),
           is_serialized: cloneFromItem.is_serialized,
+          track_batch: cloneFromItem.track_batch,
+          track_expiry: cloneFromItem.track_expiry,
           is_recurring: cloneFromItem.is_recurring ?? false,
           billing_period_months: String(cloneFromItem.billing_period_months ?? 12),
           description: cloneFromItem.description ?? "",
           notes: cloneFromItem.notes ?? "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: "",
           initial_quantity: "0",
           initial_location_id: "",
         });
@@ -379,7 +541,11 @@ export function ItemFormModal({
           name: initialPrefill?.name ?? "",
           item_type: preType,
           category_id: "",
-          brand: initialPrefill?.brand ?? "",
+          name_bn: "",
+          brand_id: "",
+          hs_code: "",
+          vat_rate: "0",
+          status: "active",
           supplier: initialPrefill?.supplier ?? "",
           part_number: initialPrefill?.part_number ?? "",
           unit_of_measure:
@@ -388,11 +554,14 @@ export function ItemFormModal({
           unit_cost: "0",
           selling_price: "",
           is_serialized: preType === "custom_module" || preType === "finished_device",
+          track_batch: false,
+          track_expiry: false,
           is_recurring: initialPrefill?.is_recurring ?? false,
           billing_period_months: initialPrefill?.billing_period_months ?? "12",
           description: initialPrefill?.description ?? "",
           notes: initialPrefill?.notes ?? "",
-          qr_barcode_value: initialPrefill?.barcodeValue ?? "",
+          barcode: initialPrefill?.barcodeValue ?? "",
+          scale_code: "",
           initial_quantity: initialPrefill?.initial_quantity ?? "0",
           initial_location_id: "",
         });
@@ -415,13 +584,139 @@ export function ItemFormModal({
         }
         setSpecRows(preSpecs);
       }
+      setPackUnits(
+        packUnitDrafts(existingItem?.units ?? cloneFromItem?.units ?? [], !existingItem)
+      );
+      setWholeUnits(null);
+      setBarcodeCheck(null);
       setWithBom(false);
       setBomInStockOnly(false);
       setInitialSerials([]);
+      setInitialBatches([newTypedBatch()]);
       setBomLines([{ child_item_id: "", quantity_per_unit: "1" }]);
       setBomNotes("");
+      setPhotoFile(null);
+      setPhotoRemoved(false);
+      if (photoInputRef.current) photoInputRef.current.value = "";
     }
   }, [open, existingItem, cloneFromItem, defaultItemType, initialPrefill, reset]);
+
+  // A scanned brand name is matched to the brand list once the list has loaded.
+  const scannedBrand = !existingItem && !cloneSource ? (initialPrefill?.brand?.trim() ?? "") : "";
+  const scannedBrandMatch = scannedBrand
+    ? brandsQuery.data?.find((b) => b.is_active && brandKey(b.name) === brandKey(scannedBrand))
+    : undefined;
+  const scannedBrandId = scannedBrandMatch?.id;
+  useEffect(() => {
+    if (open && scannedBrandId && !getValues("brand_id")) setValue("brand_id", scannedBrandId);
+  }, [open, scannedBrandId, getValues, setValue]);
+
+  useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(photoFile);
+    setPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
+
+  /** Tells at once who has the scanned code. */
+  const checkBarcode = async (raw: string): Promise<BarcodeCheck | null> => {
+    const code = raw.trim();
+    if (!code) {
+      setBarcodeCheck(null);
+      return null;
+    }
+    if (barcodeCheck?.code === code) return barcodeCheck;
+    let check: BarcodeCheck;
+    const detected = detectSymbology(code);
+    if (code.length < 2) {
+      check = { code, ok: false, text: "Too short for a barcode" };
+    } else if (detected.badCheckDigit) {
+      check = {
+        code,
+        ok: false,
+        text: "The last digit does not fit, scan again. An old code can be added under Barcodes.",
+      };
+    } else if (!canScanBarcodes) {
+      return null; // The server checks it on saving.
+    } else {
+      try {
+        check = describeOwner(code, await resolveScan(code), existingItem?.id);
+      } catch {
+        return null;
+      }
+    }
+    // Skipped when another code was typed meanwhile.
+    if ((getValues("barcode") ?? "").trim() === code) setBarcodeCheck(check);
+    return check;
+  };
+
+  /** Links the code as the primary one of the base unit; it may be on the item already. */
+  const saveBarcode = async (itemId: string, code: string) => {
+    if (existingItem) {
+      const own = await apiRequest<BarcodeRecord[]>(`/barcodes?item_id=${itemId}`);
+      const wanted = barcodeCheck?.code === code ? barcodeCheck.registered : code;
+      const same = own.find((b) => !b.item_unit_id && b.barcode_value === wanted);
+      if (same) {
+        await apiRequest(`/barcodes/${same.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ is_primary: true }),
+        });
+        return;
+      }
+    }
+    await apiRequest("/barcodes", {
+      method: "POST",
+      body: JSON.stringify({
+        barcode_value: code,
+        // Longer texts (scanned QR data) do not fit in bars.
+        ...(code.length > 32 ? { symbology: "QR" } : {}),
+        entity_type: "item",
+        item_id: itemId,
+        is_primary: true,
+      }),
+    });
+  };
+
+  /** The item is already saved, so a failure is only reported. */
+  const trySaveBarcode = async (itemId: string, raw: string | undefined) => {
+    const code = raw?.trim();
+    if (!code || !canWriteBarcodes) return {};
+    try {
+      await saveBarcode(itemId, code);
+      return { barcodeLinked: code };
+    } catch (err) {
+      return { barcodeError: err instanceof Error ? err.message : "Could not save the barcode" };
+    }
+  };
+
+  /** Saves the chosen photo. The item is already saved, so a failure is only reported. */
+  const savePhoto = async (itemId: string): Promise<string | undefined> => {
+    try {
+      if (photoFile) {
+        const body = new FormData();
+        body.append("file", photoFile);
+        await apiRequest<InventoryItem>(`/items/${itemId}/image`, { method: "PUT", body });
+      } else if (photoRemoved && existingItem?.image_url) {
+        await apiRequest<void>(`/items/${itemId}/image`, { method: "DELETE" });
+      }
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Could not save the photo";
+    }
+  };
+
+  /** Saves the pack units of a saved item; a failure is only reported, like the photo. */
+  const trySavePackUnits = async (itemId: string): Promise<string | undefined> => {
+    try {
+      await savePackUnits(itemId, existingItem?.units ?? [], packUnits);
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Could not save the pack units";
+    }
+  };
 
   useEffect(() => {
     if (!open || !cloneSource || !canWriteBoms) return;
@@ -480,6 +775,12 @@ export function ItemFormModal({
       setSimilarSavedNotice(null);
     },
     mutationFn: async ({ values, keepOpen }) => {
+      if (canWriteBarcodes && values.barcode?.trim()) {
+        const check = await checkBarcode(values.barcode);
+        if (check && !check.ok) throw new Error(`Barcode: ${check.text}`);
+      }
+      const scale_code =
+        canHaveScaleCode && values.scale_code ? Number(values.scale_code) : null;
       const attributes: Record<string, string> = {};
       for (const row of specRows) {
         const cleanKey = normalizeSpecKey(row.key);
@@ -495,13 +796,24 @@ export function ItemFormModal({
           body: JSON.stringify({
             name: values.name,
             category_id: values.category_id || null,
-            brand: values.brand || null,
+            name_bn: values.name_bn || null,
+            brand_id: values.brand_id || null,
+            hs_code: values.hs_code || null,
+            vat_rate: values.vat_rate.trim() || "0",
+            status: values.status,
             supplier: values.supplier || null,
             part_number: values.part_number || null,
             unit_of_measure: values.unit_of_measure,
-            min_stock_threshold: values.min_stock_threshold,
-            unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
-            selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
+            whole_units_only: wholeUnitsOnly,
+            scale_code,
+            ...(canEditDefaultLevel ? { min_stock_threshold: values.min_stock_threshold } : {}),
+            ...(canSeeCosts
+              ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
+              : {}),
+            // Only when changed here: somebody may have changed the price list meanwhile.
+            ...(canEditPrice && (values.selling_price ?? "").trim() !== startPrice
+              ? { selling_price: (values.selling_price ?? "").trim() || null }
+              : {}),
             is_serialized: values.is_serialized,
             is_recurring: existingItem.item_type === "service" ? values.is_recurring : false,
             billing_period_months:
@@ -513,7 +825,18 @@ export function ItemFormModal({
             attributes,
           }),
         });
-        return { item: updated, isNew: false };
+        return {
+          item: updated,
+          isNew: false,
+          photoError: await savePhoto(updated.id),
+          packUnitsError: await trySavePackUnits(updated.id),
+          ...(await trySaveBarcode(updated.id, values.barcode)),
+        };
+      }
+
+      if (canReceiveFirst) {
+        const problem = typedProblem(initialBatches, batchFlags, values.initial_quantity ?? "");
+        if (problem) throw new Error(`Initial stock: ${problem}.`);
       }
 
       const validBomLines = withBom
@@ -541,14 +864,23 @@ export function ItemFormModal({
           name: values.name,
           item_type: values.item_type,
           category_id: values.category_id || null,
-          brand: values.brand || null,
+          name_bn: values.name_bn || null,
+          brand_id: values.brand_id || null,
+          hs_code: values.hs_code || null,
+          vat_rate: values.vat_rate.trim() || "0",
           supplier: values.supplier || null,
           part_number: values.part_number || null,
           unit_of_measure: values.unit_of_measure,
+          whole_units_only: wholeUnitsOnly,
+          scale_code,
           min_stock_threshold: values.min_stock_threshold,
-          unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0",
+          ...(canSeeCosts
+            ? { unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : "0" }
+            : {}),
           selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
           is_serialized: values.is_serialized,
+          track_batch: canTrackBatches && values.track_batch,
+          track_expiry: canTrackBatches && values.track_expiry,
           is_recurring: values.item_type === "service" ? values.is_recurring : false,
           billing_period_months:
             values.item_type === "service" && values.is_recurring
@@ -562,30 +894,15 @@ export function ItemFormModal({
         }),
       });
 
-      let barcodeLinked: string | undefined;
-      let barcodeError: string | undefined;
-      const qrVal = values.qr_barcode_value?.trim();
-      if (qrVal && qrVal.length >= 2 && canWriteBarcodes) {
-        try {
-          await apiRequest("/barcodes", {
-            method: "POST",
-            body: JSON.stringify({
-              barcode_value: qrVal,
-              symbology: "QR",
-              entity_type: "item",
-              item_id: created.id,
-            }),
-          });
-          barcodeLinked = qrVal;
-        } catch (err) {
-          barcodeError = err instanceof Error ? err.message : "Could not link QR barcode";
-        }
-      }
+      const photoError = await savePhoto(created.id);
+      const packUnitsError = await trySavePackUnits(created.id);
+
+      const { barcodeLinked, barcodeError } = await trySaveBarcode(created.id, values.barcode);
 
       let receivedQuantity: string | undefined;
       let receiveError: string | undefined;
       const initQty = Number(values.initial_quantity || "0");
-      if (values.item_type !== "service" && initQty > 0 && canReceiveStock) {
+      if (values.item_type !== "service" && initQty > 0 && canReceiveFirst) {
         try {
           await apiRequest("/inventory/receive", {
             method: "POST",
@@ -593,9 +910,11 @@ export function ItemFormModal({
               item_id: created.id,
               location_id: values.initial_location_id || null,
               quantity: String(values.initial_quantity),
-              unit_cost: values.unit_cost?.trim() ? values.unit_cost.trim() : null,
-              scanned_barcode: barcodeLinked || qrVal || null,
+              unit_cost:
+                canSeeCosts && values.unit_cost?.trim() ? values.unit_cost.trim() : null,
+              scanned_barcode: barcodeLinked ?? null,
               serial_numbers: values.is_serialized ? initialSerials : [],
+              batches: typedBody(initialBatches, batchFlags, String(values.initial_quantity)),
               reason: initialPrefill ? "Initial stock via QR item scan" : "Initial stock",
             }),
           });
@@ -615,6 +934,8 @@ export function ItemFormModal({
         barcodeError,
         receivedQuantity,
         receiveError,
+        photoError,
+        packUnitsError,
         keepOpen,
       };
     },
@@ -622,6 +943,7 @@ export function ItemFormModal({
       const { keepOpen, ...info } = result;
       queryClient.invalidateQueries({ queryKey: ["items"] });
       queryClient.invalidateQueries({ queryKey: ["item"] });
+      queryClient.invalidateQueries({ queryKey: ["variant-groups"] });
       queryClient.invalidateQueries({ queryKey: ["barcodes"] });
       queryClient.invalidateQueries({ queryKey: ["balances"] });
       queryClient.invalidateQueries({ queryKey: ["movements"] });
@@ -637,16 +959,23 @@ export function ItemFormModal({
           ...current,
           sku: "",
           part_number: "",
-          qr_barcode_value: "",
+          barcode: "",
+          scale_code: "",
           initial_quantity: "0",
         });
+        setBarcodeCheck(null);
         setInitialSerials([]);
+        setInitialBatches([newTypedBatch()]);
+        setPhotoFile(null);
+        if (photoInputRef.current) photoInputRef.current.value = "";
         setSimilarAddedCount((prev) => prev + 1);
         const notes: string[] = [];
         if (info.bomLineCount) notes.push(`${info.bomLineCount} BOM line(s)`);
         if (info.receivedQuantity) notes.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
-        if (info.barcodeError) notes.push(`QR note: ${info.barcodeError}`);
+        if (info.barcodeError) notes.push(`Barcode not saved: ${info.barcodeError}`);
         if (info.receiveError) notes.push(`Stock note: ${info.receiveError}`);
+        if (info.photoError) notes.push(`Photo not saved: ${info.photoError}`);
+        if (info.packUnitsError) notes.push(`Pack units not saved: ${info.packUnitsError}`);
         const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
         setSimilarSavedNotice(
           `Saved ${info.item.sku} (${info.item.name})${suffix}. Enter the next Item Code / SKU and Model / Part Number below.`
@@ -668,7 +997,6 @@ export function ItemFormModal({
 
   const isService = selectedType === "service";
   const isRecurring = watch("is_recurring");
-  const currentUnit = watch("unit_of_measure");
   const baseUnits = settingsQuery.data?.allowed_units ?? ["pcs", "m", "kg", "reel", "set"];
   const units = Array.from(
     new Set(
@@ -682,9 +1010,24 @@ export function ItemFormModal({
   );
   const supportsBom =
     !existingItem &&
-    selectedType !== "component" &&
-    selectedType !== "service" &&
+    !["goods", "component", "service"].includes(selectedType) &&
     canWriteBoms;
+
+  // Old item types are only offered while editing, cloning or scanning such an item.
+  const presetType =
+    existingItem?.item_type ??
+    cloneSource?.item_type ??
+    initialPrefill?.item_type ??
+    defaultItemType;
+  const typeOptions = SHOP_ITEM_TYPES.includes(presetType)
+    ? SHOP_ITEM_TYPES
+    : [...SHOP_ITEM_TYPES, presetType];
+  const selectedBrandId = watch("brand_id");
+  const brandOptions = (brandsQuery.data ?? []).filter(
+    (b) => b.is_active || b.id === selectedBrandId
+  );
+  const photoUrl =
+    photoPreview ?? (photoRemoved ? null : (existingItem?.thumb_url ?? null));
 
   return (
     <>
@@ -769,22 +1112,6 @@ export function ItemFormModal({
                   {initialPrefill.rawCode}
                 </Badge>
               </div>
-              {canWriteBarcodes && (
-                <div className="space-y-1">
-                  <Label htmlFor="qr_barcode_value" className="text-xs">
-                    QR / Barcode Value to Link (optional, editable)
-                  </Label>
-                  <Input
-                    id="qr_barcode_value"
-                    className="h-8 font-mono text-xs"
-                    placeholder="Leave blank to use SKU only, or keep code to auto-link QR"
-                    {...register("qr_barcode_value")}
-                  />
-                  {errors.qr_barcode_value && (
-                    <p className="text-xs text-destructive">{errors.qr_barcode_value.message}</p>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
@@ -813,11 +1140,11 @@ export function ItemFormModal({
                 disabled={Boolean(existingItem)}
                 {...register("item_type")}
               >
-                <option value="component">Individual Component / Part</option>
-                <option value="factory_module">Factory-Made Module</option>
-                <option value="custom_module">Custom-Made Module</option>
-                <option value="finished_device">Finished Machine</option>
-                <option value="service">Service (Domain, Software, Support)</option>
+                {typeOptions.map((type) => (
+                  <option key={type} value={type}>
+                    {formatItemType(type)}
+                  </option>
+                ))}
               </Select>
             </div>
           </div>
@@ -829,6 +1156,13 @@ export function ItemFormModal({
               {errors.name && <p className="text-xs text-destructive">{errors.name.message}</p>}
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="name_bn">Name (Bangla)</Label>
+              <Input id="name_bn" lang="bn" {...register("name_bn")} />
+              {errors.name_bn && (
+                <p className="text-xs text-destructive">{errors.name_bn.message}</p>
+              )}
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="category_id">Category</Label>
               <CategorySelectField
                 id="category_id"
@@ -837,6 +1171,16 @@ export function ItemFormModal({
                 categories={categoriesQuery.data ?? []}
               />
             </div>
+            {existingItem && (
+              <div className="space-y-1.5">
+                <Label htmlFor="status">Status</Label>
+                <Select id="status" {...register("status")}>
+                  <option value="active">Active</option>
+                  <option value="discontinued">Discontinued (sell, but do not order)</option>
+                  <option value="archived">Archived (hidden)</option>
+                </Select>
+              </div>
+            )}
           </div>
 
           {supportsBom && withBom && (
@@ -865,10 +1209,12 @@ export function ItemFormModal({
                     />
                     In-Stock Only
                   </label>
-                  <Badge variant="outline" className="font-mono text-xs">
-                    Est. BOM Cost: {formatCurrency(estimatedBomCost, symbol)}
-                  </Badge>
-                  {estimatedBomCost > 0 && (
+                  {canSeeCosts && (
+                    <Badge variant="outline" className="font-mono text-xs">
+                      Est. BOM Cost: {formatCurrency(estimatedBomCost, symbol)}
+                    </Badge>
+                  )}
+                  {canSeeCosts && estimatedBomCost > 0 && (
                     <Button
                       type="button"
                       variant="outline"
@@ -920,8 +1266,8 @@ export function ItemFormModal({
                         {rowCandidates.map((it) => (
                           <option key={it.id} value={it.id}>
                             [{formatItemType(it.item_type)}] {it.sku} — {it.name} (Avail:{" "}
-                            {formatNumber(it.total_available)} {it.unit_of_measure} |{" "}
-                            {formatCurrency(it.unit_cost, symbol)})
+                            {formatNumber(it.total_available)} {it.unit_of_measure}
+                            {canSeeCosts && ` | ${formatCurrency(it.unit_cost, symbol)}`})
                           </option>
                         ))}
                       </ItemQuickAddSelect>
@@ -995,20 +1341,19 @@ export function ItemFormModal({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
-              <Label htmlFor="brand">
-                {isService ? "Service Platform / Brand" : "Brand / Manufacturer"}
-              </Label>
-              <Input
-                id="brand"
-                list="qistarah-brand-suggestions"
-                placeholder={isService ? "e.g. Cloudflare, AWS, Custom" : "Enter brand or manufacturer"}
-                {...register("brand")}
+              <Label htmlFor="brand_id">Brand</Label>
+              <BrandSelectField
+                id="brand_id"
+                value={selectedBrandId}
+                onChange={(val) => setValue("brand_id", val, { shouldDirty: true })}
+                brands={brandOptions}
+                suggestedName={scannedBrandMatch ? "" : scannedBrand}
               />
-              <datalist id="qistarah-brand-suggestions">
-                {(suggestionsQuery.data?.brands ?? []).map((b) => (
-                  <option key={b} value={b} />
-                ))}
-              </datalist>
+              {scannedBrand && brandsQuery.data && !scannedBrandMatch && !selectedBrandId && (
+                <p className="text-xs text-muted-foreground">
+                  Scanned brand &quot;{scannedBrand}&quot; is not in the list.
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="supplier">{isService ? "Provider / Vendor" : "Supplier"}</Label>
@@ -1056,8 +1401,21 @@ export function ItemFormModal({
             {!isService && (
               <>
                 <div className="space-y-1.5">
-                  <Label htmlFor="min_stock_threshold">Min Stock Alert</Label>
-                  <Input id="min_stock_threshold" type="number" min="0" step="any" {...register("min_stock_threshold")} />
+                  <Label htmlFor="min_stock_threshold">Default reorder level (all branches)</Label>
+                  <Input
+                    id="min_stock_threshold"
+                    type="number"
+                    min="0"
+                    step="any"
+                    readOnly={!canEditDefaultLevel}
+                    title={
+                      canEditDefaultLevel
+                        ? "A branch can have its own level on the item page"
+                        : "Only people who see all branches can change this. Set the level of your branch on the item page."
+                    }
+                    className={canEditDefaultLevel ? undefined : "bg-muted text-muted-foreground"}
+                    {...register("min_stock_threshold")}
+                  />
                 </div>
                 <div className="flex items-end pb-2">
                   <label className="flex items-center gap-2 text-sm font-medium">
@@ -1074,30 +1432,139 @@ export function ItemFormModal({
                     Individually Serialized
                   </label>
                 </div>
+                {canTrackBatches && (
+                  <div className="space-y-1 self-end pb-2 text-sm">
+                    <div className="flex flex-wrap gap-4 font-medium">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input"
+                          disabled={Boolean(existingItem)}
+                          {...register("track_batch")}
+                        />
+                        Batch numbers
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input"
+                          disabled={Boolean(existingItem)}
+                          {...register("track_expiry")}
+                        />
+                        Expiry dates
+                      </label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {existingItem
+                        ? "Change this on the item page, under Batch tracking."
+                        : "Every delivery then needs them. Expired goods are not sold."}
+                    </p>
+                  </div>
+                )}
               </>
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="unit_cost">
-                {isService ? "Service Cost (optional)" : "Unit Cost (Avg / Standard)"}
-              </Label>
-              <Input
-                id="unit_cost"
-                type="number"
-                min="0"
-                step="any"
-                placeholder="0.00"
-                {...register("unit_cost")}
-              />
-              {errors.unit_cost && (
-                <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
+          {(canWriteBarcodes || canHaveScaleCode) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {canWriteBarcodes && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="barcode">Barcode (scan to set primary)</Label>
+                  <Input
+                    id="barcode"
+                    autoComplete="off"
+                    className="font-mono"
+                    {...barcodeField}
+                    onBlur={(e) => {
+                      void barcodeField.onBlur(e);
+                      void checkBarcode(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      // The scanner sends Enter: check the code, do not save the item.
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void checkBarcode(e.currentTarget.value);
+                      }
+                    }}
+                  />
+                  {errors.barcode ? (
+                    <p className="text-xs text-destructive">{errors.barcode.message}</p>
+                  ) : (
+                    barcodeCheck &&
+                    barcodeCheck.code === (watch("barcode") ?? "").trim() && (
+                      <p
+                        role="status"
+                        className={`text-xs ${
+                          barcodeCheck.ok ? "text-muted-foreground" : "text-destructive"
+                        }`}
+                      >
+                        {barcodeCheck.text}
+                      </p>
+                    )
+                  )}
+                </div>
+              )}
+              {canHaveScaleCode && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="scale_code">Scale code</Label>
+                  <Input
+                    id="scale_code"
+                    inputMode="numeric"
+                    placeholder="Number of this item on the scale"
+                    {...register("scale_code")}
+                  />
+                  {errors.scale_code && (
+                    <p className="text-xs text-destructive">{errors.scale_code.message}</p>
+                  )}
+                </div>
               )}
             </div>
+          )}
+
+          {!isService && (
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-input"
+                checked={wholeUnitsOnly}
+                disabled={isSerialized}
+                onChange={(e) => setWholeUnits(e.target.checked)}
+              />
+              Whole units only (no half {currentUnit})
+            </label>
+          )}
+
+          <PackUnitsEditor
+            baseUnit={currentUnit}
+            suggestions={[...new Set(["carton", "box", "dozen", "pack", ...units])]}
+            rows={packUnits}
+            onChange={setPackUnits}
+          />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {canSeeCosts && (
+              <div className="space-y-1.5">
+                <Label htmlFor="unit_cost">
+                  {isService ? "Service Cost (optional)" : "Unit Cost (Avg / Standard)"}
+                </Label>
+                <Input
+                  id="unit_cost"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="0.00"
+                  {...register("unit_cost")}
+                />
+                {errors.unit_cost && (
+                  <p className="text-xs text-destructive">{errors.unit_cost.message}</p>
+                )}
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="selling_price">
-                {isService ? "Service Price / Rate (optional)" : "Selling Price (optional)"}
+                {isService
+                  ? "Service Price / Rate, incl. VAT (optional)"
+                  : "Retail Price, incl. VAT (optional)"}
               </Label>
               <Input
                 id="selling_price"
@@ -1105,12 +1572,87 @@ export function ItemFormModal({
                 min="0"
                 step="any"
                 placeholder="0.00"
+                readOnly={!canEditPrice}
+                className={canEditPrice ? undefined : "bg-muted"}
                 {...register("selling_price")}
               />
+              {existingItem && (
+                <p className="text-xs text-muted-foreground">
+                  {canEditPrice
+                    ? "Head-office price from today. More prices: Price List."
+                    : "Only head office can change this. Branch prices: Price List."}
+                </p>
+              )}
               {errors.selling_price && (
                 <p className="text-xs text-destructive">{errors.selling_price.message}</p>
               )}
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="vat_rate">VAT %</Label>
+              <Input
+                id="vat_rate"
+                type="number"
+                min="0"
+                max="100"
+                step="any"
+                {...register("vat_rate")}
+              />
+              {errors.vat_rate ? (
+                <p className="text-xs text-destructive">{errors.vat_rate.message}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Saved for later. Not added to bills yet.
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="hs_code">HS code</Label>
+              <Input id="hs_code" className="font-mono" {...register("hs_code")} />
+              {errors.hs_code && (
+                <p className="text-xs text-destructive">{errors.hs_code.message}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 rounded-md border p-3">
+            {photoUrl ? (
+              <img
+                src={photoUrl}
+                alt="Item photo"
+                className="h-16 w-16 shrink-0 rounded border bg-background object-contain"
+              />
+            ) : (
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded border bg-muted/40 text-muted-foreground/50">
+                <ImageOff className="h-5 w-5" />
+              </span>
+            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Label htmlFor="photo">Photo</Label>
+              <Input
+                id="photo"
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            {photoUrl && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  if (photoFile) {
+                    setPhotoFile(null);
+                    if (photoInputRef.current) photoInputRef.current.value = "";
+                  } else {
+                    setPhotoRemoved(true);
+                  }
+                }}
+              >
+                Remove
+              </Button>
+            )}
           </div>
 
           {isService && (
@@ -1336,7 +1878,13 @@ export function ItemFormModal({
             </div>
           </div>
 
-          {!existingItem && canReceiveStock && !isService && (
+          {!existingItem && canReceiveStock && !canReceiveFirst && !isService && (
+            <p className="text-xs text-muted-foreground">
+              Receive the first stock of an item with batches or expiry dates against a purchase
+              order, or ask a manager.
+            </p>
+          )}
+          {!existingItem && canReceiveFirst && !isService && (
             <div className="space-y-3 rounded-md border p-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -1366,6 +1914,15 @@ export function ItemFormModal({
                   />
                 </div>
               </div>
+              {tracksBatches(batchFlags) && Number(watch("initial_quantity")) > 0 && (
+                <BatchEntry
+                  rows={initialBatches}
+                  flags={batchFlags}
+                  quantity={watch("initial_quantity") ?? ""}
+                  unit={currentUnit}
+                  onChange={setInitialBatches}
+                />
+              )}
               {watch("is_serialized") && (
                 <SerialInputList
                   serials={initialSerials}

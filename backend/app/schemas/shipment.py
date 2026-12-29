@@ -60,7 +60,10 @@ class RecipientCreateRequest(BaseModel):
     tax_number: str | None = Field(default=None, max_length=64)
     payment_terms_days: int = Field(default=30, ge=0, le=3650)
     credit_limit: Decimal | None = Field(default=None, ge=Decimal("0"))
-    default_currency: str = Field(default="USD", min_length=2, max_length=8)
+    # Left out: the system currency.
+    default_currency: str | None = Field(default=None, min_length=2, max_length=8)
+    # Price group; None = retail. Needs prices:manage.
+    price_tier_id: uuid.UUID | None = None
     notes: str | None = Field(default=None, max_length=1000)
     initial_address: RecipientAddressCreateRequest | None = None
 
@@ -76,6 +79,7 @@ class RecipientUpdateRequest(BaseModel):
     payment_terms_days: int | None = Field(default=None, ge=0, le=3650)
     credit_limit: Decimal | None = Field(default=None, ge=Decimal("0"))
     default_currency: str | None = Field(default=None, min_length=2, max_length=8)
+    price_tier_id: uuid.UUID | None = None
     notes: str | None = Field(default=None, max_length=1000)
     is_archived: bool | None = None
 
@@ -93,7 +97,8 @@ class RecipientOut(BaseModel):
     tax_number: str | None = None
     payment_terms_days: int = 30
     credit_limit: Decimal | None = None
-    default_currency: str = "USD"
+    default_currency: str = "BDT"
+    price_tier_id: uuid.UUID | None = None
     notes: str | None
     is_archived: bool
     created_at: datetime
@@ -309,6 +314,8 @@ class ShipmentScanResolveResponse(BaseModel):
     is_serialized: bool | None = None
     serial_number: str | None = None
     available_quantity: Decimal | None = None
+    # Base units one scan stands for: 12 for a carton of 12, the weight on a scale label.
+    quantity: Decimal | None = None
     shipment: ShipmentDetailOut | None = None
 
 

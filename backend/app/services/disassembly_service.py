@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
+    SIMPLE_PRODUCT_TYPES,
     ItemType,
     MovementReferenceType,
     MovementType,
@@ -40,6 +41,7 @@ from app.services.catalogue_service import get_default_location
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     unwind_weighted_average_cost,
@@ -60,8 +62,13 @@ def execute_disassembly(
     source_item = db.get(InventoryItem, payload.source_item_id)
     if source_item is None:
         raise NotFoundError("Source inventory item not found")
-    if source_item.item_type in {ItemType.COMPONENT.value, ItemType.SERVICE.value}:
-        raise ValidationDomainError("Individual components and services cannot be disassembled")
+    if (
+        source_item.item_type in SIMPLE_PRODUCT_TYPES
+        or source_item.item_type == ItemType.SERVICE.value
+    ):
+        raise ValidationDomainError(
+            "Goods, individual components and services cannot be disassembled"
+        )
 
     location = (
         get_default_location(db)
@@ -111,6 +118,7 @@ def execute_disassembly(
         locked_balances[iid] = lock_or_create_balance(
             db, item_id=iid, location_id=location.id
         )
+    lock_item_costs(db, touched_item_ids)
 
     dis_code = next_sequence_codes(db, prefix="QST-DIS", count=1)[0]
 
@@ -396,6 +404,7 @@ def reverse_assembly_batch(
     )
     for iid in item_ids:
         lock_or_create_balance(db, item_id=iid, location_id=batch.location_id)
+    lock_item_costs(db, item_ids)
 
     # Deduct output quantity via reversal movement and unwind weighted-average cost
     rev_out_unit_cost = (

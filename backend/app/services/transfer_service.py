@@ -1,6 +1,7 @@
 """Inter-warehouse stock transfer service: Dispatch -> In-Transit (1210) -> Receive / Shortfall."""
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -9,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.batches import Part, plain, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
@@ -33,6 +35,7 @@ from app.models.transfer import (
     StockTransferReceiptLine,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.transfer import (
     InTransitQtyDiscrepancy,
     StockTransferCancelRequest,
@@ -46,6 +49,7 @@ from app.schemas.transfer import (
     TransferDestinationOut,
     TransferReconciliationOut,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
@@ -62,15 +66,16 @@ from app.services.inventory_service import (
     apply_stock_movement,
     ensure_stock_tracked_item,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     normalize_serial_list,
     pick_in_stock_serials_for_location,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import hold_items, quantity_out, resolve_quantity, snapshot_of
 
 
 def utcnow() -> datetime:
@@ -166,6 +171,58 @@ def _load_transfer(db: Session, transfer_id: uuid.UUID) -> StockTransfer:
     return transfer
 
 
+def _open_batches(
+    db: Session, lines: Iterable[StockTransferLine]
+) -> dict[uuid.UUID, list[Part]]:
+    """Dispatched and not received, per line of goods with batches."""
+    by_line = {ln.id: ln.dispatch_movement_id for ln in lines if ln.dispatch_movement_id}
+    receipts = db.execute(
+        select(
+            StockTransferReceiptLine.transfer_line_id, StockTransferReceiptLine.stock_movement_id
+        ).where(StockTransferReceiptLine.transfer_line_id.in_(by_line))
+    ).all()
+    parts = batch_service.parts_of_movements(
+        db, [*by_line.values(), *(r.stock_movement_id for r in receipts)]
+    )
+    received: dict[uuid.UUID, list[Part]] = {}
+    for r in receipts:
+        received.setdefault(r.transfer_line_id, []).extend(parts.get(r.stock_movement_id, []))
+    return {
+        line_id: [
+            Part(b, q)
+            for b, q in remaining(parts[movement_id], received.get(line_id, [])).items()
+        ]
+        for line_id, movement_id in by_line.items()
+        if movement_id in parts
+    }
+
+
+def _transfer_batches(
+    db: Session, transfer: StockTransfer
+) -> tuple[dict[Any, list[BatchQuantityOut]], dict[Any, list[BatchQuantityOut]]]:
+    """Batches of the lines and receipt lines (by their id), and what is still open per line."""
+    movements = {
+        ln.id: ln.dispatch_movement_id for ln in transfer.lines if ln.dispatch_movement_id
+    } | {
+        rl.id: rl.stock_movement_id
+        for rec in transfer.receipts
+        for rl in rec.lines
+        if rl.stock_movement_id
+    }
+    moved = batch_service.parts_of_movements(db, movements.values())
+    parts = {
+        ln.id: batch_service.from_json(ln.batch_choices)
+        for ln in transfer.lines
+        if ln.dispatch_movement_id is None
+    } | {key: moved.get(movement_id) for key, movement_id in movements.items()}
+    left = (
+        {}
+        if transfer.status == StockTransferStatus.CANCELLED.value
+        else _open_batches(db, transfer.lines)
+    )
+    return batch_service.describe(db, parts), batch_service.describe(db, left)
+
+
 def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
     loc_ids = {transfer.source_location_id, transfer.dest_location_id}
     locs = {
@@ -215,6 +272,7 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
         for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()
     }
 
+    batches, batches_open = _transfer_batches(db, transfer)
     lines_out: list[StockTransferLineOut] = []
     for ln in transfer.lines:
         item = items.get(ln.item_id)
@@ -235,6 +293,7 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                 quantity_received=ln.quantity_received,
                 quantity_shortfall=ln.quantity_shortfall,
                 quantity_remaining=remaining,
+                entry=quantity_out(ln),
                 unit_cost=ln.unit_cost,
                 line_dispatched_value=quantize_money(
                     ln.quantity_dispatched * ln.unit_cost
@@ -243,6 +302,9 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                 dispatched_serials=list(ln.dispatched_serials or []),
                 received_serials=list(ln.received_serials or []),
                 shortfall_serials=list(ln.shortfall_serials or []),
+                tracks_batches=item.tracks_batches if item else False,
+                batches=batches.get(ln.id, []),
+                batches_remaining=batches_open.get(ln.id, []),
                 dispatch_movement_id=ln.dispatch_movement_id,
             )
         )
@@ -259,9 +321,12 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                     item_id=rl.item_id,
                     item_sku=item.sku if item else "",
                     item_name=item.name if item else "",
+                    unit_of_measure=item.unit_of_measure if item else "",
                     quantity_received=rl.quantity_received,
+                    entry=quantity_out(rl),
                     unit_cost=rl.unit_cost,
                     received_serials=list(rl.received_serials or []),
+                    batches=batches.get(rl.id, []),
                     stock_movement_id=rl.stock_movement_id,
                 )
             )
@@ -411,6 +476,7 @@ def create_transfer(
 
     seen_items: set[uuid.UUID] = set()
     lines_to_create: list[StockTransferLine] = []
+    hold_items(db, (ln_in.item_id for ln_in in payload.lines))
     for ln_in in payload.lines:
         if ln_in.item_id in seen_items:
             raise ValidationDomainError(
@@ -426,7 +492,8 @@ def create_transfer(
                 f"Archived item '{item.sku}' cannot be transferred"
             )
         ensure_stock_tracked_item(item, "stock transfer")
-        validate_quantity_for_item(item, ln_in.quantity)
+        entered = resolve_quantity(db, item, quantity=ln_in.quantity, entry=ln_in.entry)
+        quantity = entered.quantity
 
         cleaned_serials: list[str] = []
         if item.is_serialized:
@@ -435,7 +502,7 @@ def create_transfer(
                     db,
                     item=item,
                     location=source_loc,
-                    quantity=ln_in.quantity,
+                    quantity=quantity,
                     requested_serials=ln_in.serial_numbers,
                 )
                 cleaned_serials = [su.serial_number for su in picked]
@@ -451,18 +518,22 @@ def create_transfer(
             )
         )
         available = (bal.quantity_on_hand - bal.quantity_reserved) if bal else Decimal("0")
-        if available < ln_in.quantity:
+        if available < quantity:
             raise ConflictError(
                 f"Insufficient available stock for '{item.sku}' at '{source_loc.code}': "
-                f"available {available}, requested {ln_in.quantity}"
+                f"available {available}, requested {quantity}"
             )
 
         lines_to_create.append(
             StockTransferLine(
                 item_id=item.id,
-                quantity_requested=ln_in.quantity,
+                quantity_requested=quantity,
+                **entered.columns(),
                 unit_cost=get_warehouse_unit_cost(db, item=item, location_id=source_loc.id),
                 requested_serials=cleaned_serials,
+                batch_choices=batch_service.to_json(
+                    batch_service.chosen_parts(db, item, ln_in.batches, entered)
+                ),
             )
         )
 
@@ -558,6 +629,22 @@ def _dispatch_transfer_tx(
             bal = lock_or_create_balance(db, item_id=line.item_id, location_id=lid)
             if lid == dest_loc.id:
                 dest_balances[line.item_id] = bal
+    lock_item_costs(db, (line.item_id for line in lines))
+    demands = []
+    for line in lines:
+        item = db.get(InventoryItem, line.item_id)
+        if item is None:
+            raise NotFoundError("Referenced item no longer exists")
+        demands.append(
+            batch_service.Demand(
+                key=line.id,
+                item=item,
+                quantity=line.quantity_requested,
+                chosen=batch_service.from_json(line.batch_choices),
+                expired=batch_service.Expired.CHOSEN,
+            )
+        )
+    batches = batch_service.plan_out(db, location_id=source_loc.id, demands=demands)
 
     total_dispatched_val = Decimal("0")
     je_lines: list[JournalLineInput] = []
@@ -593,6 +680,7 @@ def _dispatch_transfer_tx(
             total_cost=quantize_cost(-qty_disp * src_unit_cost),
             reason=f"Transfer dispatch {transfer.transfer_number} -> {dest_loc.code}",
             lock_already_held=True,
+            batches=batches.get(line.id),
         )
         db.flush()
         created_movements.append(out_mov)
@@ -820,12 +908,15 @@ def receive_transfer(
                 f"'{transfer.transfer_number}'"
             )
 
+    hold_items(db, (lines_by_id[rl_in.transfer_line_id].item_id for rl_in in sorted_req_lines))
     dest_balances: dict[uuid.UUID, InventoryBalance] = {}
     for rl_in in sorted_req_lines:
         ln = lines_by_id[rl_in.transfer_line_id]
         dest_balances[ln.item_id] = lock_or_create_balance(
             db, item_id=ln.item_id, location_id=dest_loc.id
         )
+    lock_item_costs(db, dest_balances)
+    open_batches = _open_batches(db, lines_by_id.values())
 
     receipt_number = next_sequence_codes(db, prefix="QST-XFR-RCV", count=1, width=5)[0]
     receipt_date = payload.received_date or utcnow().date()
@@ -842,6 +933,8 @@ def receive_transfer(
     je_lines: list[JournalLineInput] = []
     created_movements: list[StockMovement] = []
     receipt_value = Decimal("0")
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
 
     for rl_in in sorted_req_lines:
         ln = lines_by_id[rl_in.transfer_line_id]
@@ -849,13 +942,20 @@ def receive_transfer(
         if item is None:
             raise NotFoundError("Referenced item no longer exists")
 
-        validate_quantity_for_item(item, rl_in.quantity_received)
+        entered = resolve_quantity(
+            db,
+            item,
+            quantity=rl_in.quantity_received,
+            entry=rl_in.entry,
+            sources=(snapshot_of(ln),),
+        )
+        quantity = entered.quantity
         remaining_qty = (
             ln.quantity_dispatched - ln.quantity_received - ln.quantity_shortfall
         )
-        if rl_in.quantity_received > remaining_qty:
+        if quantity > remaining_qty:
             raise ConflictError(
-                f"Cannot receive {rl_in.quantity_received} of '{item.sku}'; "
+                f"Cannot receive {quantity} of '{item.sku}'; "
                 f"only {remaining_qty} remaining in transit"
             )
 
@@ -864,7 +964,7 @@ def receive_transfer(
             already_handled = set(ln.received_serials or []) | set(ln.shortfall_serials or [])
             eligible = [sn for sn in (ln.dispatched_serials or []) if sn not in already_handled]
             req_sns = normalize_serial_list(rl_in.serial_numbers)
-            expected = int(rl_in.quantity_received)
+            expected = int(quantity)
             if req_sns:
                 if len(req_sns) != expected:
                     raise ValidationDomainError(
@@ -913,19 +1013,44 @@ def receive_transfer(
                 f"Item '{item.sku}' is not individually serialized and cannot accept serial numbers"
             )
 
+        chosen = batch_service.chosen_parts(db, item, rl_in.batches, entered)
+        batches: list[Part] | None = None
+        if ln.id in open_batches and item.tracks_batches:
+            batches = batch_service.pick_from_line(
+                db,
+                item,
+                {part.batch_id: part.quantity for part in open_batches[ln.id]},
+                quantity,
+                chosen,
+                what="on the way on this transfer",
+            )
+
         dest_bal = dest_balances[ln.item_id]
-        if dest_bal.quantity_in_transit < rl_in.quantity_received:
+        if dest_bal.quantity_in_transit < quantity:
             raise ConflictError(
                 f"In-transit balance ({dest_bal.quantity_in_transit}) is lower than "
-                f"received quantity ({rl_in.quantity_received}) for '{item.sku}'"
+                f"received quantity ({quantity}) for '{item.sku}'"
             )
-        dest_bal.quantity_in_transit -= rl_in.quantity_received
+        dest_bal.quantity_in_transit -= quantity
+
+        # Ensure full exact depletion of 1210 when finishing a line with no shortfall.
+        line_full_val = quantize_money(ln.quantity_dispatched * ln.unit_cost)
+        if (
+            ln.quantity_received + quantity + ln.quantity_shortfall == ln.quantity_dispatched
+            and ln.quantity_shortfall == Decimal("0")
+        ):
+            line_val = max(
+                Decimal("0"),
+                line_full_val - quantize_money(ln.quantity_received * ln.unit_cost),
+            )
+        else:
+            line_val = quantize_money(quantity * ln.unit_cost)
 
         # Recalculate destination warehouse moving WAC BEFORE adding received qty.
         update_weighted_average_cost(
             db,
             item=item,
-            added_qty=rl_in.quantity_received,
+            added_qty=quantity,
             incoming_unit_cost=ln.unit_cost,
             location_id=dest_loc.id,
         )
@@ -933,7 +1058,7 @@ def receive_transfer(
             db,
             item=item,
             location_id=dest_loc.id,
-            quantity_delta=rl_in.quantity_received,
+            quantity_delta=quantity,
             movement_type=MovementType.TRANSFER_IN,
             performed_by=actor_id,
             source_location_id=source_loc.id,
@@ -941,42 +1066,31 @@ def receive_transfer(
             reference_type=MovementReferenceType.TRANSFER,
             reference_id=transfer.transfer_number,
             unit_cost=ln.unit_cost,
-            total_cost=quantize_cost(rl_in.quantity_received * ln.unit_cost),
+            total_cost=line_val,
             reason=(
                 f"Transfer receipt {receipt_number} "
                 f"({transfer.transfer_number}) <- {source_loc.code}"
             ),
             lock_already_held=True,
+            settlement_lines=settlement_lines,
+            batches=batches,
         )
         db.flush()
         created_movements.append(in_mov)
-        ln.quantity_received += rl_in.quantity_received
+        ln.quantity_received += quantity
 
         db.add(
             StockTransferReceiptLine(
                 receipt_id=receipt.id,
                 transfer_line_id=ln.id,
                 item_id=ln.item_id,
-                quantity_received=rl_in.quantity_received,
+                quantity_received=quantity,
+                **entered.columns(),
                 unit_cost=ln.unit_cost,
                 received_serials=recv_sns,
                 stock_movement_id=in_mov.id,
             )
         )
-
-        # Ensure full exact depletion of 1210 when finishing a line with no shortfall.
-        line_full_val = quantize_money(ln.quantity_dispatched * ln.unit_cost)
-        prior_recv_qty = ln.quantity_received - rl_in.quantity_received
-        if (
-            ln.quantity_received + ln.quantity_shortfall == ln.quantity_dispatched
-            and ln.quantity_shortfall == Decimal("0")
-        ):
-            line_val = max(
-                Decimal("0"),
-                line_full_val - quantize_money(prior_recv_qty * ln.unit_cost),
-            )
-        else:
-            line_val = quantize_money(rl_in.quantity_received * ln.unit_cost)
 
         if line_val > Decimal("0"):
             dest_inv_acc_id = (
@@ -996,7 +1110,7 @@ def receive_transfer(
                     description=(
                         f"{receipt_number} ({transfer.transfer_number}) "
                         f"received at {dest_loc.code}: "
-                        f"{rl_in.quantity_received} {item.sku}"
+                        f"{quantity} {item.sku}"
                     ),
                 )
             )
@@ -1045,6 +1159,7 @@ def receive_transfer(
             )
         )
 
+    je_lines.extend(settlement_lines)
     if je_lines:
         je = create_and_post_journal_entry(
             db,
@@ -1184,6 +1299,7 @@ def close_shortfall(
         ln.item_id: lock_or_create_balance(db, item_id=ln.item_id, location_id=dest_loc.id)
         for ln in open_lines
     }
+    lost_batches = batch_service.describe(db, _open_batches(db, open_lines))
 
     je_lines: list[JournalLineInput] = []
     shortfall_summary: list[dict[str, str]] = []
@@ -1276,6 +1392,9 @@ def close_shortfall(
                 "shortfall_qty": str(rem_qty),
                 "shortfall_value": str(short_val),
                 "shortfall_serials": ",".join(short_sns),
+                "shortfall_batches": ", ".join(
+                    f"{b.batch_no}: {plain(b.quantity)}" for b in lost_batches.get(ln.id, [])
+                ),
             }
         )
 
@@ -1436,45 +1555,11 @@ def cancel_transfer(
             bal = lock_or_create_balance(db, item_id=ln.item_id, location_id=lid)
             if lid == dest_loc.id:
                 dest_balances[ln.item_id] = bal
+    lock_item_costs(db, (ln.item_id for ln in lines))
 
-    rev_je_id: uuid.UUID | None = None
-    if transfer.dispatch_journal_entry_id is not None:
-        orig_je = db.scalar(
-            select(JournalEntry)
-            .options(joinedload(JournalEntry.lines))
-            .where(JournalEntry.id == transfer.dispatch_journal_entry_id)
-        )
-        if orig_je is not None and orig_je.status == JournalStatus.POSTED.value:
-            rev_je = create_and_post_journal_entry(
-                db,
-                entry_date=utcnow().date(),
-                memo=f"Cancel & Return Transfer {transfer.transfer_number}: {reason}",
-                lines=[
-                    JournalLineInput(
-                        account_id=jln.account_id,
-                        debit=jln.credit,
-                        credit=jln.debit,
-                        location_id=jln.location_id,
-                        item_id=jln.item_id,
-                        branch_id=jln.branch_id,
-                        description=(
-                            f"Cancel {transfer.transfer_number}: {jln.description or ''}"
-                        ).strip(),
-                    )
-                    for jln in orig_je.lines
-                ],
-                source_type=JournalSourceType.REVERSAL,
-                source_id=str(transfer.id),
-                source_reference=transfer.transfer_number,
-                reversed_entry_id=orig_je.id,
-                actor_id=actor_id,
-                branch_id=orig_je.branch_id,
-                commit=False,
-            )
-            orig_je.status = JournalStatus.REVERSED.value
-            rev_je_id = rev_je.id
-            transfer.cancel_journal_entry_id = rev_je.id
-
+    # Stock first: a cost difference (source stock below zero) goes into the same journal.
+    settlement_lines: list[JournalLineInput] = []
+    returned: list[StockMovement] = []
     for ln in lines:
         item = db.get(InventoryItem, ln.item_id)
         if item is None:
@@ -1494,7 +1579,7 @@ def cancel_transfer(
             incoming_unit_cost=ln.unit_cost,
             location_id=source_loc.id,
         )
-        apply_stock_movement(
+        movement = apply_stock_movement(
             db,
             item=item,
             location_id=source_loc.id,
@@ -1512,10 +1597,11 @@ def cancel_transfer(
             reversed_movement_id=ln.dispatch_movement_id,
             unit_cost=ln.unit_cost,
             total_cost=quantize_cost(ln.quantity_dispatched * ln.unit_cost),
-            journal_entry_id=rev_je_id,
             reason=f"Cancelled in-transit transfer {transfer.transfer_number}: {reason}",
             lock_already_held=True,
+            settlement_lines=settlement_lines,
         )
+        returned.append(movement)
 
         if item.is_serialized and ln.dispatched_serials:
             su_rows = list(
@@ -1540,6 +1626,55 @@ def cancel_transfer(
                     f"Returned to {source_loc.code} from cancelled "
                     f"{transfer.transfer_number}"
                 )
+
+    orig_je: JournalEntry | None = None
+    if transfer.dispatch_journal_entry_id is not None:
+        orig_je = db.scalar(
+            select(JournalEntry)
+            .options(joinedload(JournalEntry.lines))
+            .where(JournalEntry.id == transfer.dispatch_journal_entry_id)
+        )
+        if orig_je is not None and orig_je.status != JournalStatus.POSTED.value:
+            orig_je = None
+    rev_lines = [
+        JournalLineInput(
+            account_id=jln.account_id,
+            debit=jln.credit,
+            credit=jln.debit,
+            location_id=jln.location_id,
+            item_id=jln.item_id,
+            branch_id=jln.branch_id,
+            description=f"Cancel {transfer.transfer_number}: {jln.description or ''}".strip(),
+        )
+        for jln in (orig_je.lines if orig_je is not None else [])
+    ]
+    rev_lines.extend(settlement_lines)
+    rev_je_id: uuid.UUID | None = None
+    if rev_lines:
+        # Without a dispatch journal (goods of no value) only a cost difference is posted.
+        rev_je = create_and_post_journal_entry(
+            db,
+            entry_date=utcnow().date(),
+            memo=f"Cancel & Return Transfer {transfer.transfer_number}: {reason}",
+            lines=rev_lines,
+            source_type=(
+                JournalSourceType.REVERSAL
+                if orig_je is not None
+                else JournalSourceType.STOCK_TRANSFER
+            ),
+            source_id=str(transfer.id),
+            source_reference=transfer.transfer_number,
+            reversed_entry_id=orig_je.id if orig_je is not None else None,
+            actor_id=actor_id,
+            branch_id=orig_je.branch_id if orig_je is not None else transfer.source_branch_id,
+            commit=False,
+        )
+        if orig_je is not None:
+            orig_je.status = JournalStatus.REVERSED.value
+        rev_je_id = rev_je.id
+        transfer.cancel_journal_entry_id = rev_je.id
+        for movement in returned:
+            movement.journal_entry_id = rev_je.id
 
     transfer.status = StockTransferStatus.CANCELLED.value
     transfer.cancel_reason = reason

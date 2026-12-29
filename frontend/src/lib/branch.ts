@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { AuthMeResponse } from "@/types/api";
@@ -46,9 +48,27 @@ export function reconcileActiveBranch(me: AuthMeResponse): void {
   if (!me.branches.some((b) => b.id === stored)) setActiveBranch(null);
 }
 
+const switchListeners = new Set<() => void>();
+
+/** Reset what a page keeps of the old branch: chosen locations, batches, counted quantities. */
+export function useOnBranchSwitch(reset: () => void): void {
+  const latest = useRef(reset);
+  useEffect(() => {
+    latest.current = reset;
+  });
+  useEffect(() => {
+    const listener = () => latest.current();
+    switchListeners.add(listener);
+    return () => {
+      switchListeners.delete(listener);
+    };
+  }, []);
+}
+
 /** Switch the active branch and discard all branch-dependent cached data. */
 export function switchActiveBranch(queryClient: QueryClient, value: string): void {
   setActiveBranch(value);
+  switchListeners.forEach((listener) => listener());
   const notAuth = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] !== "auth";
   queryClient.removeQueries({ type: "inactive", predicate: notAuth });
   void queryClient.resetQueries({ type: "active", predicate: notAuth });

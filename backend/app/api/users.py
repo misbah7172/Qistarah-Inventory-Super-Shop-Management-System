@@ -36,8 +36,10 @@ def create_user_endpoint(
         email=payload.email,
         full_name=payload.full_name,
         password=payload.password,
-        role=payload.role,
+        role_id=payload.role_id,
         actor_id=current_user.id,
+        actor=current_user,
+        must_change_password=True,
     )
     return UserOut.model_validate(user)
 
@@ -53,9 +55,9 @@ def update_user_endpoint(
         db,
         user_id=user_id,
         full_name=payload.full_name,
-        role=payload.role,
+        role_id=payload.role_id,
         is_active=payload.is_active,
         password=payload.password,
-        actor_id=current_user.id,
+        actor=current_user,
     )
     return UserOut.model_validate(user)

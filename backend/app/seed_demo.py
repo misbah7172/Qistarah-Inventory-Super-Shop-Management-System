@@ -15,10 +15,11 @@ from app.domain.enums import (
     MovementType,
     RecipientType,
     ShipmentStatus,
-    UserRole,
 )
+from app.domain.permissions import SUPER_ADMIN
 from app.models.auth import User
 from app.models.catalogue import Category, InventoryItem, Location
+from app.models.role import Role
 from app.models.shipment import Recipient
 from app.schemas.bom import (
     BomCreateRequest,
@@ -95,7 +96,8 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
     """Populate 14 items across all types, BOMs, batches, POs, shipments, and barcodes."""
     admin = db.scalar(
         select(User)
-        .where(User.role == UserRole.ADMIN.value, User.is_active.is_(True))
+        .join(Role, Role.id == User.role_id)
+        .where(Role.code == SUPER_ADMIN, User.is_active.is_(True))
         .order_by(User.created_at.asc())
     )
     if admin is None:
@@ -323,7 +325,7 @@ def seed_demo_data(db: Session) -> dict[str, int | bool]:
 
     items_by_sku = {}
     for spec in item_specs:
-        created = create_item(db, spec, actor_id=actor_id)
+        created = create_item(db, spec, actor_id=actor_id, can_create_brand=True)
         items_by_sku[spec.sku] = created
         generate_item_barcode(db, created.id, actor_id=actor_id)
 

@@ -4,13 +4,24 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.batches import BatchList, BatchQuantityOut
+from app.schemas.units import UnitQuantityIn, UnitQuantityOut, check_one_form
 
 
 class StockTransferLineCreate(BaseModel):
     item_id: uuid.UUID
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
+    entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    # Only when the user picked batches; an expired batch is sent only when it is picked.
+    batches: BatchList | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "StockTransferLineCreate":
+        check_one_form(self, "quantity")
+        return self
 
 
 class StockTransferCreateRequest(BaseModel):
@@ -24,8 +35,17 @@ class StockTransferCreateRequest(BaseModel):
 
 class StockTransferReceiveLineInput(BaseModel):
     transfer_line_id: uuid.UUID
-    quantity_received: Decimal = Field(gt=Decimal("0"))
+    quantity_received: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
+    entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "StockTransferReceiveLineInput":
+        check_one_form(self, "quantity_received")
+        return self
 
 
 class StockTransferReceiveRequest(BaseModel):
@@ -54,12 +74,18 @@ class StockTransferLineOut(BaseModel):
     quantity_received: Decimal
     quantity_shortfall: Decimal
     quantity_remaining: Decimal
-    unit_cost: Decimal
-    line_dispatched_value: Decimal
+    entry: UnitQuantityOut | None = None
+    unit_cost: Decimal | None
+    line_dispatched_value: Decimal | None
     requested_serials: list[str]
     dispatched_serials: list[str]
     received_serials: list[str]
     shortfall_serials: list[str]
+    tracks_batches: bool = False
+    # Dispatched batches; on a draft the ones the user picked (none = automatic).
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
+    # Batches on the way, or lost when the shortfall was closed.
+    batches_remaining: list[BatchQuantityOut] = Field(default_factory=list)
     dispatch_movement_id: uuid.UUID | None = None
 
 
@@ -69,9 +95,12 @@ class StockTransferReceiptLineOut(BaseModel):
     item_id: uuid.UUID
     item_sku: str
     item_name: str
+    unit_of_measure: str = ""
     quantity_received: Decimal
-    unit_cost: Decimal
+    entry: UnitQuantityOut | None = None
+    unit_cost: Decimal | None
     received_serials: list[str]
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
     stock_movement_id: uuid.UUID | None = None
 
 
@@ -107,9 +136,9 @@ class StockTransferOut(BaseModel):
     notes: str | None = None
     shortfall_reason: str | None = None
     cancel_reason: str | None = None
-    total_dispatched_value: Decimal
-    total_received_value: Decimal
-    total_shortfall_value: Decimal
+    total_dispatched_value: Decimal | None
+    total_received_value: Decimal | None
+    total_shortfall_value: Decimal | None
     dispatch_journal_entry_id: uuid.UUID | None = None
     shortfall_journal_entry_id: uuid.UUID | None = None
     cancel_journal_entry_id: uuid.UUID | None = None
@@ -154,10 +183,10 @@ class InTransitQtyDiscrepancy(BaseModel):
 
 class TransferReconciliationOut(BaseModel):
     is_reconciled: bool
-    in_transit_gl_balance: Decimal
-    in_transit_subledger_value: Decimal
-    gl_variance: Decimal
+    in_transit_gl_balance: Decimal | None
+    in_transit_subledger_value: Decimal | None
+    gl_variance: Decimal | None
     quantity_discrepancies: list[InTransitQtyDiscrepancy] = Field(default_factory=list)
     # Inter-branch Clearing: consolidated balance (must be 0) and per-branch balances.
-    interbranch_clearing_total: Decimal = Decimal("0")
+    interbranch_clearing_total: Decimal | None = Decimal("0")
     interbranch_clearing_by_branch: dict[str, Decimal] = Field(default_factory=dict)

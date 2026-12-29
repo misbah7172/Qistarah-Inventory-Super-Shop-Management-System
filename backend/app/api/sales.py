@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.sales import (
@@ -61,7 +62,7 @@ from app.services.sales_service import (
     update_quotation,
 )
 
-router = APIRouter(prefix="/sales", tags=["sales"])
+router = APIRouter(prefix="/sales", tags=["sales"], route_class=cost_redacting_route())
 
 
 @router.get("/customers", response_model=list[CustomerSummaryOut])
@@ -107,7 +108,9 @@ def create_quotation_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> QuotationOut:
-    return create_quotation(db, payload, actor_id=current_user.id, scope=scope)
+    return create_quotation(
+        db, payload, actor_id=current_user.id, actor_role=current_user.role, scope=scope
+    )
 
 
 @router.patch("/quotations/{quotation_id}", response_model=QuotationOut)
@@ -119,7 +122,12 @@ def update_quotation_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> QuotationOut:
     return update_quotation(
-        db, quotation_id, payload, actor_id=current_user.id, scope=scope
+        db,
+        quotation_id,
+        payload,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        scope=scope,
     )
 
 
@@ -233,7 +241,12 @@ def update_draft_sales_invoice_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesInvoiceDetailOut:
     return update_draft_sales_invoice(
-        db, invoice_id, payload, actor_id=current_user.id, scope=scope
+        db,
+        invoice_id,
+        payload,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        scope=scope,
     )
 
 

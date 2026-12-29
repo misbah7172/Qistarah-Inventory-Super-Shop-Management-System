@@ -178,7 +178,7 @@ Split payment across cash, card, bank transfer, cheque, bKash, Nagad, Rocket, du
 ## 9. Warehouse Management
 
 - Multiple warehouses (central, branch store, transit), each with keeper and address
-- Optional bin/rack/shelf location, set at GRN and shown on picking list
+- ~~Optional bin/rack/shelf location, set at GRN and shown on picking list~~ (removed by the owner, 2026-12-26)
 - Branch requisition: request, approve, issue, despatch, confirm receipt
 - In-transit stock between issue and confirmation
 - Transfers (warehouse–warehouse, warehouse–branch, branch–branch) with challan and acknowledgement

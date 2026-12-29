@@ -4,10 +4,12 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.settings import (
     AuditLogOut,
+    NegativeStockSettingRequest,
     SystemSettingOut,
     SystemSettingUpdateRequest,
     UnitAddRequest,
@@ -19,8 +21,12 @@ from app.services.settings_service import (
     remove_allowed_unit,
     update_system_settings,
 )
+from app.services.stock_policy_service import set_company_negative_stock
 
-router = APIRouter(prefix="/settings", tags=["settings"])
+router = APIRouter(
+    # Audit details can hold minimum prices.
+    prefix="/settings", tags=["settings"], route_class=cost_redacting_route()
+)
 
 
 @router.get("", response_model=SystemSettingOut)
@@ -38,7 +44,21 @@ def update_settings_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SystemSettingOut:
     return SystemSettingOut.model_validate(
-        update_system_settings(db, payload, actor_id=current_user.id)
+        update_system_settings(db, payload, actor=current_user)
+    )
+
+
+@router.put("/negative-stock", response_model=SystemSettingOut)
+def set_negative_stock_endpoint(
+    payload: NegativeStockSettingRequest,
+    current_user: User = Depends(require_permission("stock:negative_allow")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    """Allow or stop sales below zero stock; the reason goes to the audit log."""
+    return SystemSettingOut.model_validate(
+        set_company_negative_stock(
+            db, allow=payload.allow, reason=payload.reason, actor_id=current_user.id
+        )
     )
 
 
@@ -67,7 +87,7 @@ def remove_unit_endpoint(
 @router.get("/audit-logs", response_model=list[AuditLogOut])
 def get_audit_logs_endpoint(
     limit: int = Query(default=100, ge=1, le=500),
-    _user: User = Depends(require_permission("audit:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("audit:read")),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AuditLogOut]:
-    return list_audit_logs(db, limit=limit)
+    return list_audit_logs(db, user=current_user, limit=limit)

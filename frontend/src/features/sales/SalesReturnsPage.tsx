@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
+import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { BranchBadge } from "@/components/common/BranchBadge";
-import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,8 +33,20 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody, chosenProblem, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
+import { businessToday } from "@/lib/prices";
+import {
+  entryUnit,
+  formatQuantity,
+  lineFields,
+  maxInUnit,
+  priceInUnit,
+  type LineUnit,
+  quantityText,
+} from "@/lib/units";
 import type {
+  BatchQuantity,
   CustomerSummary,
   Location,
   SalesInvoiceDetail,
@@ -44,10 +58,22 @@ interface SalesReturnRowDraft {
   sales_invoice_line_id: string;
   item_sku: string;
   item_name: string;
+  item_id: string;
+  base_unit: string;
   is_serialized: boolean;
+  tracks_batches: boolean;
+  /** What of the sale can still come back; empty for a sale from before batch tracking. */
+  batches_returnable: BatchQuantity[];
+  batches: ChosenBatches;
+  /** Base units. */
   max_qty: number;
+  /** Quantity and price in `unit`. */
   qty: string;
+  /** Empty: credit what was invoiced. */
   return_unit_price: string;
+  /** What was charged per base unit, after discount; shown only. */
+  net_unit_price: number;
+  unit: LineUnit;
   condition: "good_condition" | "damaged" | "defective";
   serials_csv: string;
   shipped_serials: string[];
@@ -66,7 +92,7 @@ export function SalesReturnsPage() {
   const [customerId, setCustomerId] = useState("");
   const [invoiceId, setInvoiceId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [returnDate, setReturnDate] = useState(businessToday);
   const [reason, setReason] = useState("");
   const [rows, setRows] = useState<SalesReturnRowDraft[]>([]);
 
@@ -111,16 +137,28 @@ export function SalesReturnsPage() {
           sales_invoice_line_id: ln.id,
           item_sku: ln.item_sku,
           item_name: ln.item_name,
+          item_id: ln.item_id,
+          base_unit: ln.unit_of_measure,
           is_serialized: ln.is_serialized,
+          tracks_batches: ln.tracks_batches,
+          batches_returnable: ln.batches_returnable,
+          batches: null,
           max_qty: Number(ln.quantity_returnable),
           qty: "0",
-          return_unit_price: (Number(ln.line_total) / Math.max(1, Number(ln.quantity))).toFixed(2),
+          return_unit_price: "",
+          net_unit_price: Number(ln.line_total) / Number(ln.quantity),
+          unit: entryUnit(ln.entry),
           condition: "good_condition",
           serials_csv: "",
           shipped_serials: ln.serial_numbers,
         }))
     );
   };
+
+  const itemUnits = useItemUnits(
+    rows.map((r) => r.item_id),
+    createOpen
+  );
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["sales"] });
@@ -145,13 +183,16 @@ export function SalesReturnsPage() {
             .filter((r) => (Number(r.qty) || 0) > 0)
             .map((r) => ({
               sales_invoice_line_id: r.sales_invoice_line_id,
-              quantity: r.qty,
-              return_unit_price: r.return_unit_price || null,
+              ...lineFields(
+                { unit: r.unit, quantity: r.qty, price: r.return_unit_price || null },
+                { quantity: "quantity", price: "unit_price", basePrice: "return_unit_price" }
+              ),
               condition: r.condition,
               serial_numbers: r.serials_csv
                 .split(",")
                 .map((s) => s.trim())
                 .filter(Boolean),
+              batches: chosenBody(r.batches),
             })),
         }),
       }),
@@ -173,6 +214,21 @@ export function SalesReturnsPage() {
       invalidateAll();
     },
   });
+
+  const batchProps = (index: number) => {
+    const row = rows[index];
+    return {
+      chosen: row.batches,
+      onChange: (batches: ChosenBatches) =>
+        setRows((all) => all.map((r, i) => (i === index ? { ...r, batches } : r))),
+      quantity: row.qty,
+      unit: row.unit,
+      baseUnit: row.base_unit,
+    };
+  };
+  const batchProblem = rows.some(
+    (r) => Number(r.qty) > 0 && chosenProblem(r.batches, r.qty) !== null
+  );
 
   const eligibleInvoices = (invoicesQuery.data ?? []).filter(
     (inv) => inv.status === "posted" || inv.status === "partially_paid" || inv.status === "paid"
@@ -246,7 +302,7 @@ export function SalesReturnsPage() {
                       {ret.lines.map((ln) => (
                         <div key={ln.id}>
                           <span className="font-mono">{ln.item_sku}</span> x{" "}
-                          {formatNumber(ln.quantity)} —{" "}
+                          {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)} —{" "}
                           <span className="capitalize">{ln.condition.replace(/_/g, " ")}</span>
                           {ln.serial_numbers.length > 0 && (
                             <span className="text-muted-foreground">
@@ -254,6 +310,7 @@ export function SalesReturnsPage() {
                               [{ln.serial_numbers.join(", ")}]
                             </span>
                           )}
+                          <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
                         </div>
                       ))}
                     </TableCell>
@@ -334,7 +391,16 @@ export function SalesReturnsPage() {
               </div>
               <div className="space-y-1">
                 <Label>Restock Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                <LocationQuickAddSelect
+                  value={locationId}
+                  onChange={(v) => {
+                    setLocationId(v);
+                    // For a sale from before tracking the choice came from the old location.
+                    setRows((all) =>
+                      all.map((r) => (r.batches_returnable.length ? r : { ...r, batches: null }))
+                    );
+                  }}
+                >
                   {(locationsQuery.data ?? []).map((loc) => (
                     <option key={loc.id} value={loc.id}>
                       {loc.code} — {loc.name}
@@ -385,6 +451,23 @@ export function SalesReturnsPage() {
                           <span className="font-mono">{r.item_sku}</span> — {r.item_name} (Max:{" "}
                           {r.max_qty})
                         </div>
+                        {r.tracks_batches &&
+                          Number(r.qty) > 0 &&
+                          (r.batches_returnable.length > 0 ? (
+                            <BatchChooser
+                              options={r.batches_returnable}
+                              automatic="Batch: as sold"
+                              {...batchProps(i)}
+                            />
+                          ) : (
+                            <StockBatchChooser
+                              itemId={r.item_id}
+                              locationId={locationId}
+                              expired="show"
+                              automatic="Batch: older stock without a batch number"
+                              {...batchProps(i)}
+                            />
+                          ))}
                         {r.is_serialized && (
                           <Input
                             className="h-7 font-mono text-xs"
@@ -413,7 +496,7 @@ export function SalesReturnsPage() {
                                   idx === i
                                     ? {
                                         ...x,
-                                        qty: String(Math.max(0, (Number(x.qty) || 0) - 1)),
+                                        qty: quantityText(Math.max(0, (Number(x.qty) || 0) - 1)),
                                       }
                                     : x
                                 )
@@ -425,7 +508,7 @@ export function SalesReturnsPage() {
                           <Input
                             type="number"
                             min="0"
-                            max={r.max_qty}
+                            max={maxInUnit(r.max_qty, r.unit)}
                             step="any"
                             className="h-8 w-16 px-1 text-center font-mono text-xs"
                             value={r.qty}
@@ -446,8 +529,11 @@ export function SalesReturnsPage() {
                                   idx === i
                                     ? {
                                         ...x,
-                                        qty: String(
-                                          Math.min(x.max_qty, (Number(x.qty) || 0) + 1)
+                                        qty: quantityText(
+                                          Math.min(
+                                            maxInUnit(x.max_qty, x.unit),
+                                            (Number(x.qty) || 0) + 1
+                                          )
                                         ),
                                       }
                                     : x
@@ -458,6 +544,30 @@ export function SalesReturnsPage() {
                             <Plus className="h-3.5 w-3.5" />
                           </Button>
                         </div>
+                        <UnitPicker
+                          units={itemUnits.get(r.item_id)}
+                          baseUnit={r.base_unit}
+                          value={r.unit}
+                          quantity={r.qty}
+                          onChange={(unit) =>
+                            setRows((prev) =>
+                              prev.map((x, idx) =>
+                                idx === i
+                                  ? {
+                                      ...x,
+                                      unit,
+                                      batches: null,
+                                      return_unit_price: priceInUnit(
+                                        x.return_unit_price,
+                                        x.unit,
+                                        unit
+                                      ),
+                                    }
+                                  : x
+                              )
+                            )
+                          }
+                        />
                       </TableCell>
                       <TableCell>
                         <Select
@@ -486,6 +596,10 @@ export function SalesReturnsPage() {
                           min="0"
                           step="any"
                           className="text-right font-mono text-xs"
+                          placeholder={(
+                            r.net_unit_price * Number(r.unit?.unit_factor ?? 1)
+                          ).toFixed(2)}
+                          title="Leave empty to credit exactly what was invoiced"
                           value={r.return_unit_price}
                           onChange={(e) =>
                             setRows((prev) =>
@@ -512,6 +626,7 @@ export function SalesReturnsPage() {
                 !invoiceId ||
                 reason.trim().length < 3 ||
                 rows.every((r) => (Number(r.qty) || 0) <= 0) ||
+                batchProblem ||
                 createMut.isPending
               }
               onClick={() => createMut.mutate()}

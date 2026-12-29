@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.purchasing import (
@@ -17,6 +18,7 @@ from app.schemas.purchasing import (
     PurchaseOrderUpdateDraftRequest,
     ReorderSuggestionOut,
 )
+from app.services.cost_redaction import PURCHASE_ORDER_COST_FIELDS, assert_can_write_costs
 from app.services.purchasing_service import (
     cancel_purchase_order,
     create_purchase_order,
@@ -29,7 +31,11 @@ from app.services.purchasing_service import (
     update_draft_purchase_order,
 )
 
-router = APIRouter(prefix="/purchase-orders", tags=["purchase_orders"])
+router = APIRouter(
+    prefix="/purchase-orders",
+    tags=["purchase_orders"],
+    route_class=cost_redacting_route(PURCHASE_ORDER_COST_FIELDS),
+)
 
 
 @router.get("", response_model=list[PurchaseOrderSummaryOut])
@@ -67,6 +73,7 @@ def create_purchase_order_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PurchaseOrderDetailOut:
+    assert_can_write_costs(payload, current_user)
     # An advance in the payload additionally needs purchase_orders:advance (checked in service).
     return create_purchase_order(
         db,
@@ -96,6 +103,7 @@ def update_draft_purchase_order_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PurchaseOrderDetailOut:
+    assert_can_write_costs(payload, current_user)
     return update_draft_purchase_order(
         db, po_id, payload, actor_id=current_user.id, scope=scope
     )
@@ -120,6 +128,7 @@ def receive_purchase_order_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> PurchaseOrderDetailOut:
+    assert_can_write_costs(payload, current_user)
     return receive_purchase_order_items(
         db,
         po_id,

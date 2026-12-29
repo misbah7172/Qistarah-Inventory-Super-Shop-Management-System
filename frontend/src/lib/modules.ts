@@ -6,6 +6,7 @@
  * back, remove its path prefix from this list.
  */
 export const HIDDEN_MODULE_PATHS: readonly string[] = [
+  "/components", // assembly parts (shop products are "Goods" under Inventory)
   "/boms", // BOM / composition
   "/manufacturing", // manufacturing, assembly & disassembly
   "/modules", // custom (manufactured) modules

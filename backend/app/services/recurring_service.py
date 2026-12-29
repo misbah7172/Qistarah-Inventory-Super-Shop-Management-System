@@ -30,7 +30,7 @@ from app.core.exceptions import (
 )
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import RecurringFrequency, RecurringTemplateStatus, RecurringTemplateType
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.payables import VendorBill
@@ -50,6 +50,7 @@ from app.schemas.sales import SalesInvoiceCreateRequest
 from app.services.audit_service import record_audit
 from app.services.branch_guard import assert_record_in_scope, branch_codes
 from app.services.branch_service import resolve_user_branch_access
+from app.services.unit_service import hold_items
 
 # Permission needed to create each kind of draft (checked when saving a template and
 # when an interactive user triggers generation).
@@ -70,6 +71,8 @@ SCHEDULER_KEYS = {
     "discrepancy_override_reason",
     "allow_credit_limit_override",
     "credit_limit_override_reason",
+    "allow_min_price_override",
+    "min_price_override_reason",
 }
 MAX_CATCH_UP_PER_RUN = 36
 MAX_OCCURRENCE_SCAN = 50000
@@ -176,13 +179,23 @@ def _build_request(
     raise ValidationDomainError(f"Unsupported template type '{template_type}'")
 
 
-def _normalise_payload(template_type: str, payload: dict[str, Any], start: date) -> dict[str, Any]:
+def _normalise_payload(
+    db: Session, template_type: str, payload: dict[str, Any], start: date
+) -> dict[str, Any]:
     req = _build_request(template_type, payload, start, None)
     dumped = req.model_dump(mode="json", exclude_none=True)
+    # The payload is JSON without foreign keys: this lock makes a base unit change wait for it.
+    hold_items(
+        db, (uuid.UUID(ln["item_id"]) for ln in dumped.get("lines", []) if ln.get("item_id"))
+    )
+    for line in dumped.get("lines", []):
+        if "entry" in line:
+            # Each run uses the unit's factor of that day (the draft is reviewed before posting).
+            line["entry"].pop("unit_factor", None)
     return {k: v for k, v in dumped.items() if k not in SCHEDULER_KEYS}
 
 
-def _require_doc_permission(role: str | None, template_type: str) -> None:
+def _require_doc_permission(role: PermissionHolder | None, template_type: str) -> None:
     perm = DOC_WRITE_PERMISSION[template_type]
     if role is not None and not has_permission(role, perm):
         raise ForbiddenError(f"Creating {template_type.replace('_', ' ')} drafts requires {perm}")
@@ -346,7 +359,7 @@ def create_template(
     payload: RecurringTemplateCreateRequest,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope,
 ) -> RecurringTemplateOut:
     """Template on the active write branch; its runs generate drafts in that branch."""
@@ -370,7 +383,7 @@ def create_template(
         due_in_days=payload.due_in_days,
         occurrences_generated=0,
         status=RecurringTemplateStatus.ACTIVE.value,
-        payload=_normalise_payload(ttype, payload.payload, payload.start_date),
+        payload=_normalise_payload(db, ttype, payload.payload, payload.start_date),
         notes=payload.notes,
         created_by=actor_id,
     )
@@ -400,7 +413,7 @@ def update_template(
     payload: RecurringTemplateUpdateRequest,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope,
 ) -> RecurringTemplateOut:
     _assert_template_in_scope(db, scope, template_id, for_write=True)
@@ -431,7 +444,7 @@ def update_template(
     if "notes" in changes:
         t.notes = payload.notes
     if payload.payload is not None:
-        t.payload = _normalise_payload(t.template_type, payload.payload, t.start_date)
+        t.payload = _normalise_payload(db, t.template_type, payload.payload, t.start_date)
     schedule_changed = any(
         k in changes for k in ("frequency", "interval_count", "end_date", "max_occurrences")
     )
@@ -490,7 +503,7 @@ def _create_draft(
     scheduled: date,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
 ) -> tuple[uuid.UUID, str]:
     from app.services.accounting_service import create_manual_journal_entry
     from app.services.payables_service import create_vendor_bill
@@ -525,6 +538,7 @@ def _create_draft(
         actor_role=actor_role,
         scope=BranchScope.single(t.branch_id),
         idempotency_key=key,
+        flag_low_prices=True,
     )
     return inv.id, inv.invoice_number
 
@@ -544,7 +558,7 @@ def run_due_templates(
     as_of: date | None = None,
     template_id: uuid.UUID | None = None,
     actor_id: uuid.UUID | None,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     scope: BranchScope | None = None,
 ) -> RecurringRunDueResult:
     """Create drafts for every active template occurrence scheduled on or before ``as_of``.
@@ -612,7 +626,11 @@ def run_due_templates(
                         db, t, scheduled, actor_id=run_actor, actor_role=run_role
                     )  # commits the draft (releases the template lock)
                     t = _lock_template(db, tid)
-                    assert t is not None
+                    if t is None:
+                        raise ConflictError(
+                            f"The template was deleted while draft {doc_number} was being "
+                            "created; the draft was kept"
+                        )
                     run = RecurringRun(
                         template_id=tid,
                         scheduled_date=scheduled,

@@ -8,6 +8,7 @@ import {
   LocationSelectField,
   RecipientSelectField,
 } from "@/components/common/QuickAddSelects";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { formatItemType, formatNumber } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +19,8 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, apiRequest } from "@/lib/api";
+import { trimDecimal } from "@/lib/prices";
+import { addScan, useScan, type ScanMessage } from "@/lib/scan";
 import type {
   ItemWithStock,
   Location,
@@ -37,6 +40,12 @@ interface DraftLine {
   unit_price: string;
   serial_numbers: string[];
 }
+
+const resolveForShipment = (code: string) =>
+  apiRequest<ShipmentScanResolveResponse>("/shipments/scan", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
 
 export function CreateShipmentPage() {
   const navigate = useNavigate();
@@ -66,11 +75,6 @@ export function CreateShipmentPage() {
   const [expectedDate, setExpectedDate] = useState("");
   const [notes, setNotes] = useState("");
 
-  const [scanInput, setScanInput] = useState("");
-  const [scanFeedback, setScanFeedback] = useState<{
-    kind: "success" | "destructive";
-    text: string;
-  } | null>(null);
 
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [manualItemId, setManualItemId] = useState("");
@@ -116,71 +120,92 @@ export function CreateShipmentPage() {
     availableSerialsByItem.set(su.item_id, list);
   }
 
-  const handleScanAdd = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setScanFeedback(null);
-    try {
-      const res = await apiRequest<ShipmentScanResolveResponse>("/shipments/scan", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (!res.eligible_for_shipment || !res.item_id) {
-        setScanFeedback({ kind: "destructive", text: res.message });
-        return;
-      }
-
-      if (res.scan_kind === "serial_unit" && res.serial_number) {
-        const sn = res.serial_number;
-        const alreadyScanned = lines.some((l) => l.serial_numbers.includes(sn));
-        if (alreadyScanned) {
-          setScanFeedback({
-            kind: "destructive",
-            text: `Serial ${sn} is already in the shipment list.`,
-          });
-          return;
-        }
-        setLines((prev) => {
-          const idx = prev.findIndex((l) => l.item_id === res.item_id);
-          if (idx >= 0) {
-            return prev.map((l, i) =>
-              i === idx
-                ? {
-                    ...l,
-                    serial_numbers: [...l.serial_numbers, sn],
-                    quantity: String(l.serial_numbers.length + 1),
-                  }
-                : l
-            );
-          }
-          const matched = (shippableItemsQuery.data ?? []).find((i) => i.id === res.item_id);
-          return [
-            ...prev,
-            {
-              item_id: res.item_id!,
-              item_sku: res.item_sku ?? "",
-              item_name: res.item_name ?? "",
-              is_serialized: true,
-              quantity: "1",
-              unit_price: matched?.selling_price ?? "",
-              serial_numbers: [sn],
-            },
-          ];
-        });
-        setScanFeedback({ kind: "success", text: `Added ${sn} (${res.item_sku})` });
-        setScanInput("");
-      } else if (res.scan_kind === "item") {
-        addManualItem(res.item_id);
-        setScanFeedback({ kind: "success", text: `Added ${res.item_sku}` });
-        setScanInput("");
-      }
-    } catch (err) {
-      setScanFeedback({
-        kind: "destructive",
-        text: err instanceof Error ? err.message : "Scan failed",
-      });
+  const onScan = (res: ShipmentScanResolveResponse): ScanMessage => {
+    if (!res.eligible_for_shipment || !res.item_id) {
+      return { kind: "destructive", text: res.message };
     }
+    if (res.scan_kind === "serial_unit" && res.serial_number) {
+      const sn = res.serial_number;
+      if (lines.some((l) => l.serial_numbers.includes(sn))) {
+        return { kind: "destructive", text: `Serial ${sn} is already in the shipment list.` };
+      }
+      const itemId = res.item_id;
+      setLines((prev) => {
+        const idx = prev.findIndex((l) => l.item_id === itemId);
+        if (idx >= 0) {
+          return prev.map((l, i) =>
+            i === idx
+              ? {
+                  ...l,
+                  serial_numbers: [...l.serial_numbers, sn],
+                  quantity: String(l.serial_numbers.length + 1),
+                }
+              : l
+          );
+        }
+        const matched = (shippableItemsQuery.data ?? []).find((i) => i.id === itemId);
+        return [
+          ...prev,
+          {
+            item_id: itemId,
+            item_sku: res.item_sku ?? "",
+            item_name: res.item_name ?? "",
+            is_serialized: true,
+            quantity: "1",
+            unit_price: matched?.selling_price ?? "",
+            serial_numbers: [sn],
+          },
+        ];
+      });
+      return { kind: "success", text: `Added ${sn} (${res.item_sku})` };
+    }
+    if (res.scan_kind !== "item") return { kind: "destructive", text: res.message };
+
+    // Shipment lines are in base units: a carton scan adds its 12 pieces.
+    const quantity = trimDecimal(res.quantity ?? "1");
+    const line = lines.find((l) => l.item_id === res.item_id);
+    if (res.is_serialized || !line) {
+      const itemId = res.item_id;
+      const isSerialized = Boolean(res.is_serialized);
+      const listed = (shippableItemsQuery.data ?? []).find((i) => i.id === itemId);
+      setLines((prev) =>
+        prev.some((l) => l.item_id === itemId)
+          ? prev
+          : [
+              ...prev,
+              {
+                item_id: itemId,
+                item_sku: res.item_sku ?? "",
+                item_name: res.item_name ?? "",
+                is_serialized: isSerialized,
+                quantity: isSerialized ? "0" : quantity,
+                unit_price: listed?.selling_price ?? "",
+                serial_numbers: [],
+              },
+            ]
+      );
+      return {
+        kind: "success",
+        text: res.is_serialized
+          ? `Added ${res.item_sku}, now choose its serial numbers`
+          : `Added ${quantity} x ${res.item_sku}`,
+      };
+    }
+    const sum = addScan({ quantity: line.quantity, unit: null }, { quantity, unit: null }, true);
+    if (!sum) return { kind: "destructive", text: `Check the quantity of ${res.item_sku} first` };
+    setLines((prev) =>
+      prev.map((l) => (l.item_id === line.item_id ? { ...l, quantity: sum.quantity } : l))
+    );
+    return {
+      kind: "success",
+      text: `Added ${quantity} x ${res.item_sku}, ${sum.quantity} in the list`,
+    };
   };
+  const scan = useScan<ShipmentScanResolveResponse>({
+    resolve: resolveForShipment,
+    onScan,
+    isSaving: () => createMut.isPending,
+  });
 
   const addManualItem = (itemId: string) => {
     const item = (shippableItemsQuery.data ?? []).find((i) => i.id === itemId);
@@ -436,25 +461,7 @@ export function CreateShipmentPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Input
-              className="max-w-sm font-mono"
-              placeholder="Scan unit barcode or serial..."
-              value={scanInput}
-              onChange={(e) => setScanInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void handleScanAdd(scanInput);
-                }
-              }}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void handleScanAdd(scanInput)}
-            >
-              Add Scanned Unit
-            </Button>
+            <ScanBox scan={scan} label="Scan a barcode or serial number" />
 
             <div className="flex flex-1 gap-2">
               <Select
@@ -485,11 +492,7 @@ export function CreateShipmentPage() {
             </div>
           </div>
 
-          {scanFeedback && (
-            <Alert variant={scanFeedback.kind === "success" ? "success" : "destructive"}>
-              {scanFeedback.text}
-            </Alert>
-          )}
+          <ScanNotice scan={scan} />
 
           {lines.map((line) => {
             const availSerials = availableSerialsByItem.get(line.item_id) ?? [];
@@ -585,7 +588,7 @@ export function CreateShipmentPage() {
 
           <div className="flex justify-end">
             <Button
-              disabled={lines.length === 0 || createMut.isPending}
+              disabled={lines.length === 0 || scan.busy || createMut.isPending}
               onClick={() => createMut.mutate()}
             >
               {createMut.isPending ? "Creating Draft..." : "Create Draft Shipment"}

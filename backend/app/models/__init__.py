@@ -13,9 +13,18 @@ from app.models.attachments import DocumentAttachment
 from app.models.auth import LoginAttempt, User, UserSession
 from app.models.banking import BankReconciliation, BankReconciliationLine, BankTransaction
 from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.branch import Branch, UserBranch
-from app.models.catalogue import Category, InventoryItem, Location
+from app.models.catalogue import (
+    Brand,
+    Category,
+    InventoryItem,
+    ItemImage,
+    ItemUnit,
+    ItemVariantGroup,
+    Location,
+)
 from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
 from app.models.fixed_assets import DepreciationEntry, DepreciationRun, FixedAsset
 from app.models.inventory import InventoryBalance, StockMovement
@@ -37,6 +46,7 @@ from app.models.payables import (
     VendorPayment,
     VendorPaymentAllocation,
 )
+from app.models.price import ItemPrice, PriceTier
 from app.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
@@ -44,6 +54,7 @@ from app.models.purchasing import (
     PurchaseOrderReceiptLine,
 )
 from app.models.recurring import RecurringRun, RecurringTemplate
+from app.models.role import Role, RolePermission
 from app.models.sales import (
     CustomerPayment,
     CustomerPaymentAllocation,
@@ -67,6 +78,8 @@ from app.models.shipment import (
     ShipmentTrackingEvent,
 )
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
+from app.models.stock_count import StockCount, StockCountEntry, StockCountLine
+from app.models.stock_rules import ItemBranchSetting, StockCostSettlement
 from app.models.transfer import (
     StockTransfer,
     StockTransferLine,
@@ -76,11 +89,16 @@ from app.models.transfer import (
 from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
 
 __all__ = [
+    "BatchBalance",
+    "ItemBatch",
+    "StockBatchEntry",
     "DepreciationEntry",
     "DepreciationRun",
     "FixedAsset",
     "RecurringRun",
     "RecurringTemplate",
+    "Role",
+    "RolePermission",
     "Account",
     "BankReconciliation",
     "BankReconciliationLine",
@@ -94,6 +112,7 @@ __all__ = [
     "BomHeader",
     "BomLine",
     "Branch",
+    "Brand",
     "Category",
     "CustomerPayment",
     "CustomerPaymentAllocation",
@@ -106,11 +125,17 @@ __all__ = [
     "IdempotencyKey",
     "InventoryBalance",
     "InventoryItem",
+    "ItemBranchSetting",
+    "ItemImage",
+    "ItemPrice",
+    "ItemUnit",
+    "ItemVariantGroup",
     "JournalEntry",
     "JournalLine",
     "Location",
     "LoginAttempt",
     "OpeningImportBatch",
+    "PriceTier",
     "PurchaseOrder",
     "PurchaseOrderItem",
     "PurchaseOrderReceipt",
@@ -137,6 +162,10 @@ __all__ = [
     "ShipmentTrackingEvent",
     "StockAdjustment",
     "StockAdjustmentLine",
+    "StockCostSettlement",
+    "StockCount",
+    "StockCountEntry",
+    "StockCountLine",
     "StockMovement",
     "StockTransfer",
     "StockTransferLine",

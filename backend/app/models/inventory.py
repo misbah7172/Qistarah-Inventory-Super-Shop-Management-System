@@ -33,9 +33,15 @@ class InventoryBalance(Base):
     __tablename__ = "inventory_balances"
     __table_args__ = (
         UniqueConstraint("item_id", "location_id", name="uq_inventory_balances_item_location"),
-        CheckConstraint("quantity_on_hand >= 0", name="non_negative_on_hand"),
         CheckConstraint("quantity_reserved >= 0", name="non_negative_reserved"),
-        CheckConstraint("quantity_on_hand >= quantity_reserved", name="on_hand_ge_reserved"),
+        # Below zero only after a sale (see ``inventory_service.negative_allowed``), and never
+        # with reserved stock or without the cost the sold goods were booked at.
+        CheckConstraint(
+            "quantity_on_hand >= quantity_reserved "
+            "OR (quantity_on_hand < 0 AND quantity_reserved = 0)",
+            name="on_hand_ge_reserved",
+        ),
+        CheckConstraint("quantity_on_hand >= 0 OR unit_cost > 0", name="negative_has_cost"),
         CheckConstraint("quantity_quarantined >= 0", name="non_negative_quarantined"),
         CheckConstraint("quantity_in_transit >= 0", name="non_negative_in_transit"),
         CheckConstraint("unit_cost >= 0", name="non_negative_balance_unit_cost"),

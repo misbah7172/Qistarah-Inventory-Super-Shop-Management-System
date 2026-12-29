@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { apiRequest, apiRequestWithScope } from "@/lib/api";
 import { branchScopeLabel } from "@/lib/branch";
 import { downloadCsvFile } from "@/lib/csvExport";
@@ -85,6 +86,7 @@ function BalancedBadge({ ok, label }: { ok: boolean; label: string }) {
 
 export function FinancialReportsPage() {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const money = (v: string | null | undefined) => formatCurrency(v ?? "0", symbol);
   const available = REPORTS.filter((r) => hasPermission(r.permission));
@@ -167,13 +169,20 @@ export function FinancialReportsPage() {
     } else if (tab === "by-customer" && byCustomer.data) {
       downloadCsvFile(
         file,
-        ["customer_name", "invoice_count", "gross_sales", "returns", "net_sales", "cogs", "gross_profit", "margin_percent"],
+        [
+          "customer_name", "invoice_count", "gross_sales", "returns", "net_sales",
+          ...(canSeeCosts ? ["cogs", "gross_profit", "margin_percent"] : []),
+        ],
         byCustomer.data as unknown as Record<string, unknown>[]
       );
     } else if (tab === "by-item" && byItem.data) {
       downloadCsvFile(
         file,
-        ["sku", "item_name", "quantity_sold", "quantity_returned", "net_quantity", "gross_sales", "returns", "net_sales", "cogs", "gross_profit", "margin_percent"],
+        [
+          "sku", "item_name", "quantity_sold", "quantity_returned", "net_quantity", "gross_sales",
+          "returns", "net_sales",
+          ...(canSeeCosts ? ["cogs", "gross_profit", "margin_percent"] : []),
+        ],
         byItem.data as unknown as Record<string, unknown>[]
       );
     } else if (tab === "by-vendor" && byVendor.data) {
@@ -265,7 +274,7 @@ export function FinancialReportsPage() {
         <TableBody>
           {data.rows.length === 0 && (
             <TableRow>
-              <TableCell colSpan={8} className="text-center text-muted-foreground">
+              <TableCell colSpan={canSeeCosts ? 8 : 5} className="text-center text-muted-foreground">
                 Nothing outstanding.
               </TableCell>
             </TableRow>
@@ -530,15 +539,21 @@ export function FinancialReportsPage() {
                         <TableHead className="text-right">Sales</TableHead>
                         <TableHead className="text-right">Returns</TableHead>
                         <TableHead className="text-right">Net sales</TableHead>
-                        <TableHead className="text-right">COGS</TableHead>
-                        <TableHead className="text-right">Gross profit</TableHead>
-                        <TableHead className="text-right">Margin</TableHead>
+                        {canSeeCosts && (
+                          <TableHead className="text-right">COGS</TableHead>
+                        )}
+                        {canSeeCosts && (
+                          <TableHead className="text-right">Gross profit</TableHead>
+                        )}
+                        {canSeeCosts && (
+                          <TableHead className="text-right">Margin</TableHead>
+                        )}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {byCustomer.data.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={8} className="text-center text-muted-foreground">
+                          <TableCell colSpan={canSeeCosts ? 8 : 5} className="text-center text-muted-foreground">
                             No sales in this period.
                           </TableCell>
                         </TableRow>
@@ -550,9 +565,15 @@ export function FinancialReportsPage() {
                           <TableCell className={num}>{money(r.gross_sales)}</TableCell>
                           <TableCell className={num}>{money(r.returns)}</TableCell>
                           <TableCell className={`${num} font-medium`}>{money(r.net_sales)}</TableCell>
-                          <TableCell className={num}>{money(r.cogs)}</TableCell>
-                          <TableCell className={num}>{money(r.gross_profit)}</TableCell>
-                          <TableCell className={num}>{pct(r.margin_percent)}</TableCell>
+                          {canSeeCosts && (
+                            <TableCell className={num}>{money(r.cogs)}</TableCell>
+                          )}
+                          {canSeeCosts && (
+                            <TableCell className={num}>{money(r.gross_profit)}</TableCell>
+                          )}
+                          {canSeeCosts && (
+                            <TableCell className={num}>{pct(r.margin_percent)}</TableCell>
+                          )}
                         </TableRow>
                       ))}
                     </TableBody>
@@ -569,15 +590,21 @@ export function FinancialReportsPage() {
                         <TableHead className="text-right">Qty sold</TableHead>
                         <TableHead className="text-right">Qty returned</TableHead>
                         <TableHead className="text-right">Net sales</TableHead>
-                        <TableHead className="text-right">COGS</TableHead>
-                        <TableHead className="text-right">Gross profit</TableHead>
-                        <TableHead className="text-right">Margin</TableHead>
+                        {canSeeCosts && (
+                          <TableHead className="text-right">COGS</TableHead>
+                        )}
+                        {canSeeCosts && (
+                          <TableHead className="text-right">Gross profit</TableHead>
+                        )}
+                        {canSeeCosts && (
+                          <TableHead className="text-right">Margin</TableHead>
+                        )}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {byItem.data.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={7} className="text-center text-muted-foreground">
+                          <TableCell colSpan={canSeeCosts ? 7 : 4} className="text-center text-muted-foreground">
                             No sales in this period.
                           </TableCell>
                         </TableRow>
@@ -591,9 +618,15 @@ export function FinancialReportsPage() {
                           <TableCell className={num}>{Number(r.quantity_sold)}</TableCell>
                           <TableCell className={num}>{Number(r.quantity_returned)}</TableCell>
                           <TableCell className={`${num} font-medium`}>{money(r.net_sales)}</TableCell>
-                          <TableCell className={num}>{money(r.cogs)}</TableCell>
-                          <TableCell className={num}>{money(r.gross_profit)}</TableCell>
-                          <TableCell className={num}>{pct(r.margin_percent)}</TableCell>
+                          {canSeeCosts && (
+                            <TableCell className={num}>{money(r.cogs)}</TableCell>
+                          )}
+                          {canSeeCosts && (
+                            <TableCell className={num}>{money(r.gross_profit)}</TableCell>
+                          )}
+                          {canSeeCosts && (
+                            <TableCell className={num}>{pct(r.margin_percent)}</TableCell>
+                          )}
                         </TableRow>
                       ))}
                     </TableBody>
@@ -618,7 +651,7 @@ export function FinancialReportsPage() {
                     <TableBody>
                       {byVendor.data.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={7} className="text-center text-muted-foreground">
+                          <TableCell colSpan={canSeeCosts ? 7 : 4} className="text-center text-muted-foreground">
                             No purchases in this period.
                           </TableCell>
                         </TableRow>

@@ -36,6 +36,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import {
   QUICK_ADD_SUBTYPES,
   subtypeLabel,
@@ -60,7 +61,13 @@ export type EntityKind = "recipient" | "item" | "account" | "location";
 /** Every query-key prefix whose data lists records of this kind. */
 const ENTITY_QUERY_PREFIXES: Record<EntityKind, string[][]> = {
   recipient: [["recipients"], ["payables", "vendors"], ["sales", "customers"], ["items", "suggestions"]],
-  item: [["items"], ["item"], ["balances"], ["reorder-suggestions"]],
+  item: [
+    ["items"],
+    ["item"],
+    ["balances"],
+    ["variant-groups"],
+    ["brands"],
+  ],
   account: [["accounts"], ["accounting"], ["banking", "accounts"]],
   location: [["locations"], ["balances"]],
 };
@@ -359,6 +366,7 @@ export function PartyQuickAddSelect({
 // ------------------------------------------------------------------------ items
 
 const ITEM_TYPE_LABEL: Record<ItemType, string> = {
+  goods: "Goods",
   component: "Component / part",
   factory_module: "Factory module",
   custom_module: "Custom module",
@@ -366,27 +374,17 @@ const ITEM_TYPE_LABEL: Record<ItemType, string> = {
   service: "Service",
 };
 
-export const ALL_ITEM_TYPES: ItemType[] = [
-  "finished_device",
-  "component",
-  "custom_module",
-  "factory_module",
-  "service",
-];
+/** Types a shop creates. The other types belong to the hidden assembly modules. */
+export const ALL_ITEM_TYPES: ItemType[] = ["goods", "service"];
 
 /** Stock-holding item types (everything except services). */
-export const PHYSICAL_ITEM_TYPES: ItemType[] = [
-  "component",
-  "custom_module",
-  "factory_module",
-  "finished_device",
-];
+export const PHYSICAL_ITEM_TYPES: ItemType[] = ["goods"];
 
 /** Item types a BOM line may use for the given output type (mirrors the BOM pickers' filters). */
 export function bomChildTypes(outputType?: ItemType | ""): ItemType[] {
   if (outputType === "factory_module") return ["component"];
   if (outputType === "custom_module") return ["component", "factory_module", "custom_module"];
-  return PHYSICAL_ITEM_TYPES;
+  return ["component", "custom_module", "factory_module", "finished_device", "goods"];
 }
 
 export function ItemQuickAddSelect({
@@ -395,6 +393,7 @@ export function ItemQuickAddSelect({
   ...props
 }: CommonSelectProps<InventoryItem> & { allowedTypes?: ItemType[] }) {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<CreatedOption | null>(null);
@@ -405,6 +404,9 @@ export function ItemQuickAddSelect({
   const [cost, setCost] = useState("");
   const [price, setPrice] = useState("");
   const [serialized, setSerialized] = useState(false);
+  const [trackBatch, setTrackBatch] = useState(false);
+  const [trackExpiry, setTrackExpiry] = useState(false);
+  const canTrack = itemType === "goods" && !serialized;
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -422,9 +424,11 @@ export function ItemQuickAddSelect({
           name: name.trim(),
           item_type: itemType,
           unit_of_measure: unit,
-          unit_cost: cost.trim() || "0",
+          ...(canSeeCosts ? { unit_cost: cost.trim() || "0" } : {}),
           selling_price: price.trim() || null,
           is_serialized: itemType === "service" ? false : serialized,
+          track_batch: canTrack && trackBatch,
+          track_expiry: canTrack && trackExpiry,
         }),
       }),
     onSuccess: async (record) => {
@@ -443,6 +447,8 @@ export function ItemQuickAddSelect({
     setCost("");
     setPrice("");
     setSerialized(false);
+    setTrackBatch(false);
+    setTrackExpiry(false);
     mut.reset();
     setOpen(true);
   };
@@ -495,9 +501,11 @@ export function ItemQuickAddSelect({
             ))}
           </Select>
         </Field>
-        <Field label="Unit cost">
-          <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
-        </Field>
+        {canSeeCosts && (
+          <Field label="Unit cost">
+            <Input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
+          </Field>
+        )}
         <Field label="Selling price">
           <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} />
         </Field>
@@ -510,6 +518,26 @@ export function ItemQuickAddSelect({
             />
             Track individual serial numbers
           </label>
+        )}
+        {canTrack && (
+          <div className="flex flex-wrap gap-4 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={trackBatch}
+                onChange={(e) => setTrackBatch(e.target.checked)}
+              />
+              Batch numbers
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={trackExpiry}
+                onChange={(e) => setTrackExpiry(e.target.checked)}
+              />
+              Expiry dates
+            </label>
+          </div>
         )}
       </QuickAddDialog>
     </>
@@ -697,8 +725,6 @@ export function LocationQuickAddSelect({
         <Field label="Type">
           <Select value={locType} onChange={(e) => setLocType(e.target.value as LocationType)}>
             <option value="warehouse">Warehouse</option>
-            <option value="rack">Rack</option>
-            <option value="shelf">Shelf</option>
             <option value="box">Box</option>
           </Select>
         </Field>

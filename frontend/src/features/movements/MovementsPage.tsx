@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
+import { BatchSummary } from "@/components/common/BatchPicker";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
@@ -31,6 +32,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import type {
@@ -39,14 +41,26 @@ import type {
   StockMovement,
 } from "@/types/api";
 
+/** The server never reverses or deletes these on their own. */
+const KEPT_MOVEMENTS = new Set<string>([
+  "reversal",
+  "transfer_out",
+  "transfer_in",
+  "transfer_shortfall",
+]);
+
 export function MovementsPage() {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
   const [movementType, setMovementType] = useState("");
   const [referenceId, setReferenceId] = useState("");
   const [page, setPage] = useState(1);
+  // "Where did this batch come from and go to", opened from Expiry Dates.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const batchId = searchParams.get("batch_id") ?? "";
 
   const [reversing, setReversing] = useState<StockMovement | null>(null);
   const [reverseReason, setReverseReason] = useState("");
@@ -54,11 +68,12 @@ export function MovementsPage() {
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   const movementsQuery = useQuery({
-    queryKey: ["movements", { movementType, referenceId, page }],
+    queryKey: ["movements", { movementType, referenceId, batchId, page }],
     queryFn: () => {
       const params = new URLSearchParams();
       if (movementType) params.set("movement_type", movementType);
       if (referenceId.trim()) params.set("reference_id", referenceId.trim());
+      if (batchId) params.set("batch_id", batchId);
       params.set("page", String(page));
       params.set("page_size", "25");
       return apiRequest<PaginatedResponse<StockMovement>>(
@@ -173,6 +188,21 @@ export function MovementsPage() {
                 setPage(1);
               }}
             />
+            {batchId && (
+              <div className="flex items-center gap-2 text-sm">
+                Batch {searchParams.get("batch") ?? ""}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchParams({}, { replace: true });
+                    setPage(1);
+                  }}
+                >
+                  Show all
+                </Button>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -187,8 +217,12 @@ export function MovementsPage() {
                 <TableHead>Type</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead className="text-right">Delta</TableHead>
-                <TableHead className="text-right">Unit Cost</TableHead>
-                <TableHead className="text-right">Value</TableHead>
+                {canSeeCosts && (
+                  <TableHead className="text-right">Unit Cost</TableHead>
+                )}
+                {canSeeCosts && (
+                  <TableHead className="text-right">Value</TableHead>
+                )}
                 <TableHead>Reference / Notes</TableHead>
                 <TableHead>User</TableHead>
                 {canReverse && <TableHead className="text-right">Action</TableHead>}
@@ -197,14 +231,14 @@ export function MovementsPage() {
             <TableBody>
               {movementsQuery.isLoading && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     Loading movements...
                   </TableCell>
                 </TableRow>
               )}
               {!movementsQuery.isLoading && data && data.items.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={canSeeCosts ? 10 : 8} className="py-8 text-center text-muted-foreground">
                     No stock movements recorded yet.
                   </TableCell>
                 </TableRow>
@@ -219,6 +253,7 @@ export function MovementsPage() {
                       {m.item_sku}
                     </Link>
                     <div className="text-xs text-muted-foreground">{m.item_name}</div>
+                    <BatchSummary batches={m.batches} unit={m.unit_of_measure} />
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline">{m.movement_type}</Badge>
@@ -230,12 +265,16 @@ export function MovementsPage() {
                       : formatNumber(m.quantity_delta)}{" "}
                     {m.unit_of_measure}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                    {formatCurrency(m.unit_cost, symbol)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs">
-                    {formatCurrency(m.total_cost, symbol)}
-                  </TableCell>
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                      {formatCurrency(m.unit_cost, symbol)}
+                    </TableCell>
+                  )}
+                  {canSeeCosts && (
+                    <TableCell className="text-right font-mono text-xs">
+                      {formatCurrency(m.total_cost, symbol)}
+                    </TableCell>
+                  )}
                   <TableCell className="max-w-[260px] truncate text-sm text-muted-foreground">
                     {[m.reference_id, m.reason].filter(Boolean).join(" — ") || "—"}
                   </TableCell>
@@ -243,7 +282,7 @@ export function MovementsPage() {
                   {canReverse && (
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
-                        {m.movement_type !== "reversal" && (
+                        {!KEPT_MOVEMENTS.has(m.movement_type) && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -256,18 +295,20 @@ export function MovementsPage() {
                             <RotateCcw className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:text-destructive"
-                          onClick={() => {
-                            setDeleteErr(null);
-                            setDeletingMovement(m);
-                          }}
-                          title="Delete movement & revert balance"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {!KEPT_MOVEMENTS.has(m.movement_type) && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => {
+                              setDeleteErr(null);
+                              setDeletingMovement(m);
+                            }}
+                            title="Delete movement & revert balance"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   )}

@@ -12,7 +12,9 @@ from app.domain.enums import (
     PurchaseReturnStatus,
     VendorBillStatus,
 )
+from app.schemas.batches import BatchList, BatchQuantityOut
 from app.schemas.shipment import RecipientOut
+from app.schemas.units import UnitPriceIn, UnitPriceOut, check_one_form
 from app.schemas.vendor_advances import VendorAdvanceApplicationOut
 
 
@@ -32,8 +34,17 @@ class VendorBillLineInput(BaseModel):
     item_id: uuid.UUID | None = None
     account_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=500)
-    quantity: Decimal = Field(gt=Decimal("0"))
-    unit_price: Decimal = Field(ge=Decimal("0"))
+    # Either both per base unit, or ``entry`` (a pack unit as typed).
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
+    unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    entry: UnitPriceIn | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "VendorBillLineInput":
+        check_one_form(self, "quantity", "unit_price")
+        if (self.entry.unit_price if self.entry is not None else self.unit_price) is None:
+            raise ValueError("A bill line needs a 'unit_price'")
+        return self
 
 
 class VendorBillCreateRequest(BaseModel):
@@ -80,6 +91,7 @@ class VendorBillLineOut(BaseModel):
     item_id: uuid.UUID | None
     item_sku: str | None = None
     item_name: str | None = None
+    unit_of_measure: str | None = None
     account_id: uuid.UUID | None
     account_code: str | None = None
     account_name: str | None = None
@@ -87,14 +99,16 @@ class VendorBillLineOut(BaseModel):
     quantity: Decimal
     unit_price: Decimal
     line_total: Decimal
+    entry: UnitPriceOut | None = None
     matched_receipt_qty: Decimal
     unreceived_excess_qty: Decimal
+    unreceived_excess_value: Decimal = Decimal("0")
     qty_discrepancy: bool
     price_discrepancy: bool
     expected_unit_cost: Decimal | None
-    price_variance_amount: Decimal
-    inventory_reval_amount: Decimal
-    ppv_amount: Decimal
+    price_variance_amount: Decimal | None
+    inventory_reval_amount: Decimal | None
+    ppv_amount: Decimal | None
 
 
 class VendorBillSummaryOut(BaseModel):
@@ -286,9 +300,17 @@ class ExpenseOut(BaseModel):
 class PurchaseReturnLineInput(BaseModel):
     item_id: uuid.UUID
     po_receipt_line_id: uuid.UUID | None = None
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
+    # Leave the price out to credit what was billed; send one only when the user typed it.
     return_unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
+    entry: UnitPriceIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "PurchaseReturnLineInput":
+        check_one_form(self, "quantity", "return_unit_cost")
+        return self
 
 
 class PurchaseReturnCreateRequest(BaseModel):
@@ -313,13 +335,17 @@ class PurchaseReturnLineOut(BaseModel):
     item_sku: str
     item_name: str
     po_receipt_line_id: uuid.UUID | None = None
+    vendor_bill_line_id: uuid.UUID | None = None
     stock_movement_id: uuid.UUID
+    unit_of_measure: str = ""
     quantity: Decimal
     return_unit_cost: Decimal
-    inventory_unit_cost: Decimal
+    inventory_unit_cost: Decimal | None
     line_total: Decimal
+    entry: UnitPriceOut | None = None
     credit_target: str
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class PurchaseReturnOut(BaseModel):
@@ -363,6 +389,10 @@ class PayablesReconciliationOut(BaseModel):
     unbilled_receipts_value: Decimal
     grni_variance: Decimal
     is_grni_reconciled: bool
+    clearing_gl_balance: Decimal = Decimal("0")
+    billed_not_received_value: Decimal = Decimal("0")
+    clearing_variance: Decimal = Decimal("0")
+    is_clearing_reconciled: bool = True
     advances_gl_balance: Decimal = Decimal("0")
     open_advances_balance: Decimal = Decimal("0")
     advances_variance: Decimal = Decimal("0")

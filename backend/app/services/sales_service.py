@@ -1,6 +1,7 @@
 """Sales AR service: Customers AR, Quotations, Sales Invoices, Customer Payments, Reconciliation."""
 
 import uuid
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
@@ -29,10 +31,11 @@ from app.domain.enums import (
     SerialStatus,
     ShipmentStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
     CustomerPayment,
@@ -42,6 +45,7 @@ from app.models.sales import (
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
+    SalesReturnLine,
 )
 from app.models.service_subscription import ServiceSubscription
 from app.models.shipment import (
@@ -52,6 +56,7 @@ from app.models.shipment import (
     ShipmentSerial,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.sales import (
     CustomerPaymentAllocationOut,
     CustomerPaymentCreateRequest,
@@ -59,6 +64,7 @@ from app.schemas.sales import (
     CustomerPaymentReverseRequest,
     CustomerSummaryOut,
     InvoiceLineInput,
+    MinPriceOverrideFields,
     QuotationConvertRequest,
     QuotationCreateRequest,
     QuotationLineOut,
@@ -76,6 +82,7 @@ from app.schemas.sales import (
     SalesLineInput,
 )
 from app.schemas.shipment import RecipientOut
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -98,14 +105,34 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     pick_in_stock_serials_for_location,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
+)
+from app.services.pricing_service import (
+    NO_OVERRIDE,
+    DefaultPrices,
+    MinPriceOverride,
+    approval_of,
+    carry_approvals,
+    clear_approvals,
+    enforce_minimum,
+    needs_approval,
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    KeptUnits,
+    LineEntry,
+    hold_items,
+    kept_unit,
+    kept_units,
+    price_out,
+    resolve_quantity,
+    with_price,
+)
 
 
 def _resolve_customer(db: Session, customer_id: uuid.UUID) -> Recipient:
@@ -185,18 +212,12 @@ def _compute_invoice_balance_due(inv: SalesInvoice) -> Decimal:
 def _compute_line_pricing(
     *,
     item: InventoryItem,
-    quantity: Decimal,
-    raw_unit_price: Decimal | None,
+    line_sub: Decimal,
     discount_percent: Decimal,
     raw_discount_amount: Decimal | None,
     raw_description: str | None,
-) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal, str]:
-    unit_price = (
-        quantize_cost(raw_unit_price)
-        if raw_unit_price is not None
-        else quantize_cost(item.selling_price or item.unit_cost or Decimal("0"))
-    )
-    line_sub = quantize_money(quantity * unit_price)
+) -> tuple[Decimal, Decimal, Decimal, str]:
+    """Discount, net total and description of a line whose gross is ``line_sub``."""
     if raw_discount_amount is not None:
         disc_amt = quantize_money(raw_discount_amount)
         disc_pct = (
@@ -219,7 +240,50 @@ def _compute_line_pricing(
         if raw_description and raw_description.strip()
         else f"{item.sku} - {item.name}"
     )
-    return unit_price, disc_pct, disc_amt, line_sub, line_total, desc
+    return disc_pct, disc_amt, line_total, desc
+
+
+def _default_prices(
+    db: Session,
+    raw_lines: Sequence[SalesLineInput],
+    *,
+    customer_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    on_date: date | None,
+) -> DefaultPrices:
+    """Price list prices for the lines sent without a price."""
+    missing = {
+        ln.item_id
+        for ln in raw_lines
+        if (ln.entry.price if ln.entry is not None else ln.unit_price) is None
+    }
+    return DefaultPrices.load(
+        db, missing, customer_id=customer_id, branch_id=branch_id, on_date=on_date
+    )
+
+
+def _enter_sales_line(
+    db: Session,
+    item: InventoryItem,
+    ln_in: SalesLineInput,
+    kept: KeptUnits,
+    prices: DefaultPrices,
+) -> LineEntry:
+    line = resolve_quantity(
+        db,
+        item,
+        quantity=ln_in.quantity,
+        entry=ln_in.entry,
+        sources=(kept_unit(kept, item.id, ln_in.entry),),
+    )
+    price = ln_in.entry.price if ln_in.entry is not None else ln_in.unit_price
+    if price is None:
+        price = prices.price_of(item, line)
+    return with_price(line, price, default_base_price=Decimal("0"))
+
+
+def _override(payload: MinPriceOverrideFields) -> MinPriceOverride:
+    return MinPriceOverride(payload.allow_min_price_override, payload.min_price_override_reason)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -373,6 +437,7 @@ def _to_quotation_out(
         customer_name=q.customer.name,
         location_id=q.location_id,
         location_code=q.location.code if q.location else None,
+        price_tier_id=q.price_tier_id,
         quote_date=q.quote_date,
         valid_until=q.valid_until,
         status=q.status,
@@ -402,6 +467,11 @@ def _to_quotation_out(
                 discount_amount=ln.discount_amount,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
+                entry=price_out(ln),
+                min_price_snapshot=ln.min_price_snapshot,
+                min_price_overridden=ln.min_price_override_by is not None,
+                min_price_override_reason=ln.min_price_override_reason,
+                below_min_price=needs_approval(ln),
             )
             for ln in q.lines
         ],
@@ -457,22 +527,32 @@ def list_quotations(
 
 
 def _build_quotation_lines(
-    db: Session, raw_lines: list[SalesLineInput]
+    db: Session,
+    raw_lines: list[SalesLineInput],
+    kept: KeptUnits | None = None,
+    *,
+    customer_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    on_date: date | None,
 ) -> tuple[list[QuotationLine], Decimal, Decimal, Decimal]:
     lines: list[QuotationLine] = []
     subtotal = Decimal("0")
     disc_total = Decimal("0")
     net_total = Decimal("0")
 
+    hold_items(db, (ln_in.item_id for ln_in in raw_lines))
+    prices = _default_prices(
+        db, raw_lines, customer_id=customer_id, branch_id=branch_id, on_date=on_date
+    )
     for idx, ln_in in enumerate(raw_lines, start=1):
         item = db.get(InventoryItem, ln_in.item_id)
         if item is None or item.is_archived:
             raise NotFoundError(f"Active inventory item {ln_in.item_id} not found")
-        validate_quantity_for_item(item, ln_in.quantity)
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        entered = _enter_sales_line(db, item, ln_in, kept or {}, prices)
+        l_sub = entered.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=item,
-            quantity=ln_in.quantity,
-            raw_unit_price=ln_in.unit_price,
+            line_sub=l_sub,
             discount_percent=ln_in.discount_percent,
             raw_discount_amount=ln_in.discount_amount,
             raw_description=ln_in.description,
@@ -485,8 +565,9 @@ def _build_quotation_lines(
                 line_no=idx,
                 item_id=item.id,
                 description=desc,
-                quantity=ln_in.quantity,
-                unit_price=unit_price,
+                quantity=entered.quantity,
+                unit_price=entered.unit_price,
+                **entered.columns("entered_unit_price"),
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
@@ -497,7 +578,12 @@ def _build_quotation_lines(
 
 
 def create_quotation(
-    db: Session, payload: QuotationCreateRequest, *, actor_id: uuid.UUID, scope: BranchScope
+    db: Session,
+    payload: QuotationCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
+    actor_role: PermissionHolder | None = None,
 ) -> QuotationOut:
     """Create a quotation on the active write branch; its location must be in that branch."""
     branch_id = scope.require_write_branch()
@@ -506,7 +592,13 @@ def create_quotation(
     quote_date = payload.quote_date or date.today()
     valid_until = payload.valid_until or (quote_date + timedelta(days=30))
 
-    lines, subtotal, disc_total, total = _build_quotation_lines(db, payload.lines)
+    lines, subtotal, disc_total, total = _build_quotation_lines(
+        db,
+        payload.lines,
+        customer_id=customer.id,
+        branch_id=branch_id,
+        on_date=payload.quote_date,
+    )
     sys_settings = get_system_settings(db)
     q_num = next_sequence_codes(db, prefix=sys_settings.quotation_prefix, count=1)[0]
 
@@ -527,6 +619,10 @@ def create_quotation(
         lines=lines,
     )
     db.add(q)
+    db.flush()
+    enforce_minimum(
+        db, q, actor_id=actor_id, actor_role=actor_role, override=_override(payload)
+    )
     record_audit(
         db,
         actor_id=actor_id,
@@ -546,6 +642,7 @@ def update_quotation(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
+    actor_role: PermissionHolder | None = None,
 ) -> QuotationOut:
     _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
     q = db.scalar(
@@ -553,14 +650,18 @@ def update_quotation(
         .options(selectinload(Quotation.lines))
         .where(Quotation.id == quotation_id)
         .with_for_update(of=Quotation)
+        .execution_options(populate_existing=True)
     )
     if q is None:
         raise NotFoundError("Quotation not found")
     if q.status == QuotationStatus.CONVERTED.value or q.converted_invoice_id is not None:
         raise ConflictError("Converted quotation cannot be edited")
 
+    new_customer = payload.customer_id is not None and payload.customer_id != q.customer_id
     if payload.customer_id is not None:
         q.customer_id = _resolve_customer(db, payload.customer_id).id
+    if new_customer:
+        clear_approvals(q.lines)
     if "location_id" in payload.model_fields_set and payload.location_id is not None:
         q.location_id = _resolve_location_opt(db, scope, payload.location_id).id
     if payload.quote_date is not None:
@@ -579,13 +680,27 @@ def update_quotation(
     if payload.lines is not None:
         if q.status in {QuotationStatus.CANCELLED.value, QuotationStatus.EXPIRED.value}:
             raise ConflictError(f"Cannot edit lines on a '{q.status}' quotation")
+        old_lines = list(q.lines)
         q.lines.clear()
         db.flush()
-        new_lines, sub, disc, tot = _build_quotation_lines(db, payload.lines)
+        new_lines, sub, disc, tot = _build_quotation_lines(
+            db,
+            payload.lines,
+            kept_units(old_lines),
+            customer_id=q.customer_id,
+            branch_id=q.branch_id,
+            on_date=q.quote_date,
+        )
+        carry_approvals(old_lines, new_lines)
         q.lines.extend(new_lines)
         q.subtotal = sub
         q.discount_total = disc
         q.total = tot
+    if new_customer or payload.lines is not None or payload.allow_min_price_override:
+        db.flush()
+        enforce_minimum(
+            db, q, actor_id=actor_id, actor_role=actor_role, override=_override(payload)
+        )
 
     record_audit(
         db,
@@ -603,7 +718,12 @@ def delete_quotation(
     db: Session, quotation_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     _assert_quotation_in_scope(db, scope, quotation_id, for_write=True)
-    q = db.get(Quotation, quotation_id)
+    q = db.scalar(
+        select(Quotation)
+        .where(Quotation.id == quotation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if q is None:
         raise NotFoundError("Quotation not found")
     if q.converted_invoice_id is not None or q.status == QuotationStatus.CONVERTED.value:
@@ -628,7 +748,7 @@ def convert_quotation_to_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
     """Convert a quotation into a draft (or posted) invoice on the quotation's branch; the
@@ -660,6 +780,7 @@ def convert_quotation_to_invoice(
         )
         .where(Quotation.id == quotation_id)
         .with_for_update(of=Quotation)
+        .execution_options(populate_existing=True)
     )
     if q is None:
         raise NotFoundError("Quotation not found")
@@ -686,10 +807,15 @@ def convert_quotation_to_invoice(
             description=ql.description,
             quantity=ql.quantity,
             unit_price=ql.unit_price,
+            entered_unit_code=ql.entered_unit_code,
+            unit_factor=ql.unit_factor,
+            entered_quantity=ql.entered_quantity,
+            entered_unit_price=ql.entered_unit_price,
             discount_percent=ql.discount_percent,
             discount_amount=ql.discount_amount,
             line_subtotal=ql.line_subtotal,
             line_total=ql.line_total,
+            **approval_of(ql),
             serial_numbers=list(payload.line_serials.get(ql.line_no, [])),
         )
         for ql in q.lines
@@ -726,6 +852,11 @@ def convert_quotation_to_invoice(
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
             detailed_exposure=scope.is_group,
+            override=_override(payload),
+        )
+    else:
+        enforce_minimum(
+            db, inv, actor_id=actor_id, actor_role=actor_role, override=_override(payload)
         )
 
     record_audit(
@@ -789,6 +920,7 @@ def _to_invoice_summary(
         balance_due=_compute_invoice_balance_due(inv),
         total_cogs=inv.total_cogs,
         credit_limit_overridden=inv.credit_limit_overridden,
+        price_tier_id=inv.price_tier_id,
         journal_entry_id=inv.journal_entry_id,
         created_at=inv.created_at,
     )
@@ -816,6 +948,8 @@ def get_sales_invoice_detail(
 
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     summary = _to_invoice_summary(inv, branch_codes(db))
+    summary.below_min_price = any(needs_approval(ln) for ln in inv.lines)
+    batches, returnable = _line_batches(db, inv)
     return SalesInvoiceDetailOut(
         **summary.model_dump(),
         credit_limit_approved_by=inv.credit_limit_approved_by,
@@ -851,13 +985,62 @@ def get_sales_invoice_detail(
                 discount_amount=ln.discount_amount,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
+                entry=price_out(ln),
+                min_price_snapshot=ln.min_price_snapshot,
+                min_price_overridden=ln.min_price_override_by is not None,
+                min_price_override_reason=ln.min_price_override_reason,
+                below_min_price=needs_approval(ln),
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
+                tracks_batches=ln.item.tracks_batches,
+                batches=batches.get(ln.id, []),
+                batches_returnable=returnable.get(ln.id, []),
             )
             for ln in inv.lines
         ],
     )
+
+
+def returned_batches(db: Session, line_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, list[Part]]:
+    """Batches that came back on posted returns, by invoice line."""
+    out: dict[uuid.UUID, list[Part]] = {}
+    rows = db.execute(
+        select(SalesReturnLine.sales_invoice_line_id, SalesReturnLine.batches)
+        .join(SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id)
+        .where(
+            SalesReturnLine.sales_invoice_line_id.in_(set(line_ids)),
+            SalesReturnLine.batches.is_not(None),
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+        )
+    ).all()
+    for row in rows:
+        out.setdefault(row.sales_invoice_line_id, []).extend(
+            batch_service.from_json(row.batches) or []
+        )
+    return out
+
+
+def _line_batches(
+    db: Session, inv: SalesInvoice
+) -> tuple[dict[uuid.UUID, list[BatchQuantityOut]], dict[uuid.UUID, list[BatchQuantityOut]]]:
+    """Batches per line: sold (or picked, on a draft), and what can still come back."""
+    by_movement = batch_service.parts_of_movements(db, (ln.stock_movement_id for ln in inv.lines))
+    sold = {
+        ln.id: by_movement[ln.stock_movement_id]
+        for ln in inv.lines
+        if ln.stock_movement_id in by_movement
+    }
+    if not sold:
+        return batch_service.describe(
+            db, {ln.id: batch_service.from_json(ln.batch_choices) for ln in inv.lines}
+        ), {}
+    back = returned_batches(db, sold)
+    open_parts = {
+        line_id: [Part(b, q) for b, q in remaining(parts, back.get(line_id, [])).items()]
+        for line_id, parts in sold.items()
+    }
+    return batch_service.describe(db, sold), batch_service.describe(db, open_parts)
 
 
 def list_sales_invoices(
@@ -884,26 +1067,51 @@ def list_sales_invoices(
         stmt = stmt.where(SalesInvoice.status == status_filter)
     rows = db.scalars(stmt).all()
     codes = branch_codes(db)
-    return [_to_invoice_summary(r, codes) for r in rows]
+    out = [_to_invoice_summary(r, codes) for r in rows]
+    drafts = [r.id for r in rows if r.status == SalesInvoiceStatus.DRAFT.value]
+    low = {
+        ln.invoice_id
+        for ln in db.scalars(
+            select(SalesInvoiceLine).where(
+                SalesInvoiceLine.invoice_id.in_(drafts),
+                SalesInvoiceLine.min_price_snapshot.is_not(None),
+                SalesInvoiceLine.min_price_override_by.is_(None),
+            )
+        )
+        if needs_approval(ln)
+    }
+    for summary in out:
+        summary.below_min_price = summary.id in low
+    return out
 
 
 def _build_invoice_lines(
-    db: Session, raw_lines: list[InvoiceLineInput]
+    db: Session,
+    raw_lines: list[InvoiceLineInput],
+    kept: KeptUnits | None = None,
+    *,
+    customer_id: uuid.UUID,
+    branch_id: uuid.UUID,
+    on_date: date | None,
 ) -> tuple[list[SalesInvoiceLine], Decimal, Decimal, Decimal]:
     lines: list[SalesInvoiceLine] = []
     subtotal = Decimal("0")
     disc_total = Decimal("0")
     net_total = Decimal("0")
 
+    hold_items(db, (ln_in.item_id for ln_in in raw_lines))
+    prices = _default_prices(
+        db, raw_lines, customer_id=customer_id, branch_id=branch_id, on_date=on_date
+    )
     for idx, ln_in in enumerate(raw_lines, start=1):
         item = db.get(InventoryItem, ln_in.item_id)
         if item is None or item.is_archived:
             raise NotFoundError(f"Active inventory item {ln_in.item_id} not found")
-        validate_quantity_for_item(item, ln_in.quantity)
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        entered = _enter_sales_line(db, item, ln_in, kept or {}, prices)
+        l_sub = entered.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=item,
-            quantity=ln_in.quantity,
-            raw_unit_price=ln_in.unit_price,
+            line_sub=l_sub,
             discount_percent=ln_in.discount_percent,
             raw_discount_amount=ln_in.discount_amount,
             raw_description=ln_in.description,
@@ -916,16 +1124,45 @@ def _build_invoice_lines(
                 line_no=idx,
                 item_id=item.id,
                 description=desc,
-                quantity=ln_in.quantity,
-                unit_price=unit_price,
+                quantity=entered.quantity,
+                unit_price=entered.unit_price,
+                **entered.columns("entered_unit_price"),
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
                 line_total=l_net,
                 serial_numbers=[s.strip() for s in ln_in.serial_numbers if s.strip()],
+                batch_choices=batch_service.to_json(
+                    batch_service.chosen_parts(db, item, ln_in.batches, entered)
+                ),
             )
         )
     return lines, quantize_money(subtotal), quantize_money(disc_total), quantize_money(net_total)
+
+
+def _plan_batches(
+    db: Session, inv: SalesInvoice, location: Location
+) -> dict[uuid.UUID | int, list[Part]]:
+    """Batches of every stock line, by line number. The balances and items must be locked."""
+    if inv.shipment_id is not None:
+        if any(ln.batch_choices for ln in inv.lines):
+            raise ValidationDomainError(
+                "The goods of a shipment invoice have already left; batches cannot be chosen"
+            )
+        return {}
+    demands = []
+    for ln in inv.lines:
+        item = db.get(InventoryItem, ln.item_id)
+        assert item is not None
+        demands.append(
+            batch_service.Demand(
+                key=ln.line_no,
+                item=item,
+                quantity=ln.quantity,
+                chosen=batch_service.from_json(ln.batch_choices),
+            )
+        )
+    return batch_service.plan_out(db, location_id=location.id, demands=demands)
 
 
 def _post_sales_invoice_locked(
@@ -933,10 +1170,11 @@ def _post_sales_invoice_locked(
     inv: SalesInvoice,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     allow_credit_limit_override: bool,
     credit_limit_override_reason: str | None,
     detailed_exposure: bool = True,
+    override: MinPriceOverride = NO_OVERRIDE,
 ) -> None:
     """Post a locked draft invoice. ``detailed_exposure`` (group users) puts the customer's
     company-wide AR exposure in the credit-limit error; branch users only see the limit,
@@ -957,6 +1195,9 @@ def _post_sales_invoice_locked(
         raise ValidationDomainError(
             f"Location '{loc.code}' belongs to another branch than invoice {inv.invoice_number}"
         )
+
+    # The final word on the minimum price: nothing posts past it.
+    enforce_minimum(db, inv, actor_id=actor_id, actor_role=actor_role, override=override)
 
     # Credit limit check (4.a): exposure is the customer's company-wide open AR.
     if customer.credit_limit is not None and inv.total > Decimal("0"):
@@ -1021,6 +1262,8 @@ def _post_sales_invoice_locked(
             assert item is not None
             if item.item_type != ItemType.SERVICE.value:
                 lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
+        lock_item_costs(db, (ln.item_id for ln in inv.lines))
+    batches = _plan_batches(db, inv, loc)
 
     je_lines: list[JournalLineInput] = []
     if inv.total > Decimal("0"):
@@ -1153,7 +1396,26 @@ def _post_sales_invoice_locked(
                     total_cost=quantize_cost(-ln.quantity * wh_unit_cost),
                     reason=f"Sold via Invoice {inv.invoice_number}",
                     lock_already_held=True,
+                    allow_negative=True,
+                    batches=batches.get(ln.line_no),
                 )
+                left = lock_or_create_balance(
+                    db, item_id=item.id, location_id=loc.id
+                ).quantity_on_hand
+                if left < Decimal("0"):
+                    record_audit(
+                        db,
+                        actor_id=actor_id,
+                        action="stock.sold_below_zero",
+                        entity_type="sales_invoice",
+                        entity_id=str(inv.id),
+                        details={
+                            "invoice_number": inv.invoice_number,
+                            "sku": item.sku,
+                            "location": loc.code,
+                            "quantity_after": str(left),
+                        },
+                    )
                 db.flush()
                 ln.stock_movement_id = mv.id
                 created_movements.append(mv)
@@ -1242,12 +1504,14 @@ def create_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
     commit: bool = True,
+    flag_low_prices: bool = False,
 ) -> SalesInvoiceDetailOut:
     """Create (and optionally post) a sales invoice on the active write branch; its stock
-    location must be in that branch."""
+    location must be in that branch. ``flag_low_prices`` (recurring runs, nobody is there to
+    answer) keeps a draft below the minimum price and marks it; posting still refuses it."""
     branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
@@ -1268,7 +1532,13 @@ def create_sales_invoice(
     inv_date = payload.invoice_date or date.today()
     due_date = payload.due_date or (inv_date + timedelta(days=customer.payment_terms_days or 30))
 
-    lines, subtotal, disc_total, total = _build_invoice_lines(db, payload.lines)
+    lines, subtotal, disc_total, total = _build_invoice_lines(
+        db,
+        payload.lines,
+        customer_id=customer.id,
+        branch_id=branch_id,
+        on_date=payload.invoice_date,
+    )
     sys_settings = get_system_settings(db)
     inv_num = next_sequence_codes(db, prefix=sys_settings.invoice_prefix, count=1)[0]
 
@@ -1299,6 +1569,16 @@ def create_sales_invoice(
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
             detailed_exposure=scope.is_group,
+            override=_override(payload),
+        )
+    else:
+        enforce_minimum(
+            db,
+            inv,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            override=_override(payload),
+            flag_only=flag_low_prices,
         )
 
     record_audit(
@@ -1338,7 +1618,7 @@ def create_invoice_from_shipment(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> SalesInvoiceDetailOut:
     """Create a Sales Invoice from a confirmed Shipment without double-deducting stock.
@@ -1411,17 +1691,27 @@ def create_invoice_from_shipment(
     disc_total = Decimal("0")
     net_total = Decimal("0")
 
+    prices = DefaultPrices.load(
+        db,
+        {si.item_id for si in shipment.items},
+        customer_id=customer.id,
+        branch_id=branch_id,
+        on_date=inv_date,
+    )
     for idx, si in enumerate(shipment.items, start=1):
         ov = overrides_by_si.get(si.id)
-        raw_price = (
-            ov.unit_price
-            if (ov and ov.unit_price is not None)
-            else (si.unit_price if si.unit_price is not None else si.item.selling_price)
-        )
-        unit_price, disc_pct, disc_amt, l_sub, l_net, desc = _compute_line_pricing(
+        # Shipments are counted in the base unit.
+        shipped = LineEntry(si.quantity, Decimal("0"), Decimal("0"))
+        raw_price = ov.unit_price if ov is not None else None
+        if raw_price is None:
+            raw_price = si.unit_price
+        if raw_price is None:
+            raw_price = prices.price_of(si.item, shipped)
+        shipped = with_price(shipped, raw_price, default_base_price=Decimal("0"))
+        l_sub = shipped.gross
+        disc_pct, disc_amt, l_net, desc = _compute_line_pricing(
             item=si.item,
-            quantity=si.quantity,
-            raw_unit_price=raw_price,
+            line_sub=l_sub,
             discount_percent=ov.discount_percent if ov else Decimal("0"),
             raw_discount_amount=ov.discount_amount if ov else None,
             raw_description=ov.description if ov else si.notes,
@@ -1436,7 +1726,7 @@ def create_invoice_from_shipment(
                 shipment_item_id=si.id,
                 description=desc,
                 quantity=si.quantity,
-                unit_price=unit_price,
+                unit_price=shipped.unit_price,
                 discount_percent=disc_pct,
                 discount_amount=disc_amt,
                 line_subtotal=l_sub,
@@ -1479,6 +1769,11 @@ def create_invoice_from_shipment(
             allow_credit_limit_override=payload.allow_credit_limit_override,
             credit_limit_override_reason=payload.credit_limit_override_reason,
             detailed_exposure=scope.is_group,
+            override=_override(payload),
+        )
+    else:
+        enforce_minimum(
+            db, inv, actor_id=actor_id, actor_role=actor_role, override=_override(payload)
         )
 
     record_audit(
@@ -1517,6 +1812,7 @@ def update_draft_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
+    actor_role: PermissionHolder | None = None,
 ) -> SalesInvoiceDetailOut:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
@@ -1524,6 +1820,7 @@ def update_draft_sales_invoice(
         .options(selectinload(SalesInvoice.lines))
         .where(SalesInvoice.id == invoice_id)
         .with_for_update(of=SalesInvoice)
+        .execution_options(populate_existing=True)
     )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
@@ -1532,8 +1829,11 @@ def update_draft_sales_invoice(
             "Posted sales invoices cannot be edited; reverse and issue a new invoice instead."
         )
 
+    new_customer = payload.customer_id is not None and payload.customer_id != inv.customer_id
     if payload.customer_id is not None:
         inv.customer_id = _resolve_customer(db, payload.customer_id).id
+    if new_customer:
+        clear_approvals(inv.lines)
     if payload.location_id is not None and inv.shipment_id is None:
         inv.location_id = _resolve_location_opt(db, scope, payload.location_id).id
     if payload.invoice_date is not None:
@@ -1546,13 +1846,27 @@ def update_draft_sales_invoice(
     if payload.lines is not None:
         if inv.shipment_id is not None:
             raise ConflictError("Cannot replace line items on a shipment-linked invoice draft")
+        old_lines = list(inv.lines)
         inv.lines.clear()
         db.flush()
-        new_lines, sub, disc, tot = _build_invoice_lines(db, payload.lines)
+        new_lines, sub, disc, tot = _build_invoice_lines(
+            db,
+            payload.lines,
+            kept_units(old_lines),
+            customer_id=inv.customer_id,
+            branch_id=inv.branch_id,
+            on_date=inv.invoice_date,
+        )
+        carry_approvals(old_lines, new_lines)
         inv.lines.extend(new_lines)
         inv.subtotal = sub
         inv.discount_total = disc
         inv.total = tot
+    if new_customer or payload.lines is not None or payload.allow_min_price_override:
+        db.flush()
+        enforce_minimum(
+            db, inv, actor_id=actor_id, actor_role=actor_role, override=_override(payload)
+        )
 
     record_audit(
         db,
@@ -1570,7 +1884,12 @@ def delete_draft_sales_invoice(
     db: Session, invoice_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
-    inv = db.get(SalesInvoice, invoice_id)
+    inv = db.scalar(
+        select(SalesInvoice)
+        .where(SalesInvoice.id == invoice_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
     if inv.status != SalesInvoiceStatus.DRAFT.value:
@@ -1606,7 +1925,7 @@ def post_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
 ) -> SalesInvoiceDetailOut:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
@@ -1614,6 +1933,7 @@ def post_sales_invoice(
         .options(selectinload(SalesInvoice.lines))
         .where(SalesInvoice.id == invoice_id)
         .with_for_update(of=SalesInvoice)
+        .execution_options(populate_existing=True)
     )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
@@ -1626,6 +1946,7 @@ def post_sales_invoice(
         allow_credit_limit_override=payload.allow_credit_limit_override,
         credit_limit_override_reason=payload.credit_limit_override_reason,
         detailed_exposure=scope.is_group,
+        override=_override(payload),
     )
     record_audit(
         db,
@@ -1653,6 +1974,7 @@ def reverse_sales_invoice(
         .options(selectinload(SalesInvoice.lines).selectinload(SalesInvoiceLine.item))
         .where(SalesInvoice.id == invoice_id)
         .with_for_update(of=SalesInvoice)
+        .execution_options(populate_existing=True)
     )
     if inv is None:
         raise NotFoundError("Sales invoice not found")
@@ -1677,7 +1999,19 @@ def reverse_sales_invoice(
     inv_default_id = acc_defaults["inventory"]
     assert ar_acc_id and sales_acc_id and cogs_acc_id and sni_acc_id and inv_default_id
 
+    if inv.shipment_id is None:
+        # One order for all documents (by item), so that two of them cannot wait for each other.
+        for item_id in sorted(
+            {ln.item_id for ln in inv.lines if ln.item.item_type != ItemType.SERVICE.value},
+            key=str,
+        ):
+            lock_or_create_balance(db, item_id=item_id, location_id=loc.id)
+        lock_item_costs(db, (ln.item_id for ln in inv.lines))
+
     rev_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
+    restored: list[StockMovement] = []
     if inv.total > Decimal("0"):
         rev_lines.append(
             JournalLineInput(
@@ -1723,7 +2057,6 @@ def reverse_sales_invoice(
                     )
                 )
         elif item.item_type != ItemType.SERVICE.value:
-            lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
             update_weighted_average_cost(
                 db,
                 item=item,
@@ -1731,7 +2064,7 @@ def reverse_sales_invoice(
                 incoming_unit_cost=ln.cogs_unit_cost,
                 location_id=loc.id,
             )
-            apply_stock_movement(
+            movement = apply_stock_movement(
                 db,
                 item=item,
                 location_id=loc.id,
@@ -1746,7 +2079,9 @@ def reverse_sales_invoice(
                 total_cost=quantize_cost(ln.cogs_total),
                 reason=f"Reverse Invoice {inv.invoice_number}: {payload.reason.strip()}",
                 lock_already_held=True,
+                settlement_lines=settlement_lines,
             )
+            restored.append(movement)
             if ln.serial_numbers:
                 sus = list(
                     db.scalars(
@@ -1823,7 +2158,9 @@ def reverse_sales_invoice(
             q.converted_invoice_id = None
             q.status = QuotationStatus.ACCEPTED.value
 
-    if inv.journal_entry_id is not None and rev_lines:
+    rev_lines.extend(settlement_lines)
+    # Without an invoice journal (no price, no cost) only a cost difference is posted.
+    if rev_lines and (inv.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
             entry_date=payload.reversal_date or date.today(),
@@ -1837,10 +2174,14 @@ def reverse_sales_invoice(
             branch_id=inv.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, inv.journal_entry_id)
+        orig_je = (
+            db.get(JournalEntry, inv.journal_entry_id) if inv.journal_entry_id else None
+        )
         if orig_je is not None:
             orig_je.status = JournalStatus.REVERSED.value
         inv.reversal_journal_entry_id = rev_je.id
+        for movement in restored:
+            movement.journal_entry_id = rev_je.id
 
     inv.status = SalesInvoiceStatus.REVERSED.value
     inv.reversed_by = actor_id

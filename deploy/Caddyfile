@@ -2,6 +2,11 @@
 	encode gzip zstd
 
 	handle /api/* {
+		# A little above ATTACHMENT_MAX_UPLOAD_MB (15) and the largest opening-import CSV.
+		# Raise both together; the backend applies the same limit (app/core/body_limit.py).
+		request_body {
+			max_size 20MiB
+		}
 		reverse_proxy backend:8000
 	}
 

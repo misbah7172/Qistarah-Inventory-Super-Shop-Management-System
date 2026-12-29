@@ -1,8 +1,10 @@
 """Payables service: Vendors AP, Vendor Bills (3-way match), Payments, Reconciliation."""
 
 import uuid
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -22,7 +24,7 @@ from app.domain.enums import (
     RecipientType,
     VendorBillStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem
@@ -77,13 +79,29 @@ from app.services.idempotency_service import (
     store_idempotency_result,
 )
 from app.services.inventory_service import (
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     sync_item_blended_unit_cost,
 )
-from app.services.purchasing_service import prebilled_outstanding
+from app.services.purchasing_service import prebilled_by_po_item, prebilled_outstanding
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    KeptUnits,
+    LineEntry,
+    Snapshot,
+    assert_fits,
+    hold_item,
+    hold_items,
+    kept_unit,
+    kept_units,
+    price_out,
+    resolve_entry,
+    snapshot_of,
+    value_of_part,
+    with_price,
+)
 from app.services.vendor_advance_service import (
     advances_reconciliation,
     auto_apply_po_advances,
@@ -254,6 +272,7 @@ def get_vendor_bill_detail(
                 item_id=ln.item_id,
                 item_sku=ln.item.sku if ln.item else None,
                 item_name=ln.item.name if ln.item else None,
+                unit_of_measure=ln.item.unit_of_measure if ln.item else None,
                 account_id=ln.account_id,
                 account_code=ln.account.code if ln.account else None,
                 account_name=ln.account.name if ln.account else None,
@@ -261,8 +280,10 @@ def get_vendor_bill_detail(
                 quantity=ln.quantity,
                 unit_price=ln.unit_price,
                 line_total=ln.line_total,
+                entry=price_out(ln),
                 matched_receipt_qty=ln.matched_receipt_qty,
                 unreceived_excess_qty=ln.unreceived_excess_qty,
+                unreceived_excess_value=ln.unreceived_excess_value,
                 qty_discrepancy=ln.qty_discrepancy,
                 price_discrepancy=ln.price_discrepancy,
                 expected_unit_cost=ln.expected_unit_cost,
@@ -408,6 +429,68 @@ def list_vendor_bills(
     ]
 
 
+def _enter_bill_line(
+    db: Session,
+    item: InventoryItem | None,
+    req: VendorBillLineInput,
+    sources: Sequence[Snapshot | None] = (),
+) -> LineEntry:
+    """Quantity and money of a bill line; lines without a pack unit take any quantity."""
+    if req.entry is not None:
+        if item is None:
+            raise ValidationDomainError("A pack unit needs an item on the bill line")
+        return resolve_entry(
+            db,
+            item,
+            quantity=None,
+            price=None,
+            entry=req.entry,
+            sources=sources,
+            is_purchase=True,
+        )
+    assert req.quantity is not None and req.unit_price is not None  # checked by the schema
+    if item is not None:
+        hold_item(db, item)
+    assert_fits(req.quantity, what="The quantity")
+    base = LineEntry(req.quantity, Decimal("0"), Decimal("0"))
+    return with_price(base, req.unit_price, default_base_price=Decimal("0"))
+
+
+def _excess_value(ln: VendorBillLine) -> Decimal:
+    """Money of the quantity billed before receipt, taken from the line total."""
+    return value_of_part(
+        total=ln.line_total,
+        quantity=ln.quantity,
+        part=ln.unreceived_excess_qty,
+        unit_price=ln.unit_price,
+        is_pack=ln.entered_unit_code is not None,
+    )
+
+
+def _matched_bill_line(
+    entered: LineEntry, *, matched_qty: Decimal, expected_cost: Decimal, **fields: Any
+) -> VendorBillLine:
+    """Bill line for a receipt or PO line, with the match flags of the draft preview."""
+    ln = VendorBillLine(
+        account_id=None,
+        quantity=entered.quantity,
+        unit_price=entered.unit_price,
+        line_total=entered.gross,
+        **entered.columns("entered_unit_price"),
+        matched_receipt_qty=matched_qty,
+        unreceived_excess_qty=entered.quantity - matched_qty,
+        qty_discrepancy=entered.quantity > matched_qty,
+        price_discrepancy=entered.unit_price != expected_cost,
+        expected_unit_cost=expected_cost,
+        **fields,
+    )
+    ln.unreceived_excess_value = _excess_value(ln)
+    ln.price_variance_amount = quantize_money(
+        ln.line_total - ln.unreceived_excess_value - quantize_money(matched_qty * expected_cost)
+    )
+    return ln
+
+
 def _resolve_bill_line_inputs(
     db: Session,
     *,
@@ -416,20 +499,34 @@ def _resolve_bill_line_inputs(
     raw_lines: list[VendorBillLineInput],
     branch_id: uuid.UUID,
     scope: BranchScope,
+    kept: KeptUnits | None = None,
 ) -> tuple[list[VendorBillLine], bool, str | None]:
     """Validate and preview bill lines (including 3-way match flags) without posting GL.
 
     Receipt lines and PO items must belong to the bill's branch (``branch_id``).
     """
+    kept = kept or {}
     built_lines: list[VendorBillLine] = []
     any_discrepancy = False
     discrepancy_notes: list[str] = []
 
+    receipt_line_ids = [r.po_receipt_line_id for r in raw_lines if r.po_receipt_line_id]
+    po_item_ids = [r.po_item_id for r in raw_lines if r.po_item_id]
+    hold_items(
+        db,
+        [
+            *(r.item_id for r in raw_lines if r.item_id),
+            *db.scalars(
+                select(PurchaseOrderReceiptLine.item_id).where(
+                    PurchaseOrderReceiptLine.id.in_(receipt_line_ids)
+                )
+            ),
+            *db.scalars(
+                select(PurchaseOrderItem.item_id).where(PurchaseOrderItem.id.in_(po_item_ids))
+            ),
+        ],
+    )
     for idx, req in enumerate(raw_lines, start=1):
-        clean_price = quantize_cost(req.unit_price)
-        clean_qty = req.quantity
-        line_total = quantize_money(clean_qty * clean_price)
-
         po_receipt_line: PurchaseOrderReceiptLine | None = None
         po_item: PurchaseOrderItem | None = None
         item: InventoryItem | None = None
@@ -469,6 +566,17 @@ def _resolve_bill_line_inputs(
                 )
             po_item = db.get(PurchaseOrderItem, po_receipt_line.po_item_id)
             item = po_receipt_line.item
+            entered = _enter_bill_line(
+                db,
+                item,
+                req,
+                (
+                    kept_unit(kept, item.id, req.entry),
+                    snapshot_of(po_receipt_line),
+                    snapshot_of(po_item),
+                ),
+            )
+            clean_qty, clean_price = entered.quantity, entered.unit_price
             if not desc:
                 desc = f"{item.sku} — {item.name} ({po_receipt_line.receipt.receipt_number})"
 
@@ -483,7 +591,6 @@ def _resolve_bill_line_inputs(
             expected_cost = po_receipt_line.unit_cost
             qty_disc = excess_qty > Decimal("0")
             price_disc = clean_price != expected_cost
-            price_var = quantize_money(matched_qty * (clean_price - expected_cost))
 
             if qty_disc:
                 any_discrepancy = True
@@ -499,22 +606,15 @@ def _resolve_bill_line_inputs(
                 )
 
             built_lines.append(
-                VendorBillLine(
+                _matched_bill_line(
+                    entered,
+                    matched_qty=matched_qty,
+                    expected_cost=expected_cost,
                     line_no=idx,
                     po_receipt_line_id=po_receipt_line.id,
                     po_item_id=po_item.id if po_item else None,
                     item_id=item.id,
-                    account_id=None,
                     description=desc,
-                    quantity=clean_qty,
-                    unit_price=clean_price,
-                    line_total=line_total,
-                    matched_receipt_qty=matched_qty,
-                    unreceived_excess_qty=excess_qty,
-                    qty_discrepancy=qty_disc,
-                    price_discrepancy=price_disc,
-                    expected_unit_cost=expected_cost,
-                    price_variance_amount=price_var,
                 )
             )
         elif req.po_item_id is not None:
@@ -555,6 +655,17 @@ def _resolve_bill_line_inputs(
                     f"Multiple open receipt lines exist for PO item '{item.sku}'; "
                     "select specific po_receipt_line_id rows."
                 )
+            entered = _enter_bill_line(
+                db,
+                item,
+                req,
+                (
+                    kept_unit(kept, item.id, req.entry),
+                    *(snapshot_of(rl) for rl in open_rls),
+                    snapshot_of(po_item),
+                ),
+            )
+            clean_qty, clean_price = entered.quantity, entered.unit_price
             if len(open_rls) == 1:
                 rl = open_rls[0]
                 avail_unbilled = (
@@ -574,7 +685,6 @@ def _resolve_bill_line_inputs(
                 desc = f"{item.sku} — {item.name} ({po_item.purchase_order.po_number})"
             qty_disc = excess_qty > Decimal("0")
             price_disc = clean_price != expected_cost
-            price_var = quantize_money(matched_qty * (clean_price - expected_cost))
 
             if qty_disc:
                 any_discrepancy = True
@@ -590,22 +700,15 @@ def _resolve_bill_line_inputs(
                 )
 
             built_lines.append(
-                VendorBillLine(
+                _matched_bill_line(
+                    entered,
+                    matched_qty=matched_qty,
+                    expected_cost=expected_cost,
                     line_no=idx,
                     po_receipt_line_id=linked_rl_id,
                     po_item_id=po_item.id,
                     item_id=item.id,
-                    account_id=None,
                     description=desc,
-                    quantity=clean_qty,
-                    unit_price=clean_price,
-                    line_total=line_total,
-                    matched_receipt_qty=matched_qty,
-                    unreceived_excess_qty=excess_qty,
-                    qty_discrepancy=qty_disc,
-                    price_discrepancy=price_disc,
-                    expected_unit_cost=expected_cost,
-                    price_variance_amount=price_var,
                 )
             )
         else:
@@ -618,6 +721,8 @@ def _resolve_bill_line_inputs(
                 item = db.get(InventoryItem, req.item_id)
                 if item is None:
                     raise NotFoundError(f"Inventory item {req.item_id} not found")
+            source = kept_unit(kept, item.id, req.entry) if item is not None else None
+            entered = _enter_bill_line(db, item, req, (source,))
             if not desc:
                 desc = (
                     f"{item.sku} — {item.name}"
@@ -632,9 +737,10 @@ def _resolve_bill_line_inputs(
                     item_id=item.id if item else None,
                     account_id=acc.id,
                     description=desc,
-                    quantity=clean_qty,
-                    unit_price=clean_price,
-                    line_total=line_total,
+                    quantity=entered.quantity,
+                    unit_price=entered.unit_price,
+                    line_total=entered.gross,
+                    **entered.columns("entered_unit_price"),
                 )
             )
 
@@ -642,12 +748,48 @@ def _resolve_bill_line_inputs(
     return built_lines, any_discrepancy, notes_str
 
 
+def _assert_nothing_received_since(db: Session, bill: VendorBill) -> None:
+    """A line billed ahead of receipt must not post to Unbilled Clearing when unbilled goods of
+    its PO item have arrived since: nothing would match the two later."""
+    ahead = [ln.po_item_id for ln in bill.lines if ln.po_receipt_line_id is None and ln.po_item_id]
+    if not ahead:
+        return
+    arrived = db.scalar(
+        select(PurchaseOrderReceiptLine.po_item_id)
+        .where(
+            PurchaseOrderReceiptLine.po_item_id.in_(ahead),
+            PurchaseOrderReceiptLine.quantity_received
+            - PurchaseOrderReceiptLine.quantity_returned
+            - PurchaseOrderReceiptLine.quantity_billed
+            > Decimal("0"),
+        )
+        .limit(1)
+    )
+    if arrived is not None:
+        raise ConflictError(
+            "Goods arrived since this draft was saved. Delete the draft and enter the bill "
+            "again from the receipts."
+        )
+
+
+def _lock_revalued_stock(db: Session, receipt_lines: Iterable[PurchaseOrderReceiptLine]) -> None:
+    """Lock the stock whose cost a bill changes in item order, whatever the order of its lines."""
+    pairs = {
+        (rl.item_id, rl.receipt.location_id)
+        for rl in receipt_lines
+        if rl.item.item_type != ItemType.SERVICE.value
+    }
+    for item_id, location_id in sorted(pairs, key=lambda pair: (str(pair[0]), str(pair[1]))):
+        lock_or_create_balance(db, item_id=item_id, location_id=location_id)
+    lock_item_costs(db, (item_id for item_id, _location_id in pairs))
+
+
 def _post_vendor_bill_locked(
     db: Session,
     bill: VendorBill,
     *,
     actor_id: uuid.UUID,
-    actor_role: str | None,
+    actor_role: PermissionHolder | None,
     allow_discrepancy_override: bool,
     discrepancy_override_reason: str | None,
 ) -> None:
@@ -675,7 +817,9 @@ def _post_vendor_bill_locked(
     assert unbilled_clearing_id is not None
     assert ppv_acc_id is not None
 
-    # Lock referenced receipt lines & PO items deterministically
+    # Lock referenced receipt lines & PO items deterministically, and read them again: another
+    # bill or receipt may have changed them since the lines were matched.
+    db.flush()
     rl_ids = sorted({ln.po_receipt_line_id for ln in bill.lines if ln.po_receipt_line_id}, key=str)
     locked_rls: dict[uuid.UUID, PurchaseOrderReceiptLine] = {}
     if rl_ids:
@@ -690,6 +834,7 @@ def _post_vendor_bill_locked(
             .where(PurchaseOrderReceiptLine.id.in_(rl_ids))
             .order_by(PurchaseOrderReceiptLine.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_rls[rl.id] = rl
 
@@ -706,8 +851,19 @@ def _post_vendor_bill_locked(
             .where(PurchaseOrderItem.id.in_(po_item_ids))
             .order_by(PurchaseOrderItem.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_po_items[pi.id] = pi
+    _assert_nothing_received_since(db, bill)
+    _lock_revalued_stock(
+        db,
+        (
+            locked_rls[ln.po_receipt_line_id]
+            for ln in bill.lines
+            if ln.po_receipt_line_id is not None
+            and ln.unit_price != locked_rls[ln.po_receipt_line_id].unit_cost
+        ),
+    )
 
     je_lines: list[JournalLineInput] = []
     any_discrepancy = False
@@ -716,8 +872,7 @@ def _post_vendor_bill_locked(
     total_bill = Decimal("0")
 
     for ln in bill.lines:
-        ln.line_total = quantize_money(ln.quantity * ln.unit_price)
-        total_bill += ln.line_total
+        total_bill += ln.line_total  # stored when typed; never quantity x base price
 
         if ln.po_receipt_line_id is not None:
             rl = locked_rls[ln.po_receipt_line_id]
@@ -734,7 +889,7 @@ def _post_vendor_bill_locked(
             ln.price_discrepancy = ln.unit_price != rl.unit_cost
 
             grni_clear = quantize_money(matched_qty * rl.unit_cost)
-            excess_val = quantize_money(excess_qty * ln.unit_price)
+            excess_val = ln.unreceived_excess_value = _excess_value(ln)
             billed_matched_val = quantize_money(ln.line_total - excess_val)
             price_diff_total = quantize_money(billed_matched_val - grni_clear)
             ln.price_variance_amount = price_diff_total
@@ -758,7 +913,12 @@ def _post_vendor_bill_locked(
             ppv = Decimal("0")
             item = rl.item
             if price_diff_total != Decimal("0"):
-                if item.item_type == ItemType.SERVICE.value:
+                if (
+                    item.item_type == ItemType.SERVICE.value
+                    or ln.unit_price == rl.unit_cost
+                ):
+                    # Same price per base unit: the difference is only the rounding of a
+                    # carton price, which must not move the stock cost.
                     ppv = price_diff_total
                 else:
                     bal = lock_or_create_balance(
@@ -856,6 +1016,7 @@ def _post_vendor_bill_locked(
             po_item = locked_po_items[ln.po_item_id]
             ln.matched_receipt_qty = Decimal("0")
             ln.unreceived_excess_qty = ln.quantity
+            ln.unreceived_excess_value = ln.line_total
             ln.qty_discrepancy = True
             ln.expected_unit_cost = po_item.unit_cost
             ln.price_discrepancy = ln.unit_price != po_item.unit_cost
@@ -966,7 +1127,7 @@ def create_vendor_bill(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
     idempotency_key: str | None = None,
 ) -> VendorBillDetailOut:
     """Create (and optionally post) a vendor bill on the active write branch; a bill from a
@@ -1124,6 +1285,7 @@ def update_draft_vendor_bill(
         bill.notes = payload.notes
 
     if payload.lines is not None:
+        kept = kept_units(bill.lines)
         bill.lines.clear()
         db.flush()
         new_lines, any_disc, disc_notes = _resolve_bill_line_inputs(
@@ -1133,6 +1295,7 @@ def update_draft_vendor_bill(
             raw_lines=payload.lines,
             branch_id=bill.branch_id,
             scope=scope,
+            kept=kept,
         )
         bill.lines.extend(new_lines)
         subtotal = quantize_money(sum((ln.line_total for ln in new_lines), Decimal("0")))
@@ -1157,7 +1320,12 @@ def delete_draft_vendor_bill(
     db: Session, bill_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
     _assert_bill_in_scope(db, scope, bill_id, for_write=True)
-    bill = db.get(VendorBill, bill_id)
+    bill = db.scalar(
+        select(VendorBill)
+        .where(VendorBill.id == bill_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if bill is None:
         raise NotFoundError("Vendor bill not found")
     if bill.status != VendorBillStatus.DRAFT.value:
@@ -1184,7 +1352,7 @@ def post_vendor_bill(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
-    actor_role: str | None = None,
+    actor_role: PermissionHolder | None = None,
 ) -> VendorBillDetailOut:
     _assert_bill_in_scope(db, scope, bill_id, for_write=True)
     bill = db.scalar(
@@ -1268,6 +1436,7 @@ def reverse_vendor_bill(
             .where(PurchaseOrderReceiptLine.id.in_(rl_ids))
             .order_by(PurchaseOrderReceiptLine.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_rls[rl.id] = rl
 
@@ -1283,8 +1452,17 @@ def reverse_vendor_bill(
             .where(PurchaseOrderItem.id.in_(po_item_ids))
             .order_by(PurchaseOrderItem.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_po_items[pi.id] = pi
+    _lock_revalued_stock(
+        db,
+        (
+            locked_rls[ln.po_receipt_line_id]
+            for ln in bill.lines
+            if ln.po_receipt_line_id is not None and ln.inventory_reval_amount != Decimal("0")
+        ),
+    )
 
     # Quantities billed before receipt may since have been settled by a goods receipt
     # (Unbilled Clearing -> receipt). Reversing the bill would then leave the receipt
@@ -1302,14 +1480,31 @@ def reverse_vendor_bill(
             excess_by_po_item[pi_id] = (
                 excess_by_po_item.get(pi_id, Decimal("0")) + ln.unreceived_excess_qty
             )
+    in_clearing: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
     for pi_id, bill_excess in excess_by_po_item.items():
-        outstanding_q, _ = prebilled_outstanding(db, pi_id)
-        if outstanding_q < bill_excess:
+        in_clearing[pi_id] = prebilled_outstanding(db, pi_id)
+        if in_clearing[pi_id][0] < bill_excess:
             raise ConflictError(
                 f"Bill '{bill.bill_number}' was billed ahead of receipt and those goods have "
                 "since been received against it; record a purchase return / vendor credit "
                 "instead of reversing the bill."
             )
+
+    def release_clearing(ln: VendorBillLine, pi_id: uuid.UUID) -> Decimal:
+        """What the reversal of a line takes out of Unbilled Clearing.
+
+        Receipts settle the average value of all bills ahead of receipt, so what is left can
+        differ from this bill's value. The last quantity takes everything that is left, and
+        never more than that is taken; the difference is a price variance.
+        """
+        quantity, value = in_clearing[pi_id]
+        quantity -= ln.unreceived_excess_qty
+        released = value
+        if quantity > Decimal("0"):
+            released = min(ln.unreceived_excess_value, max(value, Decimal("0")))
+        in_clearing[pi_id] = (quantity, value - released)
+        ln.clearing_released_value = released
+        return released
 
     rev_lines: list[JournalLineInput] = []
     for ln in bill.lines:
@@ -1321,7 +1516,9 @@ def reverse_vendor_bill(
                 pi.quantity_billed = max(Decimal("0"), pi.quantity_billed - ln.quantity)
 
             grni_clear = quantize_money(ln.matched_receipt_qty * rl.unit_cost)
-            excess_val = quantize_money(ln.unreceived_excess_qty * ln.unit_price)
+            released = Decimal("0")
+            if ln.unreceived_excess_qty > Decimal("0"):
+                released = release_clearing(ln, rl.po_item_id)
             if grni_clear > Decimal("0"):
                 rev_lines.append(
                     JournalLineInput(
@@ -1336,12 +1533,12 @@ def reverse_vendor_bill(
                         ),
                     )
                 )
-            if excess_val > Decimal("0"):
+            if released != Decimal("0"):
                 rev_lines.append(
                     JournalLineInput(
                         account_id=unbilled_clearing_id,
-                        debit=Decimal("0"),
-                        credit=excess_val,
+                        debit=max(-released, Decimal("0")),
+                        credit=max(released, Decimal("0")),
                         recipient_id=bill.vendor_id,
                         location_id=rl.receipt.location_id,
                         item_id=ln.item_id,
@@ -1394,8 +1591,11 @@ def reverse_vendor_bill(
                         )
                     )
             # Net PPV effect = reverse original PPV + any unrecoverable inventory reval delta
+            # + what is not taken out of Unbilled Clearing
             net_ppv_rev = quantize_money(
-                -ln.ppv_amount + (-ln.inventory_reval_amount - actual_rev_inv)
+                -ln.ppv_amount
+                + (-ln.inventory_reval_amount - actual_rev_inv)
+                + (released - ln.unreceived_excess_value)
             )
             if net_ppv_rev != Decimal("0"):
                 rev_lines.append(
@@ -1412,12 +1612,28 @@ def reverse_vendor_bill(
         elif ln.po_item_id is not None:
             pi = locked_po_items[ln.po_item_id]
             pi.quantity_billed = max(Decimal("0"), pi.quantity_billed - ln.quantity)
-            if ln.line_total > Decimal("0"):
+            released = release_clearing(ln, ln.po_item_id)
+            not_released = quantize_money(ln.line_total - released)
+            if not_released != Decimal("0"):
+                rev_lines.append(
+                    JournalLineInput(
+                        account_id=ppv_acc_id,
+                        debit=max(-not_released, Decimal("0")),
+                        credit=max(not_released, Decimal("0")),
+                        recipient_id=bill.vendor_id,
+                        item_id=ln.item_id,
+                        description=(
+                            f"Received at another price, reversal of {bill.bill_number} "
+                            f"line {ln.line_no}"
+                        ),
+                    )
+                )
+            if released != Decimal("0"):
                 rev_lines.append(
                     JournalLineInput(
                         account_id=unbilled_clearing_id,
-                        debit=Decimal("0"),
-                        credit=ln.line_total,
+                        debit=max(-released, Decimal("0")),
+                        credit=max(released, Decimal("0")),
                         recipient_id=bill.vendor_id,
                         item_id=ln.item_id,
                         description=(
@@ -1439,7 +1655,8 @@ def reverse_vendor_bill(
                     )
                 )
 
-    if bill.journal_entry_id is not None and rev_lines:
+    # A bill of 0 has no journal, but its reversal can still release Unbilled Clearing.
+    if rev_lines:
         if bill.total > Decimal("0"):
             rev_lines.append(
                 JournalLineInput(
@@ -1463,9 +1680,10 @@ def reverse_vendor_bill(
             branch_id=bill.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, bill.journal_entry_id)
-        if orig_je is not None:
-            orig_je.status = JournalStatus.REVERSED.value
+        if bill.journal_entry_id is not None:
+            orig_je = db.get(JournalEntry, bill.journal_entry_id)
+            if orig_je is not None:
+                orig_je.status = JournalStatus.REVERSED.value
         bill.reversal_journal_entry_id = rev_je.id
 
     bill.status = VendorBillStatus.REVERSED.value
@@ -1613,6 +1831,7 @@ def create_vendor_payment(
             .where(VendorBill.id.in_(bill_ids))
             .order_by(VendorBill.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     }
 
@@ -1770,6 +1989,7 @@ def reverse_vendor_payment(
             .where(VendorBill.id.in_(bill_ids))
             .order_by(VendorBill.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     }
     for alloc in payment.allocations:
@@ -1846,7 +2066,8 @@ def reverse_vendor_payment(
 
 
 def reconcile_payables(db: Session) -> PayablesReconciliationOut:
-    """Verify AP Control (2000) and GRNI (2100) match open AP & unbilled receipt subledgers."""
+    """Verify AP Control (2000), GRNI (2100), Unbilled Clearing and vendor advances match their
+    subledgers."""
     bootstrap_accounting_defaults(db)
     acc_defaults = get_settings_for_account_resolution(db)
     ap_acc = db.get(Account, acc_defaults["ap"]) if acc_defaults["ap"] else None
@@ -1898,6 +2119,18 @@ def reconcile_payables(db: Session) -> PayablesReconciliationOut:
         )
     )
     grni_variance = quantize_money(unbilled_receipts_value - grni_gl_balance)
+    clearing_id = acc_defaults["unbilled_clearing"]
+    clearing_acc = db.get(Account, clearing_id) if clearing_id else None
+    clearing_gl_balance = (
+        quantize_money(clearing_acc.current_balance) if clearing_acc else Decimal("0")
+    )
+    billed_not_received_value = quantize_money(
+        sum(
+            (value for quantity, value in prebilled_by_po_item(db).values() if quantity > 0),
+            Decimal("0"),
+        )
+    )
+    clearing_variance = quantize_money(billed_not_received_value - clearing_gl_balance)
     advances_gl_balance, open_advances_balance = advances_reconciliation(db)
     advances_variance = quantize_money(open_advances_balance - advances_gl_balance)
 
@@ -1912,6 +2145,10 @@ def reconcile_payables(db: Session) -> PayablesReconciliationOut:
         unbilled_receipts_value=unbilled_receipts_value,
         grni_variance=grni_variance,
         is_grni_reconciled=(grni_variance == Decimal("0")),
+        clearing_gl_balance=clearing_gl_balance,
+        billed_not_received_value=billed_not_received_value,
+        clearing_variance=clearing_variance,
+        is_clearing_reconciled=(clearing_variance == Decimal("0")),
         advances_gl_balance=advances_gl_balance,
         open_advances_balance=open_advances_balance,
         advances_variance=advances_variance,

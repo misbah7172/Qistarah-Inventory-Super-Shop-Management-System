@@ -5,17 +5,18 @@ import {
   Clock,
   Minus,
   Plus,
-  QrCode,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
+import { BatchEntry, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { SerialInputList } from "@/components/common/SerialInputList";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import {
@@ -49,8 +50,23 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { isAdjustmentOffset, QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  chosenBody,
+  chosenProblem,
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  type ChosenBatches,
+  type TypedBatch,
+} from "@/lib/batches";
+import { useOnBranchSwitch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
+import { scannedQuantity, scanProblem, useScan, useWithScannedItems, type ScanMessage } from "@/lib/scan";
+import { quantityText } from "@/lib/units";
 import type {
   Account,
   Balance,
@@ -61,35 +77,34 @@ import type {
   SerialUnit,
   StockAdjustment,
   StockAdjustmentReason,
+  StockAdjustmentReasonInfo,
 } from "@/types/api";
-
-const CONTROL_SUBTYPES = new Set([
-  "inventory",
-  "inventory_in_transit",
-  "shipped_not_invoiced",
-  "accounts_receivable",
-  "accounts_payable",
-  "grni",
-  "prepaid_unreceived",
-  "vendor_advance",
-  "opening_balance_equity",
-]);
 
 interface DraftAdjustmentLine {
   item_id: string;
   counted_qty: string;
   decrease_mode: "decrease" | "defect_scrap";
   serial_numbers: string[];
+  /** Goods out: null = the system chooses. */
+  chosen: ChosenBatches;
+  /** Goods in. */
+  typed: TypedBatch[];
 }
+
+/** Quantity of a change as text, without floating point noise. */
+const changeText = (diff: number) => String(Math.round(Math.abs(diff) * 10_000) / 10_000);
 
 const REASON_LABELS: Record<StockAdjustmentReason, string> = {
   cycle_count: "Cycle Count / Physical Stocktake",
   damaged: "Damaged in Warehouse",
   defect_scrap: "Defective / Scrap Write-Off",
   found_stock: "Found / Unrecorded Stock",
-  shrinkage: "Lost / Shrinkage",
+  shrinkage: "Count shortage",
+  expiry: "Expired",
+  loss: "Lost or stolen",
+  sample: "Sample / promotion",
   entry_correction: "Data Entry Correction",
-  internal_use: "Internal Use / Sample",
+  internal_use: "Internal use",
 };
 
 function statusVariant(
@@ -101,6 +116,20 @@ function statusVariant(
   return "secondary";
 }
 
+/** An adjustment made by a stock take can have thousands of lines, so the list sends only their
+ * number and the stock take has the details. */
+function CountAdjustmentLines({ adjustment }: { adjustment: StockAdjustment }) {
+  const { hasPermission } = useAuth();
+  const text = `${formatNumber(adjustment.line_count)} items from ${adjustment.stock_count_number ?? "a stock take"}`;
+  return hasPermission("stock:count") || hasPermission("stock:count_approve") ? (
+    <Link to={`/stock-counts/${adjustment.stock_count_id}`} className="text-primary hover:underline">
+      {text}
+    </Link>
+  ) : (
+    <span>{text}</span>
+  );
+}
+
 export function StockAdjustmentsPage() {
   const { user, hasPermission } = useAuth();
   const { symbol } = useCurrency();
@@ -109,20 +138,29 @@ export function StockAdjustmentsPage() {
   const canRequest =
     hasPermission("stock:adjust_request") || hasPermission("stock:adjust");
   const canApprove = hasPermission("stock:adjust");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [activeTab, setActiveTab] = useState("worksheet");
-  const [selectedLocId, setSelectedLocId] = useState("");
+  // "Write off" on the Expiry Dates page opens the worksheet with one expired batch.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [writeOff, setWriteOff] = useState(() =>
+    searchParams.get("reason") === "expiry" && searchParams.get("item")
+      ? {
+          itemId: searchParams.get("item") ?? "",
+          batchId: searchParams.get("batch") ?? "",
+          quantity: searchParams.get("quantity") ?? "",
+        }
+      : null
+  );
+  const [selectedLocId, setSelectedLocId] = useState(
+    writeOff ? (searchParams.get("location") ?? "") : ""
+  );
   const [reasonCategory, setReasonCategory] =
-    useState<StockAdjustmentReason>("cycle_count");
+    useState<StockAdjustmentReason>(writeOff ? "expiry" : "cycle_count");
   const [offsetAccountId, setOffsetAccountId] = useState("");
   const [reasonNotes, setReasonNotes] = useState("");
   const [lines, setLines] = useState<DraftAdjustmentLine[]>([]);
   const [pickerItemId, setPickerItemId] = useState("");
-  const [scanInput, setScanInput] = useState("");
-  const [scanMsg, setScanMsg] = useState<{
-    kind: "success" | "destructive";
-    text: string;
-  } | null>(null);
   const [formBanner, setFormBanner] = useState<{
     kind: "success" | "destructive";
     text: string;
@@ -186,28 +224,36 @@ export function StockAdjustmentsPage() {
     enabled: canRequest,
   });
 
-  const nonControlAccounts = useMemo(
-    () =>
-      (accountsQuery.data ?? []).filter(
-        (a) => a.is_active && !CONTROL_SUBTYPES.has(a.account_subtype)
-      ),
-    [accountsQuery.data]
-  );
+  // Same rule as the server. A chosen account stays listed, so the select shows what is sent.
+  const offsetAccounts = (onlyIncreases: boolean, chosenId: string) =>
+    (accountsQuery.data ?? []).filter(
+      (a) => a.id === chosenId || (a.is_active && isAdjustmentOffset(a, onlyIncreases))
+    );
 
-  const defaultAdjAccountId = useMemo(() => {
-    const acc5100 = nonControlAccounts.find((a) => a.code === "5100");
-    return acc5100?.id ?? "";
-  }, [nonControlAccounts]);
+  // The server decides which account a reason posts to; another one can still be chosen.
+  const reasonsQuery = useQuery({
+    queryKey: ["adjustments", "reasons"],
+    queryFn: () => apiRequest<StockAdjustmentReasonInfo[]>("/inventory/adjustment-reasons"),
+    enabled: hasPermission("stock:adjust_request"),
+  });
+  const reasonInfo = (reason: StockAdjustmentReason) =>
+    reasonsQuery.data?.find((r) => r.reason === reason);
+  const defaultAccountLabel = (reason: StockAdjustmentReason) => {
+    const info = reasonInfo(reason);
+    return info?.account_code
+      ? `${info.account_code} — ${info.account_name ?? ""} (default)`
+      : "Default account of this reason";
+  };
+  const decreaseOnly = reasonInfo(reasonCategory)?.decrease_only ?? false;
 
-  const effectiveOffsetAccountId = offsetAccountId || defaultAdjAccountId;
-
-  const physicalItems = useMemo(
+  const listedItems = useMemo(
     () =>
       (itemsQuery.data?.items ?? []).filter(
         (i) => i.item_type !== "service" && !i.is_archived
       ),
     [itemsQuery.data?.items]
   );
+  const { items: physicalItems, remember } = useWithScannedItems(listedItems);
 
   const itemById = useMemo(
     () => new Map(physicalItems.map((i) => [i.id, i])),
@@ -222,6 +268,13 @@ export function StockAdjustmentsPage() {
     return map;
   }, [balancesQuery.data]);
 
+  const draftOnlyIncreases =
+    !decreaseOnly &&
+    lines.length > 0 &&
+    lines.every(
+      (l) => Number(l.counted_qty) >= Number(balanceByItem.get(l.item_id)?.quantity_on_hand ?? "0")
+    );
+
   const serialsByItemAtLocation = useMemo(() => {
     const map = new Map<string, SerialUnit[]>();
     for (const su of serialsQuery.data ?? []) {
@@ -234,8 +287,6 @@ export function StockAdjustmentsPage() {
   }, [serialsQuery.data, effectiveLocationId]);
 
   const addItemToWorksheet = (itemId: string, scannedSerial?: string) => {
-    const item = itemById.get(itemId);
-    if (!item) return;
     const bal = balanceByItem.get(itemId);
     const onHand = Number(bal?.quantity_on_hand ?? "0");
 
@@ -251,15 +302,15 @@ export function StockAdjustmentsPage() {
           l.item_id === itemId
             ? {
                 ...l,
-                counted_qty: String(nextCounted),
+                counted_qty: quantityText(nextCounted),
                 serial_numbers: nextSerials,
               }
             : l
         );
       }
       const initialCounted = scannedSerial
-        ? String(Math.max(0, onHand - 1))
-        : String(onHand);
+        ? quantityText(Math.max(0, onHand - 1))
+        : String(Math.max(0, onHand)); // a count is never below zero
       return [
         ...prev,
         {
@@ -270,62 +321,90 @@ export function StockAdjustmentsPage() {
               ? "defect_scrap"
               : "decrease",
           serial_numbers: scannedSerial ? [scannedSerial] : [],
+          chosen: null,
+          typed: [newTypedBatch()],
         },
       ];
     });
   };
 
-  const handleScanAdd = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setScanMsg({ kind: "destructive", text: `Code '${code}' not found in inventory.` });
-        return;
-      }
-      if (res.item.item_type === "service" || res.item.is_archived) {
-        setScanMsg({
-          kind: "destructive",
-          text: `'${res.item.sku}' is a service or archived item and cannot be stock-adjusted.`,
-        });
-        return;
-      }
-      if (res.entity_type === "serial_unit" && res.serial) {
-        if (
-          res.serial.status !== "in_stock" ||
-          (effectiveLocationId && res.serial.current_location_id !== effectiveLocationId)
-        ) {
-          setScanMsg({
-            kind: "destructive",
-            text: `Serial ${res.serial.serial_number} is not in stock at the selected location.`,
-          });
-          return;
-        }
-        addItemToWorksheet(res.item.id, res.serial.serial_number);
-        setScanMsg({
-          kind: "success",
-          text: `Added serial ${res.serial.serial_number} (${res.item.sku}) to worksheet.`,
-        });
-      } else {
-        addItemToWorksheet(res.item.id);
-        setScanMsg({
-          kind: "success",
-          text: `Added ${res.item.sku} (${res.item.name}) to worksheet.`,
-        });
-      }
-      setScanInput("");
-    } catch (err) {
-      setScanMsg({
+  const writeOffItemQuery = useQuery({
+    queryKey: ["item", writeOff?.itemId],
+    queryFn: () => apiRequest<ItemWithStock>(`/items/${writeOff?.itemId}`),
+    enabled: writeOff !== null && canRequest,
+  });
+  const writeOffItem = writeOffItemQuery.data;
+  const writeOffBalances = balancesQuery.data;
+  useEffect(() => {
+    if (!writeOff || !writeOffItem || !writeOffBalances) return;
+    const onHand = Number(
+      writeOffBalances.find((b) => b.item_id === writeOff.itemId)?.quantity_on_hand ?? "0"
+    );
+    const quantity = Math.min(Number(writeOff.quantity) || 0, onHand);
+    remember(writeOffItem);
+    setLines([
+      {
+        item_id: writeOff.itemId,
+        counted_qty: String(Math.round((onHand - quantity) * 10_000) / 10_000),
+        decrease_mode: "decrease",
+        serial_numbers: [],
+        chosen: writeOff.batchId ? { [writeOff.batchId]: String(quantity) } : null,
+        typed: [newTypedBatch()],
+      },
+    ]);
+    setWriteOff(null);
+    setSearchParams({}, { replace: true });
+  }, [writeOff, writeOffItem, writeOffBalances, remember, setSearchParams]);
+
+  // The counted quantities are about the stock of the old branch.
+  useOnBranchSwitch(() => {
+    setSelectedLocId("");
+    setLines([]);
+    setWriteOff(null);
+  });
+
+  const updateBatches = (
+    itemId: string,
+    patch: Partial<Pick<DraftAdjustmentLine, "chosen" | "typed">>
+  ) => setLines((prev) => prev.map((l) => (l.item_id === itemId ? { ...l, ...patch } : l)));
+
+  const onScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = scanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    if (item.item_type === "service" || item.is_archived) {
+      return {
         kind: "destructive",
-        text: err instanceof Error ? err.message : "Could not scan code",
-      });
+        text: `'${item.sku}' is a service or archived item and cannot be stock-adjusted.`,
+      };
     }
+    if (!balancesQuery.data) {
+      return { kind: "destructive", text: `${item.sku}: stock is still loading, scan again.` };
+    }
+    remember(item);
+    if (res.serial) {
+      const serial = res.serial.serial_number;
+      if (
+        res.serial.status !== "in_stock" ||
+        (effectiveLocationId && res.serial.current_location_id !== effectiveLocationId)
+      ) {
+        return {
+          kind: "destructive",
+          text: `Serial ${serial} is not in stock at the selected location.`,
+        };
+      }
+      addItemToWorksheet(item.id, serial);
+      return { kind: "success", text: `Added serial ${serial} (${item.sku}) to worksheet.` };
+    }
+    addItemToWorksheet(item.id);
+    // A scan never counts here: the counted quantity is typed.
+    const { unit } = scannedQuantity(res);
+    const pack = unit
+      ? ` 1 ${unit.unit_code} = ${formatNumber(unit.unit_factor)} ${item.unit_of_measure}, enter the counted ${item.unit_of_measure}.`
+      : "";
+    return { kind: "success", text: `Added ${item.sku} (${item.name}) to worksheet.${pack}` };
   };
+  const scan = useScan({ onScan, isSaving: () => submitRequestMut.isPending });
 
   const submitRequestMut = useMutation<StockAdjustment, ApiError>({
     mutationFn: () => {
@@ -345,6 +424,13 @@ export function StockAdjustmentsPage() {
         );
       }
 
+      const increase = decreaseOnly ? prepared.find((row) => row.diff > 0) : undefined;
+      if (increase) {
+        throw new Error(
+          `"${REASON_LABELS[reasonCategory]}" can only take stock out. Lower the New Qty of ${increase.item?.sku}.`
+        );
+      }
+
       for (const row of prepared) {
         if (
           row.item?.is_serialized &&
@@ -355,6 +441,12 @@ export function StockAdjustmentsPage() {
             `Select the exact ${Math.abs(row.diff)} serial unit(s) being removed/scrapped for ${row.item.sku}.`
           );
         }
+        if (!tracksBatches(row.item) || !row.item) continue;
+        const problem =
+          row.diff < 0
+            ? chosenProblem(row.line.chosen, changeText(row.diff))
+            : typedProblem(row.line.typed, row.item, changeText(row.diff));
+        if (problem) throw new Error(`${row.item.sku}: ${problem}.`);
       }
 
       return apiRequest<StockAdjustment>("/inventory/adjustments", {
@@ -363,12 +455,21 @@ export function StockAdjustmentsPage() {
           location_id: effectiveLocationId || null,
           reason_category: reasonCategory,
           reason_notes: reasonNotes.trim(),
-          offset_account_id: effectiveOffsetAccountId || null,
+          offset_account_id: offsetAccountId || null,
           lines: prepared.map((row) => ({
             item_id: row.line.item_id,
             counted_qty: String(row.counted),
             direction: row.diff < 0 ? row.line.decrease_mode : "increase",
             serial_numbers: row.item?.is_serialized ? row.line.serial_numbers : [],
+            batches: !tracksBatches(row.item)
+              ? undefined
+              : row.diff < 0
+                ? chosenBody(row.line.chosen)
+                : typedBody(
+                    row.line.typed,
+                    row.item ?? { track_batch: false, track_expiry: false },
+                    changeText(row.diff)
+                  ),
           })),
         }),
       });
@@ -412,7 +513,9 @@ export function StockAdjustmentsPage() {
       setActionError(null);
       setFormBanner({
         kind: "success",
-        text: `Approved and posted ${approved.reference_code} (${formatCurrency(approved.total_cost_impact, symbol)} value impact).`,
+        text: canSeeCosts
+          ? `Approved and posted ${approved.reference_code} (${formatCurrency(approved.total_cost_impact, symbol)} value impact).`
+          : `Approved and posted ${approved.reference_code}.`,
       });
     },
     onError: (err) => setActionError(err.message),
@@ -498,11 +601,7 @@ export function StockAdjustmentsPage() {
     0
   );
   const shrinkageWriteOffValue = approvedList.reduce(
-    (sum, a) =>
-      sum +
-      a.lines
-        .filter((l) => Number(l.line_cost_impact) < 0)
-        .reduce((ls, l) => ls + Math.abs(Number(l.line_cost_impact)), 0),
+    (sum, a) => sum + Number(a.loss_value || 0),
     0
   );
 
@@ -515,6 +614,7 @@ export function StockAdjustmentsPage() {
       a.reference_code.toLowerCase().includes(q) ||
       a.reason_notes.toLowerCase().includes(q) ||
       a.requested_by_username.toLowerCase().includes(q) ||
+      (a.stock_count_number ?? "").toLowerCase().includes(q) ||
       a.lines.some(
         (l) =>
           l.item_sku.toLowerCase().includes(q) ||
@@ -574,25 +674,32 @@ export function StockAdjustmentsPage() {
             </CardTitle>
           </CardHeader>
         </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardDescription>Approved Write-Offs / Reductions</CardDescription>
-            <CardTitle className="text-2xl font-mono text-destructive">
-              -{formatCurrency(shrinkageWriteOffValue, symbol)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
-        <Card>
-          <CardHeader className="pb-1">
-            <CardDescription>Net Approved Value Impact</CardDescription>
-            <CardTitle className="text-2xl font-mono">
-              {netApprovedImpact >= 0 ? "+" : ""}
-              {formatCurrency(netApprovedImpact, symbol)}
-            </CardTitle>
-          </CardHeader>
-        </Card>
+        {canSeeCosts && (
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Approved Write-Offs / Reductions</CardDescription>
+              <CardTitle className="text-2xl font-mono text-destructive">
+                -{formatCurrency(shrinkageWriteOffValue, symbol)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        )}
+        {canSeeCosts && (
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Net Approved Value Impact</CardDescription>
+              <CardTitle className="text-2xl font-mono">
+                {netApprovedImpact >= 0 ? "+" : ""}
+                {formatCurrency(netApprovedImpact, symbol)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        )}
       </div>
 
+      {writeOffItemQuery.isError && (
+        <Alert variant="destructive">{writeOffItemQuery.error.message}</Alert>
+      )}
       {formBanner && (
         <Alert variant={formBanner.kind}>{formBanner.text}</Alert>
       )}
@@ -629,7 +736,7 @@ export function StockAdjustmentsPage() {
                   onChange={(locId) => {
                     setSelectedLocId(locId);
                     setLines((prev) =>
-                      prev.map((l) => ({ ...l, serial_numbers: [] }))
+                      prev.map((l) => ({ ...l, serial_numbers: [], chosen: null }))
                     );
                   }}
                   locations={locations}
@@ -642,12 +749,8 @@ export function StockAdjustmentsPage() {
                   onChange={(e) => {
                     const nextReason = e.target.value as StockAdjustmentReason;
                     setReasonCategory(nextReason);
-                    if (nextReason === "internal_use") {
-                      const acc6000 = nonControlAccounts.find((a) => a.code === "6000");
-                      if (acc6000) setOffsetAccountId(acc6000.id);
-                    } else if (!offsetAccountId || offsetAccountId === nonControlAccounts.find((a) => a.code === "6000")?.id) {
-                      setOffsetAccountId(defaultAdjAccountId);
-                    }
+                    // "Expired" offers other batches than the other reasons.
+                    setLines((all) => all.map((l) => ({ ...l, chosen: null })));
                   }}
                 >
                   {(Object.keys(REASON_LABELS) as StockAdjustmentReason[]).map((k) => (
@@ -656,22 +759,23 @@ export function StockAdjustmentsPage() {
                     </option>
                   ))}
                 </Select>
+                {decreaseOnly && (
+                  <p className="text-xs text-muted-foreground">This reason only takes stock out.</p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label>Offset Account</Label>
                 <AccountQuickAddSelect
-                  value={effectiveOffsetAccountId}
+                  allowedSubtypes={QUICK_ADD_SUBTYPES.adjustmentOffset}
+                  value={offsetAccountId}
                   onChange={(v) => setOffsetAccountId(v)}
                 >
-                  {nonControlAccounts.length === 0 ? (
-                    <option value="">5100 — Inventory Adjustment &amp; Shrinkage (Default)</option>
-                  ) : (
-                    nonControlAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.code} — {acc.name}
-                      </option>
-                    ))
-                  )}
+                  <option value="">{defaultAccountLabel(reasonCategory)}</option>
+                  {offsetAccounts(draftOnlyIncreases, offsetAccountId).map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} — {acc.name}
+                    </option>
+                  ))}
                 </AccountQuickAddSelect>
               </div>
               <div className="space-y-1.5">
@@ -691,30 +795,7 @@ export function StockAdjustmentsPage() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex flex-wrap gap-2">
-                <div className="flex flex-1 gap-2 min-w-[240px]">
-                  <div className="relative flex-1">
-                    <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      className="pl-8 font-mono text-xs"
-                      placeholder="Scan item barcode, SKU, or serial number..."
-                      value={scanInput}
-                      onChange={(e) => setScanInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void handleScanAdd(scanInput);
-                        }
-                      }}
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void handleScanAdd(scanInput)}
-                  >
-                    Scan Add
-                  </Button>
-                </div>
+                <ScanBox scan={scan} label="Scan an item barcode, SKU or serial number" />
 
                 <div className="flex flex-1 gap-2 min-w-[280px]">
                   <ItemQuickAddSelect
@@ -748,7 +829,7 @@ export function StockAdjustmentsPage() {
                 </div>
               </div>
 
-              {scanMsg && <Alert variant={scanMsg.kind}>{scanMsg.text}</Alert>}
+              <ScanNotice scan={scan} />
 
               <div className="overflow-x-auto rounded-md border">
                 <Table>
@@ -759,8 +840,10 @@ export function StockAdjustmentsPage() {
                       <TableHead className="w-32 text-right">New Qty</TableHead>
                       <TableHead className="w-32 text-right">Change (+/-)</TableHead>
                       <TableHead className="w-40">Adjustment Type</TableHead>
-                      <TableHead>Serial Numbers</TableHead>
-                      <TableHead className="text-right">Value Impact</TableHead>
+                      <TableHead>Serial Numbers / Batches</TableHead>
+                      {canSeeCosts && (
+                        <TableHead className="text-right">Value Impact</TableHead>
+                      )}
                       <TableHead className="w-12" />
                     </TableRow>
                   </TableHeader>
@@ -768,7 +851,7 @@ export function StockAdjustmentsPage() {
                     {lines.length === 0 ? (
                       <TableRow>
                         <TableCell
-                          colSpan={8}
+                          colSpan={canSeeCosts ? 8 : 7}
                           className="py-8 text-center text-sm text-muted-foreground"
                         >
                           Scan an item or choose one above to start your quantity adjustment worksheet.
@@ -826,7 +909,7 @@ export function StockAdjustmentsPage() {
                                         l.item_id === line.item_id
                                           ? {
                                               ...l,
-                                              counted_qty: String(nextVal),
+                                              counted_qty: quantityText(nextVal),
                                               serial_numbers: [],
                                             }
                                           : l
@@ -840,7 +923,7 @@ export function StockAdjustmentsPage() {
                                   type="number"
                                   min="0"
                                   step={
-                                    item.is_serialized || item.unit_of_measure === "pcs"
+                                    item.is_serialized || item.whole_units_only
                                       ? "1"
                                       : "any"
                                   }
@@ -871,7 +954,7 @@ export function StockAdjustmentsPage() {
                                         l.item_id === line.item_id
                                           ? {
                                               ...l,
-                                              counted_qty: String(nextVal),
+                                              counted_qty: quantityText(nextVal),
                                               serial_numbers: [],
                                             }
                                           : l
@@ -887,7 +970,7 @@ export function StockAdjustmentsPage() {
                               <Input
                                 type="number"
                                 step={
-                                  item.is_serialized || item.unit_of_measure === "pcs"
+                                  item.is_serialized || item.whole_units_only
                                     ? "1"
                                     : "any"
                                 }
@@ -898,7 +981,7 @@ export function StockAdjustmentsPage() {
                                       ? "text-destructive"
                                       : ""
                                 }`}
-                                value={Number.isNaN(counted) ? "0" : String(diff)}
+                                value={Number.isNaN(counted) ? "0" : quantityText(diff)}
                                 onChange={(e) => {
                                   const delta = Number(e.target.value || "0");
                                   const nextCounted = Math.max(0, onHand + delta);
@@ -907,7 +990,7 @@ export function StockAdjustmentsPage() {
                                       l.item_id === line.item_id
                                         ? {
                                             ...l,
-                                            counted_qty: String(nextCounted),
+                                            counted_qty: quantityText(nextCounted),
                                             serial_numbers: [],
                                           }
                                         : l
@@ -948,7 +1031,37 @@ export function StockAdjustmentsPage() {
                               )}
                             </TableCell>
                             <TableCell className="min-w-[230px]">
-                              {!item.is_serialized ? (
+                              {tracksBatches(item) ? (
+                                diff === 0 ? (
+                                  <span className="text-xs text-muted-foreground">
+                                    Change Qty first
+                                  </span>
+                                ) : diff > 0 ? (
+                                  <BatchEntry
+                                    rows={line.typed}
+                                    flags={item}
+                                    quantity={changeText(diff)}
+                                    unit={item.unit_of_measure}
+                                    onChange={(typed) => updateBatches(item.id, { typed })}
+                                  />
+                                ) : (
+                                  <StockBatchChooser
+                                    itemId={item.id}
+                                    locationId={effectiveLocationId}
+                                    expired={reasonCategory === "expiry" ? "only" : "show"}
+                                    automatic={
+                                      reasonCategory === "expiry"
+                                        ? "Batch: expired ones only"
+                                        : "Batch: earliest expiry first, expired included"
+                                    }
+                                    chosen={line.chosen}
+                                    onChange={(chosen) => updateBatches(item.id, { chosen })}
+                                    quantity={changeText(diff)}
+                                    unit={null}
+                                    baseUnit={item.unit_of_measure}
+                                  />
+                                )
+                              ) : !item.is_serialized ? (
                                 <span className="text-xs text-muted-foreground">
                                   Bulk quantity
                                 </span>
@@ -1027,18 +1140,20 @@ export function StockAdjustmentsPage() {
                                 </div>
                               )}
                             </TableCell>
-                            <TableCell
-                              className={`text-right font-mono text-xs ${
-                                costImpact < 0
-                                  ? "text-destructive"
-                                  : costImpact > 0
-                                    ? "text-emerald-700"
-                                    : "text-muted-foreground"
-                              }`}
-                            >
-                              {costImpact >= 0 ? "+" : ""}
-                              {formatCurrency(costImpact, symbol)}
-                            </TableCell>
+                            {canSeeCosts && (
+                              <TableCell
+                                className={`text-right font-mono text-xs ${
+                                  costImpact < 0
+                                    ? "text-destructive"
+                                    : costImpact > 0
+                                      ? "text-emerald-700"
+                                      : "text-muted-foreground"
+                                }`}
+                              >
+                                {costImpact >= 0 ? "+" : ""}
+                                {formatCurrency(costImpact, symbol)}
+                              </TableCell>
+                            )}
                             <TableCell>
                               <Button
                                 type="button"
@@ -1076,23 +1191,26 @@ export function StockAdjustmentsPage() {
                       {formatNumber(String(worksheetSummary.netQtyDelta))}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-muted-foreground">Est. Financial Impact: </span>
-                    <span
-                      className={`font-mono font-semibold ${
-                        worksheetSummary.netCostImpact < 0 ? "text-destructive" : ""
-                      }`}
-                    >
-                      {worksheetSummary.netCostImpact >= 0 ? "+" : ""}
-                      {formatCurrency(worksheetSummary.netCostImpact, symbol)}
-                    </span>
-                  </div>
+                  {canSeeCosts && (
+                    <div>
+                      <span className="text-muted-foreground">Est. Financial Impact: </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          worksheetSummary.netCostImpact < 0 ? "text-destructive" : ""
+                        }`}
+                      >
+                        {worksheetSummary.netCostImpact >= 0 ? "+" : ""}
+                        {formatCurrency(worksheetSummary.netCostImpact, symbol)}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <Button
                   type="button"
                   disabled={
                     worksheetSummary.changedLines === 0 ||
                     reasonNotes.trim().length < 5 ||
+                    scan.busy ||
                     submitRequestMut.isPending
                   }
                   onClick={() => submitRequestMut.mutate()}
@@ -1146,17 +1264,19 @@ export function StockAdjustmentsPage() {
                           <span className="text-foreground">{adj.reason_notes}</span>
                         </CardDescription>
                       </div>
-                      <div className="text-right">
-                        <div className="text-xs text-muted-foreground">Est. Cost Impact</div>
-                        <div
-                          className={`font-mono text-lg font-bold ${
-                            costVal < 0 ? "text-destructive" : "text-emerald-700"
-                          }`}
-                        >
-                          {costVal >= 0 ? "+" : ""}
-                          {formatCurrency(adj.total_cost_impact, symbol)}
+                      {canSeeCosts && (
+                        <div className="text-right">
+                          <div className="text-xs text-muted-foreground">Est. Cost Impact</div>
+                          <div
+                            className={`font-mono text-lg font-bold ${
+                              costVal < 0 ? "text-destructive" : "text-emerald-700"
+                            }`}
+                          >
+                            {costVal >= 0 ? "+" : ""}
+                            {formatCurrency(adj.total_cost_impact, symbol)}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -1169,7 +1289,9 @@ export function StockAdjustmentsPage() {
                           <TableHead className="text-right">Variance</TableHead>
                           <TableHead>Action</TableHead>
                           <TableHead>Serial Numbers</TableHead>
-                          <TableHead className="text-right">Cost Impact</TableHead>
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Cost Impact</TableHead>
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1185,6 +1307,7 @@ export function StockAdjustmentsPage() {
                                   {line.item_sku}
                                 </span>{" "}
                                 — <span className="text-xs">{line.item_name}</span>
+                                <BatchSummary batches={line.batches} unit={line.unit_of_measure} />
                               </TableCell>
                               <TableCell className="text-right font-mono text-xs">
                                 {formatNumber(line.system_qty_snapshot)}{" "}
@@ -1213,16 +1336,18 @@ export function StockAdjustmentsPage() {
                                     ? "(Auto / FIFO)"
                                     : "Bulk"}
                               </TableCell>
-                              <TableCell
-                                className={`text-right font-mono text-xs ${
-                                  Number(line.line_cost_impact) < 0
-                                    ? "text-destructive"
-                                    : "text-emerald-700"
-                                }`}
-                              >
-                                {Number(line.line_cost_impact) >= 0 ? "+" : ""}
-                                {formatCurrency(line.line_cost_impact, symbol)}
-                              </TableCell>
+                              {canSeeCosts && (
+                                <TableCell
+                                  className={`text-right font-mono text-xs ${
+                                    Number(line.line_cost_impact) < 0
+                                      ? "text-destructive"
+                                      : "text-emerald-700"
+                                  }`}
+                                >
+                                  {Number(line.line_cost_impact) >= 0 ? "+" : ""}
+                                  {formatCurrency(line.line_cost_impact, symbol)}
+                                </TableCell>
+                              )}
                             </TableRow>
                           );
                         })}
@@ -1277,9 +1402,7 @@ export function StockAdjustmentsPage() {
                               onClick={() => {
                                 setActionError(null);
                                 setApproveNotes("");
-                                setApproveOffsetAccountId(
-                                  adj.offset_account_id || defaultAdjAccountId
-                                );
+                                setApproveOffsetAccountId(adj.offset_account_id ?? "");
                                 setApproveTarget(adj);
                               }}
                             >
@@ -1329,7 +1452,9 @@ export function StockAdjustmentsPage() {
                     <TableHead>Location</TableHead>
                     <TableHead>Reason &amp; Memo</TableHead>
                     <TableHead>Items Adjusted</TableHead>
-                    <TableHead className="text-right">Cost Impact</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Cost Impact</TableHead>
+                    )}
                     <TableHead>Status</TableHead>
                     <TableHead>Requested / Reviewed By</TableHead>
                   </TableRow>
@@ -1338,7 +1463,7 @@ export function StockAdjustmentsPage() {
                   {historyList.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={8}
+                        colSpan={canSeeCosts ? 8 : 7}
                         className="py-8 text-center text-sm text-muted-foreground"
                       >
                         No completed stock adjustments found.
@@ -1373,6 +1498,7 @@ export function StockAdjustmentsPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-xs">
+                          {adj.stock_count_id && <CountAdjustmentLines adjustment={adj} />}
                           {adj.lines.map((l) => (
                             <div key={l.id} className="font-mono">
                               {l.direction === "increase" ? "+" : "-"}
@@ -1389,19 +1515,22 @@ export function StockAdjustmentsPage() {
                                   ({l.serial_numbers.join(", ")})
                                 </span>
                               )}
+                              <BatchSummary batches={l.batches} unit={l.unit_of_measure} />
                             </div>
                           ))}
                         </TableCell>
-                        <TableCell
-                          className={`text-right font-mono text-xs ${
-                            Number(adj.total_cost_impact) < 0
-                              ? "text-destructive"
-                              : "text-emerald-700"
-                          }`}
-                        >
-                          {Number(adj.total_cost_impact) >= 0 ? "+" : ""}
-                          {formatCurrency(adj.total_cost_impact, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell
+                            className={`text-right font-mono text-xs ${
+                              Number(adj.total_cost_impact) < 0
+                                ? "text-destructive"
+                                : "text-emerald-700"
+                            }`}
+                          >
+                            {Number(adj.total_cost_impact) >= 0 ? "+" : ""}
+                            {formatCurrency(adj.total_cost_impact, symbol)}
+                          </TableCell>
+                        )}
                         <TableCell>
                           <Badge variant={statusVariant(adj.status)} className="capitalize">
                             {adj.status}
@@ -1480,27 +1609,34 @@ export function StockAdjustmentsPage() {
                   <span className="text-muted-foreground">Lines:</span>
                   <span className="font-mono">{approveTarget.lines.length}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Total Financial Impact:</span>
-                  <span
-                    className={`font-mono font-bold ${
-                      Number(approveTarget.total_cost_impact) < 0
-                        ? "text-destructive"
-                        : "text-emerald-700"
-                    }`}
-                  >
-                    {Number(approveTarget.total_cost_impact) >= 0 ? "+" : ""}
-                    {formatCurrency(approveTarget.total_cost_impact, symbol)}
-                  </span>
-                </div>
+                {canSeeCosts && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Total Financial Impact:</span>
+                    <span
+                      className={`font-mono font-bold ${
+                        Number(approveTarget.total_cost_impact) < 0
+                          ? "text-destructive"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {Number(approveTarget.total_cost_impact) >= 0 ? "+" : ""}
+                      {formatCurrency(approveTarget.total_cost_impact, symbol)}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label>Offset Account</Label>
                 <AccountQuickAddSelect
+                  allowedSubtypes={QUICK_ADD_SUBTYPES.adjustmentOffset}
                   value={approveOffsetAccountId}
                   onChange={(v) => setApproveOffsetAccountId(v)}
                 >
-                  {nonControlAccounts.map((acc) => (
+                  <option value="">{defaultAccountLabel(approveTarget.reason_category)}</option>
+                  {offsetAccounts(
+                    approveTarget.lines.every((l) => l.direction === "increase"),
+                    approveOffsetAccountId
+                  ).map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.code} — {acc.name}
                     </option>

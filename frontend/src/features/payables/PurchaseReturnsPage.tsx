@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { useState } from "react";
 
+import { BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,11 +33,14 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody, chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
+import { formatQuantity, lineFields, priceInUnit, type LineUnit } from "@/lib/units";
 import type {
   ItemWithStock,
   Location,
   PaginatedResponse,
+  PurchaseOrderDetail,
   PurchaseOrderSummary,
   PurchaseReturnOut,
   VendorBillSummary,
@@ -46,7 +51,13 @@ interface ReturnLineDraft {
   item_id: string;
   quantity: string;
   return_unit_cost: string;
+  /** Unit of the quantity and price. */
+  unit: LineUnit;
   serials_csv: string;
+  /** Delivery of the purchase order the goods came with; empty: the system finds it. */
+  receipt_line_id: string;
+  /** Null: the system chooses. */
+  batches: ChosenBatches;
 }
 
 export function PurchaseReturnsPage() {
@@ -107,6 +118,19 @@ export function PurchaseReturnsPage() {
     enabled: createOpen && Boolean(vendorId),
   });
 
+  const poQuery = useQuery({
+    queryKey: ["purchase-order", poId],
+    queryFn: () => apiRequest<PurchaseOrderDetail>(`/purchase-orders/${poId}`),
+    enabled: createOpen && Boolean(poId),
+  });
+  /** Deliveries of the chosen purchase order from which the item can still go back. */
+  const deliveriesOf = (itemId: string) =>
+    (poId ? (poQuery.data?.receipts ?? []) : []).flatMap((r) =>
+      r.lines
+        .filter((l) => l.item_id === itemId && Number(l.quantity_returnable) > 0)
+        .map((l) => ({ ...l, receipt_number: r.receipt_number, receipt_date: r.receipt_date }))
+    );
+
   const physicalItems = (itemsQuery.data?.items ?? []).filter((i) => i.item_type !== "service");
 
   const openCreate = () => {
@@ -121,7 +145,10 @@ export function PurchaseReturnsPage() {
         item_id: physicalItems[0]?.id ?? "",
         quantity: "1",
         return_unit_cost: "",
+        unit: null,
         serials_csv: "",
+        receipt_line_id: "",
+        batches: null,
       },
     ]);
     setCreateOpen(true);
@@ -135,6 +162,7 @@ export function PurchaseReturnsPage() {
     queryClient.invalidateQueries({ queryKey: ["movements"] });
     queryClient.invalidateQueries({ queryKey: ["serials"] });
     queryClient.invalidateQueries({ queryKey: ["purchase-orders"] });
+    queryClient.invalidateQueries({ queryKey: ["purchase-order"] });
   };
 
   const createMut = useMutation<PurchaseReturnOut, ApiError>({
@@ -150,12 +178,20 @@ export function PurchaseReturnsPage() {
           reason: reason.trim(),
           lines: lines.map((l) => ({
             item_id: l.item_id,
-            quantity: l.quantity,
-            return_unit_cost: canOverridePrice && l.return_unit_cost ? l.return_unit_cost : null,
+            po_receipt_line_id: l.receipt_line_id || null,
+            ...lineFields(
+              {
+                unit: l.unit,
+                quantity: l.quantity,
+                price: canOverridePrice && l.return_unit_cost ? l.return_unit_cost : null,
+              },
+              { quantity: "quantity", price: "unit_price", basePrice: "return_unit_cost" }
+            ),
             serial_numbers: l.serials_csv
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean),
+            batches: chosenBody(l.batches),
           })),
         }),
       }),
@@ -243,13 +279,15 @@ export function PurchaseReturnsPage() {
                       {ret.lines.map((ln) => (
                         <div key={ln.id}>
                           <span className="font-mono">{ln.item_sku}</span> x{" "}
-                          {formatNumber(ln.quantity)} ({ln.credit_target.toUpperCase()})
+                          {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)} (
+                          {ln.credit_target.toUpperCase()})
                           {ln.serial_numbers.length > 0 && (
                             <span className="text-muted-foreground">
                               {" "}
                               [{ln.serial_numbers.join(", ")}]
                             </span>
                           )}
+                          <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
                         </div>
                       ))}
                     </TableCell>
@@ -320,7 +358,14 @@ export function PurchaseReturnsPage() {
               </div>
               <div className="space-y-1">
                 <Label>Warehouse Location *</Label>
-                <Select value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                <Select
+                  value={locationId}
+                  onChange={(e) => {
+                    setLocationId(e.target.value);
+                    // Chosen batches belong to the stock of the old location.
+                    setLines((all) => all.map((l) => ({ ...l, batches: null })));
+                  }}
+                >
                   {(locationsQuery.data ?? []).map((loc) => (
                     <option key={loc.id} value={loc.id}>
                       {loc.code} — {loc.name}
@@ -330,7 +375,13 @@ export function PurchaseReturnsPage() {
               </div>
               <div className="space-y-1">
                 <Label>Purchase Order (Optional)</Label>
-                <Select value={poId} onChange={(e) => setPoId(e.target.value)}>
+                <Select
+                  value={poId}
+                  onChange={(e) => {
+                    setPoId(e.target.value);
+                    setLines((all) => all.map((l) => ({ ...l, receipt_line_id: "" })));
+                  }}
+                >
                   <option value="">None</option>
                   {(posQuery.data ?? [])
                     .filter((p) => !vendorId || p.vendor_id === vendorId)
@@ -384,7 +435,10 @@ export function PurchaseReturnsPage() {
                         item_id: physicalItems[0]?.id ?? "",
                         quantity: "1",
                         return_unit_cost: "",
+                        unit: null,
                         serials_csv: "",
+                        receipt_line_id: "",
+                        batches: null,
                       },
                     ])
                   }
@@ -416,6 +470,9 @@ export function PurchaseReturnsPage() {
                                   ? {
                                       ...x,
                                       item_id: e.target.value,
+                                      unit: null,
+                                      receipt_line_id: "",
+                                      batches: null,
                                     }
                                   : x
                               )
@@ -429,6 +486,51 @@ export function PurchaseReturnsPage() {
                             </option>
                           ))}
                         </Select>
+                        {deliveriesOf(ln.item_id).length > 1 && (
+                          <Select
+                            className="mt-1 text-xs"
+                            aria-label="Delivery the goods came with"
+                            value={ln.receipt_line_id}
+                            onChange={(e) =>
+                              setLines((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, receipt_line_id: e.target.value } : x
+                                )
+                              )
+                            }
+                          >
+                            <option value="">Delivery: find it automatically</option>
+                            {deliveriesOf(ln.item_id).map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.receipt_number} of {d.receipt_date}:{" "}
+                                {formatNumber(d.quantity_returnable)} left
+                              </option>
+                            ))}
+                          </Select>
+                        )}
+                        {tracksBatches(physicalItems.find((it) => it.id === ln.item_id)) && (
+                          <StockBatchChooser
+                            itemId={ln.item_id}
+                            locationId={locationId}
+                            expired="show"
+                            automatic={
+                              poId || billId
+                                ? "Batch: from that delivery"
+                                : "Batch: earliest expiry first, expired included"
+                            }
+                            chosen={ln.batches}
+                            onChange={(batches) =>
+                              setLines((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, batches } : x))
+                              )
+                            }
+                            quantity={ln.quantity}
+                            unit={ln.unit}
+                            baseUnit={
+                              physicalItems.find((it) => it.id === ln.item_id)?.unit_of_measure ?? ""
+                            }
+                          />
+                        )}
                       </TableCell>
                       <TableCell>
                         <Input
@@ -441,6 +543,32 @@ export function PurchaseReturnsPage() {
                             setLines((prev) =>
                               prev.map((x, i) =>
                                 i === idx ? { ...x, quantity: e.target.value } : x
+                              )
+                            )
+                          }
+                        />
+                        <UnitPicker
+                          units={physicalItems.find((it) => it.id === ln.item_id)?.units}
+                          baseUnit={
+                            physicalItems.find((it) => it.id === ln.item_id)?.unit_of_measure ?? ""
+                          }
+                          value={ln.unit}
+                          quantity={ln.quantity}
+                          onChange={(unit) =>
+                            setLines((prev) =>
+                              prev.map((x, i) =>
+                                i === idx
+                                  ? {
+                                      ...x,
+                                      unit,
+                                      batches: null,
+                                      return_unit_cost: priceInUnit(
+                                        x.return_unit_cost,
+                                        x.unit,
+                                        unit
+                                      ),
+                                    }
+                                  : x
                               )
                             )
                           }
@@ -508,7 +636,12 @@ export function PurchaseReturnsPage() {
               disabled={
                 !vendorId ||
                 reason.trim().length < 3 ||
-                lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
+                lines.some(
+                  (l) =>
+                    !l.item_id ||
+                    (Number(l.quantity) || 0) <= 0 ||
+                    chosenProblem(l.batches, l.quantity) !== null
+                ) ||
                 createMut.isPending
               }
               onClick={() => createMut.mutate()}

@@ -36,7 +36,8 @@ import type { Recipient, VendorSummary } from "@/types/api";
 export function VendorsPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
-  const { symbol } = useCurrency();
+  const currency = useCurrency();
+  const { symbol } = currency;
   const queryClient = useQueryClient();
 
   const canWrite = hasPermission("payables:write");
@@ -52,7 +53,7 @@ export function VendorsPage() {
   const [email, setEmail] = useState("");
   const [taxNumber, setTaxNumber] = useState("");
   const [paymentTermsDays, setPaymentTermsDays] = useState("30");
-  const [defaultCurrency, setDefaultCurrency] = useState("USD");
+  const [defaultCurrency, setDefaultCurrency] = useState("");
   const [notes, setNotes] = useState("");
 
   const vendorsQuery = useQuery({
@@ -75,7 +76,7 @@ export function VendorsPage() {
     setEmail("");
     setTaxNumber("");
     setPaymentTermsDays("30");
-    setDefaultCurrency("USD");
+    setDefaultCurrency(currency.code);
     setNotes("");
     setFormOpen(true);
   };
@@ -89,7 +90,7 @@ export function VendorsPage() {
     setEmail(rec.email ?? "");
     setTaxNumber(rec.tax_number ?? "");
     setPaymentTermsDays(String(rec.payment_terms_days ?? 30));
-    setDefaultCurrency(rec.default_currency ?? "USD");
+    setDefaultCurrency(rec.default_currency);
     setNotes(rec.notes ?? "");
     setFormOpen(true);
   };
@@ -105,7 +106,7 @@ export function VendorsPage() {
         email: email.trim() || null,
         tax_number: taxNumber.trim() || null,
         payment_terms_days: Number(paymentTermsDays) || 30,
-        default_currency: defaultCurrency.trim().toUpperCase() || "USD",
+        default_currency: defaultCurrency.trim().toUpperCase() || currency.code,
         notes: notes.trim() || null,
       };
       if (editing) {

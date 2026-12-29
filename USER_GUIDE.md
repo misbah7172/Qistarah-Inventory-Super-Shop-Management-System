@@ -10,11 +10,28 @@ This guide explains how to use every part of the platform in simple, everyday la
 2. Enter your **Username or Email** and **Password**.
 3. Click **Sign In**.
 
-> Your account role controls what buttons you see:
-> - **Admin:** Full access (settings, users, delete, reverse, price/stock edits).
-> - **Inventory Manager:** Manages items, recipes, orders, receiving, builds, shipments, and reports.
-> - **Operator:** Scans barcodes, receives goods, transfers stock, builds items, and prepares/updates shipments.
-> - **Viewer:** Can view items, movements, orders, shipments, and reports only.
+**First sign-in:** when an administrator creates your login or resets your password, you must choose your own password before you can do anything else. Type the password you were given, then a new one twice (at least 8 characters, not the same as before, and not your username or email).
+
+**Change your password any time:** click the **key** button next to *Sign out* in the top bar. You need your current password. Your other devices are signed out. After 10 wrong tries you have to wait 15 minutes.
+
+**Too many wrong passwords:** after 10 wrong tries on one login from the same place, that login must wait 15 minutes. Colleagues in the same shop can still sign in.
+
+**Signing out:** the screen is cleared at once, in all tabs of the browser. If the login page says *Sign-out did not finish on the server*, click **Try signing out again** before you leave the computer. If somebody else signs in on the same browser, tabs that still showed your screen are cleared and reloaded.
+
+**Signed out after inactivity:** if you do not touch the mouse, screen or keyboard for a while (30 minutes unless your administrator changed it), a message asks *Are you still there?* one minute before the end. Click **Stay signed in** to go on; otherwise you are signed out and the screen is cleared. Typing in a long form counts as activity, so you are not signed out while you work. Anything you have not saved is lost when you are signed out.
+
+**One device at a time:** some users (cashiers, unless changed) can be signed in on one device only. Signing in on a second device signs out the first, which then says *your account signed in on another device*. If that was not you, change your password and tell your administrator.
+
+> Your account role controls what buttons you see. Roles are managed on the **Roles** page (see 11j); the built-in roles are:
+> - **Super Admin** (was *Admin*): every permission, including reopening accounting periods and managing roles.
+> - **Owner / Admin:** everything except the super-admin-only controls.
+> - **Branch Manager** (was *Inventory Manager*): items, orders, receiving, transfers, sales and reports for their branches.
+> - **Cashier** (was *Operator*): sales, scanning, receiving and transfers. Cannot add or change product barcodes.
+> - **Warehouse Keeper:** receiving, transfers, stock counts and adjustment requests.
+> - **Accountant:** accounting, payables, banking, fixed assets, recurring templates and reports.
+> - **Viewer:** read-only.
+>
+> **Cost prices are private.** Cost price, stock value, cost of goods sold (COGS), profit and margin are shown only to roles with the permission *View cost prices and margins* (`costs:read`): Super Admin, Owner / Admin, Branch Manager and Accountant. Cashier, Warehouse Keeper and Viewer see quantities and selling prices, but cost columns, cards and report columns are hidden (CSV exports leave those cells empty, shown as "—", never 0). Purchase-order prices count as cost prices too, so warehouse staff can receive a PO without seeing what it cost. Users without this permission cannot type a cost either: the cost boxes are hidden and a receipt uses the current average cost. To let a custom role see costs, tick that permission on the Roles page. Note: *View accounting* (the ledger, profit & loss) also shows cost of goods sold, so give it only to roles that may see costs. Vendor bills, vendor payments, purchase returns, AP aging, purchases by vendor, bill attachments, recurring templates and paying PO advances all show what we pay suppliers, so their permissions (marked **Needs costs** on the Roles page) can only be given together with *View cost prices and margins*; the Roles page will not save a role that has one without the other. For the same reason the Viewer role no longer sees Vendor Bills, and on a purchase order the advance and payment amounts are shown as "—" to users who cannot see costs.
 
 ---
 
@@ -25,20 +42,27 @@ Use the left sidebar to switch between areas:
 - **Dashboard:** Today's overview (Total Stock Value, Item counts, Open Purchase Orders, Shipments, Low-Stock warnings, Recent Activity).
 - **Barcode Scanner** (also **Quick Scan** button at the top right): Instantly look up, edit, or add items by scanning barcodes or QR codes.
 - **Inventory:** Master list of every product and service you buy, build, or sell.
-- **Components / Modules / Machines / Services:** Filtered views of your items and service offerings based on what they are.
+- **Services** and other type pages: the same list, filtered by type.
 - **BOM / Composition:** Build lists (recipes) showing which parts make up a module or finished machine.
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
 - **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
+- **Stock Take:** Count the goods at a location and correct the stock after a manager approves.
+- **Expiry Dates:** Batches that are expired or expire soon, and all other batches.
 - **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
 - **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
-- **Users & Settings:** Storage locations, categories, user accounts, currency, and label prefixes.
+- **Users & Settings:** Storage locations, categories, brands, user accounts, currency, and label prefixes.
 
 ---
 
-## 3. The 5 Item Types Explained Simply
+## 3. Item Types Explained Simply
 
-Everything in your catalogue belongs to one of five simple groups:
+New items are one of two types:
+
+- **Goods:** anything you buy and sell in the shop (pans, plates, storage boxes).
+- **Service:** something without stock (delivery, installation, a subscription).
+
+Older items may still have one of these assembly types. They keep working, but you no longer choose them for new shop items:
 
 1. **Individual Component / Part:** Basic standalone parts or supplies (for example: motors, screws, batteries, cases, cables, sensors, packaging).
 2. **Factory-Made Module:** Ready-made assemblies you buy complete from a supplier. You can optionally list what is inside them for reference, without deducting your own loose parts.
@@ -50,27 +74,32 @@ Everything in your catalogue belongs to one of five simple groups:
 - **Checked (ON):** Every single unit gets its own unique serial number (either scanned from the manufacturer's `S/N:` sticker when receiving stock/POs, or auto-generated like `QST-FD-000001`). Use this for **printers, finished machines, or any component/module** where you need to know which exact serial number is in stock versus installed inside which module or machine.
 - **Unchecked (OFF):** Tracked only as a total number or measurement (for example, `40 pcs`, `10 m`, `5 kg`). Best for interchangeable bulk items like bolts, cables, or standard parts.
 
+For goods with a batch number or an expiry date (food, medicine, cosmetics), tick **Batch numbers** and/or **Expiry dates** instead. See *Batches and expiry dates* in section 5.
+
 ---
 
 ## 4. Adding & Editing Items
 
-You can add items from **Inventory**, **Components**, **Modules**, **Machines**, or **Services**:
+You can add items from **Inventory** or **Services**:
 
 ### Option A: Add a Basic Item (`+ New Item`)
 1. Click **+ New Item**.
 2. Fill in:
    - **Item Code / SKU:** A short unique code (e.g., `PART-001`).
-   - **Item Type:** Part, Factory-Made Module, Custom-Made Module, Finished Machine, or Service.
-   - **Item Name:** Clear everyday name.
-   - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. **Brand** and **Supplier** fields also suggest previously used names automatically.
-   - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Min Stock Alert** (for physical products).
-   - **Unit Cost** & optional **Selling Price**.
+   - **Item Type:** Goods or Service.
+   - **Item Name:** Clear everyday name. **Name (Bangla)** is optional.
+   - **Category, Brand, Supplier, Model / Part Number** (or Service Platform, Provider, Plan Code). Click **`+`** next to **Category**, **Unit of Measure**, or **Receiving Location** (or select **`+ Add new...`** in any dropdown across items, purchasing, shipments, and manufacturing) to add new options inline without leaving the form. Choose the **Brand** from the list. The **Supplier** field suggests names you used before.
+   - **Unit of Measure** (`pcs`, `m`, `kg`, `reel`, `set`, or service units like `service`, `hr`, `month`, `year`, `license`) and **Default reorder level (all branches)** (for physical products; 0 = no alert). A branch can have its own level, see section 8.
+   - **Barcode** (optional): scan it here. You see at once if another item has it.
+   - **Unit Cost** & optional **Selling Price** (retail price for one base unit, VAT included). An item without a selling price can still be sold, but the price must be typed each time.
+   - **VAT %** and **HS code** (optional). They are saved for later and are not added to bills yet.
+   - **Photo** (optional). If the photo cannot be saved, the item is still saved and you see a message. Very large pictures are only accepted as JPG.
    - **Specifications & Reference Links (optional):** Use one-click presets for products (**Reference URL**, **Datasheet URL**, **Size**, **Color**, **Weight**, **Rating**) or services (**Reference URL**, **Portal URL**, **Domain Name**, **Service Tier**, **SLA**, **Support URL**), or click **+ Add Custom Field**. Any web address saved in a Reference/Portal/Datasheet URL opens as a clickable link in Catalogue tables, Item Details, and Barcode Scanner results.
    - **Initial Stock Quantity (optional):** Enter a starting count if you already have stock on the shelf (if **Individually Serialized** is checked, you can also scan each unit's supplier `S/N:` sticker right here).
 3. Click **Create Item**.
 
 ### Option B: Add a Module or Machine Together With Its Build List (`With BOM`)
-When creating a **Factory-Made Module**, **Custom-Made Module**, or **Finished Machine**:
+This is only for the older assembly types (**Factory-Made Module**, **Custom-Made Module**, **Finished Machine**), for example when you clone one:
 1. Click **+ New Item**.
 2. At the top of the box, click **With BOM**.
 3. Fill in the SKU and Item Name.
@@ -89,6 +118,73 @@ Useful when adding items that share the same name, pricing, specs, or BOM but ha
 2. Enter (or scan) the new **Item Code / SKU** and **Model / Part Number**.
 3. Click **Save & Add Similar** to save the item and immediately keep the form open with all shared details intact to enter the next model, or click **Create Item** when done.
 
+### Option E: Make Variants (sizes, colours, materials)
+Use this when one product comes in several versions, for example a pan in 20, 24 and 28 cm:
+1. Click **Make variants** on the item row or on the item page.
+2. Type the sizes, colours or materials.
+3. Check the list. You can change each code (SKU) and price, or leave out a version.
+4. Create them. Each version is its own item, with its own stock, barcode and price. New versions start with no stock and a cost of 0.
+
+If you keep the price, the new version gets all head-office prices of the first item. If you type another price, it gets only that retail price.
+
+You can make up to 100 new versions at a time. The item page shows all versions under **Variants**.
+
+### Pack Units (carton, box, dozen)
+Do you buy or sell an item in cartons but count it in pieces? Add a pack unit.
+
+1. Click **Edit** on the item and then **Add Pack Unit**.
+2. Fill in the line, for example **1 carton = 12 pcs**.
+3. Tick **Use when buying** to start purchase order lines in cartons. Tick **Use when selling** for sales lines.
+4. Click **Save**.
+
+The unit list now appears under the quantity on purchase orders, receiving, bills, quotations, invoices, Quick Sale, returns and transfers. Items without pack units look the same as before.
+
+**Example:** you order **2 carton** at **1,000.00** each.
+- The line total is 2,000.00. Below the quantity you see **= 24 pcs**.
+- When the goods arrive, receive **2 carton**, or change the unit to pcs and type **24**. Stock goes up by 24 pieces.
+- The print shows **2 carton (24 pcs)** and the price of one carton.
+- You can sell 1 carton, 5 pieces or half a carton (0.5) from that stock.
+
+Good to know:
+- Stock is always counted in the base unit (pieces).
+- If a carton changes from 12 to 10 pieces, edit the number. Only new documents use it; old documents and open orders keep 12.
+- A pack unit with a barcode keeps its size (see section 6).
+- A pack unit that is already on a document cannot be deleted. Untick **In use** instead.
+- If the carton has its own price (in any price group or branch, today or later), its size cannot be changed. End that price in the **Price List** first: clear the price and save. If branch prices are locked, head office unlocks them for that moment. Afterwards enter a new carton price if you need one.
+- The base unit cannot be changed once the item has stock history, documents, prices or pack units. Make a new item instead.
+- **Whole units only** stops half pieces. It is on for items counted in pcs. Turn it off for things you cut or weigh. Items with serial numbers are always counted in whole units. You can switch it on only when no open order, draft or transfer has a part unit; the message names them.
+- One piece of a 1,000.00 carton costs 83.3333, so a few poisha of rounding can appear in **Purchase Price Variance** when a carton bill is posted. This is normal. The vendor's balance is the exact total of the bill, so check that total against the vendor's paper.
+- If an order in cartons arrives in odd parts (say 7 and 5 pieces), the bill has one line per receipt, and each line is rounded. Then a bill for 100,000.00 can come to 99,999.36. To bill the exact amount, bill whole cartons, or enter the bill from the order before the goods arrive.
+- The cost of one piece has 4 decimals. For very cheap goods in big packs (1,000 screws for 0.04) that is not enough, and orders, receipts and bills refuse the price. Count such an item in a larger base unit, for example packs of 100.
+- Two people can edit an item at the same time. If someone else changed the size of a pack while you had the form open, your change is refused. Open the item again.
+- When a customer or vendor return uses the original price, leave the price empty. The credit is then exactly what was billed.
+- A vendor return credits one bill line at a time. If the message says "Only 12 left on this bill line; split the return", enter a second line for the rest.
+
+### Price List (`Sales → Price List`)
+All selling prices are in one place. **They include VAT.**
+
+- **Price groups:** Retail, Wholesale, Dealer and Corporate. Choose the group of a customer in the customer form. Customers without a group and walk-in customers pay the retail price. If an item has no price in the customer's group, the retail price is used.
+- **Head office and branches:** a head-office price is valid in all branches. A branch can have its own price; leave it empty to use the head-office price.
+- **Cartons:** a carton without its own price costs the piece price x the number of pieces. It is marked **Calculated**.
+
+**Change prices:**
+1. Choose the price group, whose prices you want to change, and the start date (**Prices from**). It can be today or later.
+2. Type the new prices and click **Save**.
+
+If someone else changed the same price in the meantime, nothing is saved and you are asked to reload. Old prices stay in the price history of the item.
+
+**Minimum price:** you can set the lowest price for each item. A sale below it is refused, also when a discount causes it. If you leave the minimum blank, it is taken from the next price that applies (for a carton: the piece minimum x the number of pieces; then the retail minimum), but never above the price itself. The Price List shows this amount in grey. Enter **0** for no minimum. The carton minimum is for whole cartons; the pieces that are left need the minimum per piece. Example: minimum 950 per carton of 12 and 90 per piece. Then 1.5 cartons need 950 + 6 x 90 = 1,490, and half a carton needs 540. If you leave the carton minimum blank, the carton price itself can become the minimum (when 12 x the piece minimum is higher than the carton price). Then no discount on cartons is possible, so enter a carton minimum if you want to allow one. Only a Super Admin can approve a lower price, by typing a reason; this is kept in the Audit Log. Users who cannot see cost prices only read "Below minimum price", without the amount.
+
+**Who can change prices:** Super Admin and Owner / Admin change all prices. A Branch Manager changes only the prices of the own branch, and cannot delete an item that is locked or has more than its first price. Head office can lock an item in the list, or a whole branch with **Price lock** on the branch. Then the head-office price is used there. When you unlock, you see the branch prices that are now below the head-office minimum. Change them, or sales there will be refused.
+
+**Many prices at once:** click **Export CSV**, change the prices in Excel, save as CSV UTF-8 and click **Import CSV**. An empty branch means head office, an empty date means today, an empty minimum is the same as a blank one in the list. The column **unit_factor** is the carton size the price is for; a row is refused if the size has changed since the export. A file has at most 5,000 rows; if the export says "Too many rows", choose a category first. Errors are listed with their row number. Either all rows are saved or none.
+
+### Item Status
+Click **Edit** to change the status:
+- **Active:** normal.
+- **Discontinued:** you can sell what is left, but you cannot order it again.
+- **Archived:** hidden from the normal lists. The history is kept.
+
 ### Editing, Deleting, or Archiving an Item
 - Click **Edit** on any item row to change its name, pricing, specs, or alerts.
 - Click the **Trash icon** (or **Delete** inside the item modal/detail page) to remove unused items.
@@ -100,28 +196,151 @@ Useful when adding items that share the same name, pricing, specs, or BOM but ha
 
 On any item row (or on an item's detail page):
 
-- **Receive Stock (`Receive` button):** Use when items arrive from a supplier or when entering opening counts. Enter the quantity and **Unit Cost** — the system automatically recalculates the item's average cost. For serialized components or modules, scan each incoming supplier **Serial Number** (`S/N:...`) and Quantity updates automatically (or enter Quantity and leave blank to auto-generate QST serials).
+- **Receive Stock (`Receive` button):** Use when items arrive from a supplier without a purchase order. For the stock you have when you start with the system, use **Opening Setup** instead (section 12 G), not *Opening Balance* here: that adds the goods without booking their value. Enter the quantity and **Unit Cost** — the system automatically recalculates the item's average cost. For serialized components or modules, scan each incoming supplier **Serial Number** (`S/N:...`) and Quantity updates automatically (or enter Quantity and leave blank to auto-generate QST serials).
 - **Transfer Stock (Left/Right arrow icon):** Move stock from one storage location (for example, `MAIN`) to another (for example, `WH-A1`).
 - **Stock Adjustments (Dedicated Sidebar Page — Maker-Checker Controlled):**
   - Open **Stock Adjustments** in the sidebar (hidden from Operators and Viewers to prevent unauthorized stock write-offs).
-  - **Worksheet (Inventory Manager or Admin):** Choose a Location, pick a Reason Category (*Cycle Count*, *Damaged*, *Defective/Scrap*, *Found Stock*, *Shrinkage*, etc.), add a memo, scan or add items, and type **New Qty** or **Change (+/-)**. Decreasing serialized items requires selecting the exact affected serial numbers (`S/N`). Submitting creates a **Pending Approval** request without changing stock yet.
-  - **Approval & Posting (Admin only):** Administrators review **Pending Approvals** (showing quantity variances, serials, and financial cost impact `$`) and click **Approve & Post** (enforcing second-admin approval if multiple Admins exist) or **Reject**.
+  - **Worksheet (Inventory Manager or Admin):** Choose a Location, pick a Reason Category (*Cycle Count*, *Damaged*, *Defective/Scrap*, *Found Stock*, *Count shortage*, *Expired*, *Lost or stolen*, *Sample / promotion*, *Internal use*, etc.), add a memo, scan or add items, and type **New Qty** or **Change (+/-)**. Decreasing serialized items requires selecting the exact affected serial numbers (`S/N`). Submitting creates a **Pending Approval** request without changing stock yet.
+  - **Approval & Posting (users whose role has *Approve stock adjustments*, by default Super Admin and Owner / Admin):** Approvers review **Pending Approvals** (showing quantity variances, serials, and financial cost impact `$`) and click **Approve & Post** (a second approver must approve your own request whenever another active approver exists) or **Reject**.
+  - *Expired*, *Lost or stolen* and *Sample / promotion* can only take stock out. Each reason has its own default account (samples: `6300 Samples & Promotion`, internal use: `6000`, all others: `5100`); you can choose another expense or cost of goods sold account, or an other income account when the adjustment only adds stock. The report **Stock Adjustments by Reason** shows what each reason cost in a period.
+- **Selling below zero stock:** normally a sale needs enough stock. The Super Admin can allow selling before the goods are entered (**Users & Settings → System & Scale → Selling Below Zero Stock**), or for one item on its page (*Sell below zero*). A reason is asked and kept in the audit log.
+  - Once it is on, everybody who may complete a sale can do it. The sales screens show *Stock will go below zero (-3 pcs)*.
+  - Only sales can do this. Transfers, returns to a vendor and write-offs always need enough stock. Items with serial numbers, items with reserved stock and items without a cost price never go below zero.
+  - To correct it, receive the goods on their purchase order, or count the item and make a stock adjustment. **Receive Stock** on the item page does not work while the item is below zero.
+  - The sale uses the last known cost. If the goods then arrive at another cost, the difference is posted to `5050 Negative Stock Cost Difference` (part of Cost of Goods Sold) on the day they arrive. Example: 3 sold at a cost of 100, received at 120: 60 more cost.
+  - Look at the report **Stock Below Zero** before you close a month.
 - **Check History (`Stock Movements` page):** View every addition, removal, transfer, build, and shipment with its financial value.
   - Click **Reverse** (circular arrow) to post a balancing correction entry.
-  - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion).
+  - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion). Reversals and transfers always stay in the history; correct them with a new document or a stock adjustment.
+
+### Batches and expiry dates
+
+**Switch it on**
+- New item: tick **Batch numbers**, **Expiry dates**, or both, in the item form. Only goods without serial numbers can use this.
+- Existing item: open the item page, **Batch tracking → Change**. Only the Owner and the Super Admin can do this. The stock you have now goes into one batch **No batch (older stock)**. Use **Move between batches** on the same page to put it into its real batches.
+- It cannot be switched while the item is below zero, reserved, or on the way on a transfer.
+- It cannot be switched off while a branch still has expired stock of the item. Write off or return that stock first.
+
+**Receive goods**
+- When you receive a purchase order, use **Receive Stock**, or find goods at a count, enter the batch number, the expiry date and the quantity. If one delivery has two batches, click **Add batch**. The quantities must add up to the line.
+- **Receive Stock** (without a purchase order) for these items is only for Branch Managers, the Owner and the Super Admin. Cashiers and warehouse keepers receive them on a purchase order.
+- With only **Expiry dates** ticked you enter just the date.
+- If the batch is already known with another date, you see a message. Read the label again. If the first entry was wrong, ask the Owner to correct it.
+- Expired goods cannot be received from a supplier.
+
+**Sell**
+- You do not have to do anything. The system takes older stock without a date first, then the batch that expires first. To pick another one, click **Choose batch** on the line.
+- The printed date is the last day of sale. After that nobody can sell the goods, not even the Super Admin.
+- **Available** does not count expired goods. *On Hand* still does.
+
+**Example:** 10 pcs on hand, 4 of them expired. Available is 6. A sale of 7 is refused with "Only 6 of MILK can be sold; 4 are expired".
+
+**Returns, transfers and adjustments**
+- A customer return goes back into the batch that was sold. If it came from two batches, you can choose which one.
+- If you undo a customer return of goods from before batches were tracked, the same goods must still be there: in **No batch (older stock)** or in the batch you moved them to. If they were sold, you see a message.
+- A transfer leaves expired goods behind, unless you choose their batch (for example to send them back to head office). When goods arrive, you can say which batch arrived.
+- A return to the vendor and a stock adjustment can take expired goods too.
+- A return to the vendor for a purchase order takes the batches of that delivery, also when you moved goods to another batch later. From that other batch it takes only as much as you moved. If the goods can be from several deliveries, choose the delivery on the line.
+
+**Expiry Dates page**
+- It shows what is expired and what expires soon. Click **Write off** to open the stock adjustment with the reason *Expired* already filled in. The stock changes after somebody approves it.
+- **Movements** shows where a batch came from and where it went, for example when a supplier recalls it.
+- The dashboard shows the number of expired batches and of batches that expire soon.
+
+**Correct a mistake** (item page, card **Batches**)
+- **Move between batches:** the goods were entered in the wrong batch. Branch managers can do this in their branch. The stock and its value do not change. Only the Owner and the Super Admin can move goods to a batch with a later expiry date, or without one.
+- **Correct:** the batch number or date was typed wrong. Only the Owner and the Super Admin can do this, because it changes the batch in all branches.
+
+An item with batches cannot be sold below zero.
 
 ---
 
+### Stock take (`Inventory → Stock Take`)
+
+You count what is really on the shelf. You can go on selling. The stock changes only when a manager approves the count.
+
+**Start**
+1. First enter all goods that came in or went out. A delivery entered later looks like extra or missing stock.
+2. Click **Start a stock take** and choose the location. Count everything, some categories, or *Only what I scan*.
+3. **Hide the system quantity while counting** is on. Leave it on, so that people count what they see. Only a manager who may approve can switch it off. The printed sheet never shows the system quantity.
+
+Only one stock take can be open at a location. Products with serial numbers are not part of it; correct them in Stock Adjustments.
+
+**Count with a tablet or scanner**
+- Scan every piece, or scan one piece and type the quantity. Packs have their own field: 3 cartons and 5 pieces.
+- The item is saved when you press Enter, click **Save**, or scan the next product.
+- Products with batches: choose the batch first. **Other batch** adds one that is not in the list. Every batch with stock needs a number; use **None of the others (0)** when they are gone.
+- Nothing there? Enter **0**. An item without any number is *not counted* and keeps its stock.
+- Counted before? Choose **Add (another place)** or **Count again (replace)**.
+- *NOT saved yet* means the network failed. Click **Try again** before you close the page.
+- Typed something wrong? Open the item and click **Take back** at your entry.
+- No barcode? Find the item on the **Items** tab and click **Count**.
+
+**Count on paper**
+1. Click **Print sheet**. Write down when you start and when you finish.
+2. On the **Paper sheet** tab enter both times, then for every row: code, Enter, quantity, Enter. Click **Save**.
+
+The times are important. The system uses them to see which sales came after the counting.
+
+**Send for approval**
+- The **Problems** tab shows what must be solved first. An item that was sold or received while somebody counted it must be counted again.
+- Then click **Send for approval**.
+
+**Approve (Branch Manager for the own branch, Owner, Super Admin)**
+- The manager sees expected, counted and difference, what was sold after the counting, and the value (only with the right to see costs). **CSV** and **Print differences** give the list.
+- Choose items and click **Count again**, or **Leave out** to keep their stock as it is.
+- Look at *Not counted*: these products keep their stock.
+- **Approve and correct the stock** makes one stock adjustment. The loss or gain is booked on that day, so approve a year-end count before midnight. Approve a large count after closing time.
+- You cannot approve a count that you submitted or helped to count, unless nobody else may approve in this branch. Taking your own entry back, or sending the item back yourself, does not change that: you still count as somebody who worked on it. If you want to stay free to approve, the **other** person must count the item with **Count again**.
+- When goods of one batch are missing and there are more of a batch with a later expiry date, or without a date, only the Owner or the Super Admin can approve. Have the product counted again, or leave it out.
+- Read the orange notes. *In the last 90 days* means that goods with an earlier date were written off and goods with a later date were found, in this count or an earlier one. The same goods may have a new date on them: look at the goods.
+- To undo an approved count, reverse its adjustment on the Stock Adjustments page. Do it **before you buy these products again**; after a purchase at another price the stock value is no longer exact.
+
+While an item is counted and not yet approved, it cannot be corrected by hand at that location. The message names the stock take. A manager can cancel a forgotten one. A count that was cancelled after it was sent for approval can still be read, with its differences. Its values are at **today's cost** (the screen, the print and the *cost_basis* column of the CSV say so); the values at the time of cancelling are in the audit log.
+
 ## 6. Barcodes, QR Codes & Printing Labels
 
-1. Click the **QR icon** on any item row to view its Barcode & QR Code.
-2. You can **Generate Default Barcode** or add a custom barcode/QR value.
-3. Click **Print Label**, pick your label paper size (`50x30mm`, `40x25mm`, or `A4 Sheet Grid`), set the copy count, and print.
-4. To look up anything quickly:
-   - Click **Quick Scan** at the top right (or **Barcode Scanner** in the menu).
-   - Scan with a handheld scanner (focus the scan box) or click **Start Camera Scan**.
-   - Scanning an item shows its current stock, location, cost, and quick buttons (**Receive Stock**, **Edit**, **View Details**, **Print Label**).
-   - Scanning a serial number or shipment code opens that unit's full history or shipment status.
+### Add barcodes
+1. Click the **QR icon** on an item row, or **Barcodes & Print** on the item page.
+2. Scan or type the code printed on the product and click **Add**.
+3. If the item has pack units, choose what the code is on: one piece or, for example, the carton. **Scanning a carton code counts as 1 carton (12 pcs).**
+4. No code on the product? Click **Generate internal code**. You get a 13-digit code that starts with 29.
+
+You can also scan the code in the **Barcode** field of the item form. It becomes the primary code.
+
+- An item can have several codes. All of them can be scanned. The **primary** one of each unit is printed on its label; **Set primary** changes it.
+- One code belongs to one item. If it is taken, the message names the item that has it.
+- If you see that the last digit does not fit, scan again. For an old code that really looks like this, tick the box to add it anyway.
+- While an item has a barcode, its base unit cannot be changed. Delete the barcode first.
+- While a carton has a barcode, its size cannot be changed and it cannot be deleted. If the supplier changes the carton from 12 to 10 pieces, add a new pack unit with its own code. The old code keeps meaning 12.
+- **Cashiers can scan and print barcodes, but not add, change, generate or delete them.** A swapped barcode would sell an expensive product at a cheap price. Your own roles are not changed; check the permission *Add, change and delete barcodes* in them.
+
+### Scan
+- On quotations, invoices, Quick Sale, purchase order receiving, transfers, adjustments and shipments there is a scan box. Scan one code after the other; you do not have to wait.
+- A scan that was refused stays on the screen until you close its message (x) or scan the same code again with success. **Save** waits until all scans are looked up.
+- If the order, the transfer or the stock is too small, the scan is **not** added and a message says how many are left.
+- On an order line in cartons with a cost, a single piece cannot be added. Change the unit of the line to pieces first.
+- On stock adjustments a scan only adds the item. Type the counted pieces.
+- To look something up, click **Quick Scan** at the top right (or **Barcode Scanner** in the menu) and scan, or click **Start Camera Scan**. You see the stock, the price and buttons for the item. A serial number or shipment code opens that unit or shipment.
+- When you receive goods, scan the **serial number**, not the product barcode. The SKU of an item or a scale label is refused as a serial number. A serial number that is also a valid product number can only be received by a user who may add barcodes.
+- If nothing is found and the code shows Bangla letters, switch the keyboard to English and scan again.
+
+### Print labels
+1. Click **Print** next to a code, or **Print labels** for the primary codes of all units.
+2. Choose the label size, the paper (A4 sheet or label roll) and how many of each label. You can print up to 500 at a time.
+3. Print at **100 % scale**. Print one label and scan it before you print many.
+
+A label shows the shop name, the product, the SKU, the barcode and today's retail price of the selected branch, for example **৳1,250.00 incl. VAT**. A carton label also shows **Carton = 12 pcs** and the price of the carton. A product sold by weight or measure shows the price per unit, for example **৳91.00 / kg**. With **All branches** selected the labels show head-office prices. Without a selling price the label has no price and you see a message. Untick **Show price** to leave the price out.
+
+You can add a **Batch** and a **Best before** date as text. Type them, or fill them in from a batch of the item. The barcode stays the same.
+
+### Labels from a weighing scale
+Only needed if your scale prints a 13-digit barcode with the weight or the price.
+1. Go to **Users & Settings → System & Scale → Weighing scale labels** and click **Add scale label**. The suggestion fits many scales: it starts with 20, then 5 digits for the item, 5 digits for the weight in grams.
+2. Scan a real label into **Try a label**. Check the scale code and the weight, then save.
+3. Edit each item that is sold by weight (unit kg or g, not whole units only) and enter its **Scale code**: the number the item has on the scale.
+
+Each scanned label is its own line. A weight label uses today's price. A price label keeps the price on the label and works out the weight from today's retail price per kg, so set that price first. If the price changed after weighing, the money is right but the stock weight is slightly off; weight labels do not have this problem.
 
 ---
 
@@ -154,12 +373,15 @@ On any item row (or on an item's detail page):
 
 1. Open **Purchase Orders**:
    - **Purchase Orders tab:** View Draft, Ordered, Partially Received, Received, and Cancelled orders.
-   - **Low-Stock Reorder tab:** Automatically lists items whose `(Available + On Order)` stock is at or below their minimum alert level. Select items and click **Create PO** to pre-fill an order in one step.
+   - **Low-Stock Reorder tab:** Lists items whose stock, open orders and incoming transfers together are at or below the reorder level, one row per item and branch. The suggested quantity is rounded up to the pack you buy in, for example *2 carton (24 pcs)*. Rows that are already on a draft order start without a tick. Choose one supplier and click **Create PO** to pre-fill the order.
+   - **Edit Levels tab:** the levels of the branch selected at the top: *Reorder at* (empty = company default, 0 = no alert), *Order quantity* and *Maximum* (both optional). Change several items and save them together. For many items click **Export**, change the numbers in Excel, save as CSV UTF-8 and click **Import**: the file is checked first and shows its problems. A row without any number stays as it is; a row with a number replaces all three levels, so an empty cell in it clears that level. Select **All branches** to change several branches with one file. The item page has the same for one item, in all your branches.
+   - An item is **low** when its stock is at or below its reorder level, also when nothing is left. Items without a level are never "low"; find empty ones in Inventory with *Out of Stock*. A new branch only gets alerts for items it stocks or has a level for.
+   - Only people who see all branches can change the company default of an existing item.
 2. Click **+ New Purchase Order**, pick a saved vendor (or type a supplier name), add items/quantities/unit costs, and click **Save as Draft** or **Create & Place Order**.
    - Placed orders immediately increase each item's **On Order** count across Inventory.
 3. When a delivery arrives:
    - Open the Purchase Order and click **Receive Goods**.
-   - Scan item barcodes (`+1` per scan), click **Fill All Remaining**, or type partial quantities received and adjust actual invoice unit costs if needed.
+   - Scan barcodes (a piece adds 1, a carton adds the whole carton), click **Fill All Remaining**, or type partial quantities received and adjust actual invoice unit costs if needed.
    - Click **Confirm Stock Receipt** — stock increases, average costs update automatically, and partial orders move to **Partially Received** until 100% arrives.
 4. Click **Print PO** anytime to print or save an A4 PDF copy for your supplier.
 
@@ -192,17 +414,24 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
 - **Shipped COGS & Gross Margin** — cost, billed price, and profit margin per shipped item.
 - **Purchase Orders Summary** & **Open PO Items (On Order)** — supplier order tracking.
 - **Recurring Services & Renewals (12-Mo)** — active, due-soon, and overdue client/vendor service renewal schedules.
-- **Loose Stock**, **Low-Stock**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
+- **Loose Stock**, **Low-Stock**, **Stock Adjustments by Reason**, **Batch and Expiry** (batches with their dates, days left, quantity and value), **Stock Below Zero**, **Negative Stock Cost Differences**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
 
 ---
 
 ## 11. Settings, Currency & Users (`Users & Settings`)
 
-- **Locations:** Add extra shelves, racks, rooms, or warehouses alongside `MAIN`.
-- **Categories:** Organize your items into clean groups.
-- **Users & Roles:** Add staff logins and assign `Admin`, `Inventory Manager`, `Operator`, or `Viewer` permissions.
-- **System Prefixes & Currency:** Change your Company Name, serial prefixes, and **Currency Code / Symbol** (for example `USD / $`, `BDT / ৳`, `EUR / €`) used across the entire site.
-- **Audit Log:** View a timestamped log of key actions performed by users.
+- **Locations:** Add extra warehouses, rooms or boxes alongside `MAIN`. Racks and shelves are not used for new locations; existing ones stay as they are.
+- **Categories:** Organize your items into groups and sub-groups. Each can have a Bangla name.
+- **Brands:** The list of brands you can choose on an item. Names that differ only in capital letters or spaces count as the same brand. Make a brand inactive to stop using it for new items.
+- **Users:** Add staff logins and pick each user's **role** (the list comes from the Roles page). Branch access is set on the Branches page.
+  - A new user gets a temporary password from you and must choose their own at the first sign-in.
+  - **Reset password** gives another user a new temporary password: they are signed out everywhere and must choose their own again. For your own login the button is **Change password**.
+- **Sign-in Security** (on the *System & Scale* tab; needs both *settings* and *user management* rights):
+  - **Sign out after inactivity (minutes):** from 5 to 1440. It applies right away to everybody.
+  - **Allow only one signed-in device per user:** signing in on a new device signs the user out everywhere else. It works from each user's next sign-in; people already signed in on two devices are not signed out when you tick it. To use it for some roles only, tick it on the role instead (see 11j).
+- **Prefixes & Currency** (on the *System & Scale* tab): Change your Company Name, serial prefixes, and **Currency Code / Symbol** (for example `USD / $`, `BDT / ৳`, `EUR / €`) used across the entire site.
+- **Warn this many days before expiry** (on the *System & Scale* tab): from 0 to 365, normally 30. Batches that expire within these days are shown as *Expires soon*.
+- **Audit Log:** View a timestamped log of key actions performed by users. It also lists sign-ins (`auth.login`), sign-outs, failed sign-ins and blocked sign-ins, with the network address and browser. For a failed sign-in with an unknown name, the typed text is not kept, because people sometimes type their password there.
 
 ---
 
@@ -214,7 +443,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 
 | Business / QuickBooks Tool | Where to Open in the Menu | What It Tracks |
 | :--- | :--- | :--- |
-| **Company Currency & Prefixes** | **Users & Settings → System Prefixes** | Company name, currency code & symbol (`$`, `৳`, `€`), and code prefixes |
+| **Company Currency & Prefixes** | **Users & Settings → System & Scale** | Company name, currency code & symbol (`$`, `৳`, `€`), and code prefixes |
 | **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines / Services** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
 | **Vendor & Customer Book** | **Recipients** | Saved supplier and customer contacts, emails, phones, and multiple addresses |
 | **Supplier Orders & Restock List** | **Purchase Orders** (**Purchase Orders** & **Low-Stock Reorder** tabs) | Low-stock auto-reorder list, Draft → Ordered → Received tracking, On-Order qty, printable PO |
@@ -229,22 +458,22 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 
 ### How to Use Each Feature Step by Step
 
-#### A. Set Your Currency (`Users & Settings → System Prefixes`)
-1. Go to **Users & Settings** in the left menu and open the **System Prefixes** tab.
-2. Set your **Company Name**, **Currency Code** (e.g., `USD`, `BDT`, `EUR`), and **Currency Symbol** (e.g., `$`, `৳`, `€`), then save.
+#### A. Set Your Currency (`Users & Settings → System & Scale`)
+1. Go to **Users & Settings** in the left menu and open the **System & Scale** tab.
+2. Set your **Company Name**, **Currency Code** (e.g., `USD`, `BDT`, `EUR`), and **Currency Symbol** (e.g., `$`, `৳`, `€`), then save. A new installation starts with `BDT` and `৳`.
 3. Every cost, stock value, purchase order, and report across the platform updates to use your chosen currency.
 
 #### B. Track Unit Costs, Selling Prices & Stock Value (`Inventory`)
 1. When creating or editing any item (`+ New Item` or `Edit`), fill in:
    - **Unit Cost (Avg / Standard)** (or **Service Cost** for services)
-   - **Selling Price (optional)** (or **Service Price / Rate** for services)
+   - **Selling Price (optional)** (or **Service Price / Rate** for services). This is the head-office retail price. Other prices are in **Sales → Price List**.
 2. As you receive new stock at updated supplier prices (**Receive Stock** or **Purchase Orders → Receive Goods**), the system recalculates the item's **weighted-average unit cost** automatically.
 3. When creating a BOM in **With BOM** or **BOM / Composition**, click **Use as Unit Cost** to roll up the exact parts cost into the finished module or machine.
 4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
 
 #### C. Order From Suppliers & Prevent Stockouts (`Purchase Orders`)
-1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose `(Available + On Order)` stock is at or below its **Min Stock Alert**.
-2. Tick the items you want to restock and click **Create PO** (or click **+ New Purchase Order** manually).
+1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose stock, open orders and incoming transfers are at or below its **reorder level**.
+2. Choose the supplier, keep the ticks of the items you want to restock and click **Create PO** (or click **+ New Purchase Order** manually).
 3. Pick your vendor from **Recipients** (or enter a supplier name), verify quantities and unit costs, and click **Create & Place Order**.
 4. When the supplier delivers, open the PO, click **Receive Goods**, adjust actual invoice **Unit Cost** if supplier prices changed, and click **Confirm Stock Receipt**.
    - Partial deliveries keep the order as **Partially Received** until all lines arrive.
@@ -279,10 +508,60 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Journal Entries:** Create balanced double-entry journals (Debits must equal Credits before posting), save drafts, post, or **Reverse** posted entries without deleting history. Only manual and opening-balance journals can be reversed from this screen; journals created by bills, payments, invoices, receipts, returns, transfers or adjustments must be reversed from that document.
    - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
-2. Open **Opening Setup** (one-time go-live onboarding, Admin only):
-   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories/units).
-   - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, notes`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
-   - **3. Opening Account Balances (CSV):** Post opening GL balances as of Go-Live Date (auto-balancing any difference into Opening Balance Equity `3000`).
+2. Open **Opening Setup** to bring your data in at the start (next section).
+
+#### Start with your own data (`Opening Setup`)
+
+Here you load your products, stock and balances from Excel files, once, before the shop starts to work with the system. Nothing is ordered, bought or sold by this.
+
+**Load the files in this order:**
+
+| Step | File | Where |
+| :--- | :--- | :--- |
+| 1 | Products | Opening Setup, tab 1 |
+| 2 | Packs and barcodes | Opening Setup, tab 2 |
+| 3 | Prices, if they are not in the product file | Sales → Price List → Import CSV |
+| 4 | Reorder levels (can also wait) | Purchase Orders → Edit Levels → Import |
+| 5 | Opening stock | Opening Setup, tab 3 |
+| 6 | Account balances: cash, bank, loans | Opening Setup, tab 4 |
+
+**For each file:**
+1. Click **Download example file** and open it in Excel. Keep the first row (the column names). Replace the example rows with your own.
+2. In Excel, choose **File → Save As** and the type **CSV UTF-8 (Comma delimited)**. The other CSV type destroys Bangla letters. Close the file in Excel.
+3. In the system, select the branch at the top, click **Choose a file** and choose the saved file. It is checked at once. **The check saves nothing.**
+4. If there are problems, you see the row, the column and what is wrong. **Download problem list** gives you all of them for Excel. Correct the file, save it and choose it again. The row numbers are those of Excel.
+5. When the file is correct, look at the summary: number of rows, new categories, brands and units, and for stock the value in each warehouse. A wrong total is easy to see here. Then click **Import**. All rows are saved, or none.
+
+If the connection breaks during an import, the page says *We do not know if it was saved*. Press **Import** again: it will not be saved twice. After changing the date, the file or the branch, the file is checked again.
+
+**Good to know about Excel:**
+- Long barcodes: format the column as **Text** before you type or paste. Otherwise Excel shortens them (8.94E+12) or drops zeros at the start. The check finds this.
+- Write numbers without a thousands comma: `1250.00`, not `1,250.00`.
+- Dates are best written as `2027-03-31`. If your file has dates like 31/12/2027, the page asks *How are dates written in this file?*
+
+**Products:** only new products are added. An empty type means Goods. Write `yes` in `track_batch` or `track_expiry` for products with batch numbers or expiry dates. A file has at most 20,000 rows.
+
+**Packs and barcodes:** one row for each pack or barcode, for example a carton with `12` in `unit_factor`. **Export** gives you all products with what they have now; fill in the empty rows. The file only adds. The same file can be loaded again without harm.
+
+**Opening stock:**
+- One row for each product and warehouse, with the quantity and what one costs. For a product with batches, one row for each batch. A file has at most 10,000 rows; use several files if you have more.
+- An empty warehouse means the main place of the branch selected at the top. Select **All branches** for a file with several branches; then every row needs a warehouse.
+- The date is normally the first day with the system. It must not be in the future or in a closed month.
+- **Import when the shop is closed.** A large file takes about a minute, and sales wait meanwhile.
+- **Do not use *Receive Stock → Opening Balance* for the start.** It adds the goods without booking their value, so your stock and your accounts would never agree. Load all opening stock with this file.
+
+**Account balances:** enter what is in cash and bank, loans and so on, in `debit` or `credit`. Leave out the stock value (it was booked with the opening stock), money that customers owe you and money you owe suppliers. If the two sides differ, the difference goes to *Opening Balance Equity*. Select one branch first.
+
+**Correct a mistake:**
+- *Opening stock:* in **Import history**, click **Undo**, type a reason, correct the file and import it again.
+  - The goods and their value are taken out again on the same date. Serial numbers that came with the file are deleted. A product without other stock gets back the cost price it had before the import, unless it was bought, sold or moved since.
+  - It is refused when some of the goods were already sold, moved, reserved or corrected, while they are being counted, when a supplier bill changed their cost, or when the month is closed. Then use a stock adjustment for the wrong products.
+  - **Wrong expiry date:** a batch number keeps its dates, also after an undo. Correct the date on the page of the product under *Batches* (only the owner can), or use another batch number in the new file.
+  - If goods of the import are past their expiry date today, only the owner can undo it.
+- *Account balances:* open **Accounting & GL → Journal Entries** and reverse the journal of the import **with the same date**. Then import the corrected file.
+- *Products, packs and barcodes:* correct them on the page of the product.
+
+**Who can do this:** the right *Import opening balances*. Products and opening stock also need *View cost prices*; products need *Create and edit items*; packs and barcodes need *Add, change and delete barcodes*, *Create and edit items* and the right to see items. New categories and brands need the right to manage them. Undo needs *View cost prices*. The page tells you what is missing.
 
 #### H. Purchasing, Vendor Bills, Bill Payments, Expenses & Purchase Returns (ERP Phase 2)
 1. **PO Receiving to General Ledger (`Purchase Orders`):** Receiving goods on a Purchase Order now automatically posts a balanced GL entry (**Dr Inventory Asset `1200` / Cr GRNI `2100`**). Admin & Inventory Manager users can also authorize over-receiving beyond ordered quantities with a mandatory reason.
@@ -351,8 +630,8 @@ Bank feeds / online banking import and sales tax are **not** part of this phase 
 
 ### 11e. Quick Sale & Financial Reports (Phase 6)
 1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
-   - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Adjust quantity with **`+/-`** and edit the price if needed. Serialized items need one serial number per unit.
-   - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due.
+   - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Pieces and cartons of the same item are separate lines. Items sold by weight can have a quantity below 1. Adjust quantity with **`+/-`** and edit the price if needed. The price comes from the Price List for the customer's price group; if it is empty, type one. Serialized items need one serial number per unit.
+   - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due. For weighed goods the total is rounded to 2 decimals for this. While a sale is being saved the cart is locked; scan the next item when it is done.
    - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
    - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
 2. **Financial Reports (`Financial Reports`):** computed live from posted journals; each report has **CSV** and **Print**.
@@ -438,7 +717,7 @@ Click a folder to see its files; click a file to open it, or its number to open 
 ### 11i. Branches (`Administration → Branches`)
 The system runs one company with several **branches** (shops / sites). After the upgrade everything existing belongs to the **Head Office** branch (`HO`).
 
-**Managing branches (admins):** open **Branches** to add or edit a branch: code (letters/digits, saved in capitals), name, Bangla name, address, phone, invoice prefix, VAT BIN, *Price lock*, *Head office* and *Active*. Codes and invoice prefixes must be unique.
+**Managing branches (admins):** open **Branches** to add or edit a branch: code (letters/digits, saved in capitals), name, Bangla name, address, phone, invoice prefix, VAT BIN, *Price lock* (the branch must use head-office prices), *Head office* and *Active*. Codes and invoice prefixes must be unique.
 - There is always exactly one head office. To move it, tick *Head office* on another branch; the old one is unset automatically. The head office cannot be deactivated.
 - A branch whose locations still hold stock cannot be deactivated.
 - A branch that is sending or receiving a transfer still in transit (or partially received) cannot be deactivated; receive it or close its shortfall first.
@@ -447,4 +726,16 @@ The system runs one company with several **branches** (shops / sites). After the
 
 **Choosing the active branch:** when you have more than one branch, a branch picker appears in the top bar. Locations and the stock screens follow the selected branch: stock balances, item stock totals, stock movements, stock adjustments, transfers and the scanner only show (and only act on) the selected branch's locations; a location of another branch is "not found". **Purchasing and payables are branch-aware too**: purchase orders and their receipts, vendor bills, vendor payments, PO advances, expenses (including edits) and purchase returns belong to the branch selected when they are created, post their accounting entries on that branch, and are only listed and opened in that branch (another branch's document is "not found"). A receipt, bill, payment, advance or return always stays in the branch of the order or bill it belongs to: receive and bill a branch's PO from that branch, pay only that branch's bills in one payment, and pick only that branch's warehouses. Vendors are shared by all branches; the vendor list shows each vendor's open balance for the selected branch(es). Attachments of bills and expenses follow their document's branch. **Sales is branch-aware too**: quotations, sales invoices, customer payments, sales returns and Quick Sale belong to the branch selected when they are created, post their accounting and stock entries on that branch, use only that branch's warehouses, and are only listed and opened in that branch. Converting a quotation keeps its branch (switch to the quotation's branch to convert it); a payment can only settle invoices of its own branch (record one payment per branch); a return is made in the invoice's branch and restocks into one of that branch's warehouses. Customers (including the Quick Sale *Walk-in Customer*) are shared by all branches; the customer list shows open balances for the selected branch(es), but a customer's **credit limit covers all branches together** (open invoices in every branch count). Invoice attachments follow the invoice's branch. **Banking, recurring templates, fixed assets and reports are branch-aware too**: bank transactions (deposits, withdrawals and transfers between two bank accounts) belong to the branch selected when they are recorded and post on it; bank accounts themselves are shared by all branches; registers and uncleared counts show the selected branch(es) only, and the account card shows the company balance under **All branches** but the branch's **net activity** on the account otherwise (labelled "Branch net activity (not the bank balance)"; it can be negative when the branch pays from a shared account). **Bank reconciliation is company-wide**: a bank statement covers every branch's entries, so only users who can see all branches reconcile; the Reconcile screen lists the account's entries of every branch with their branch code (one session in progress per account). The GL / AP / AR / transfer reconciliation checks and the chart of accounts' company balances are also for those users; others see account balances of their branch(es). A manual journal line on another branch is balanced automatically through Inter-branch Clearing (`1495`: two extra "Inter-branch clearing" lines), so each branch's books balance; a journal shows only the lines of the branches you can see, plus a note of how many lines of other branches are hidden. A branch cannot be deactivated while it holds fixed assets (not disposed or voided) or an open Inter-branch Clearing balance. Opening account balances cannot be imported on control accounts (receivables, payables, inventory, clearing...): enter opening invoices, bills or the opening stock import instead. Manufacturing, assembly, disassembly and shipments work on the **Head Office** only (select Head Office); serials and serial barcodes follow their warehouse's branch. A recurring template belongs to the branch it was created in, and its drafts are created in that branch. A fixed asset belongs to the branch it was registered in (its warehouse must be in that branch); assets from before branches count as Head Office. **Depreciation runs are company-wide**: only users who can see all branches run or reverse them; each asset's depreciation posts on its own branch. Opening stock imports may only use warehouses of the selected branch (admins choose **All branches** to import several branches in one file; a row without a warehouse code uses the branch's main warehouse); opening account balances post on the selected branch. Reports follow the selected branch and show which branches they cover ("Branches: …"): stock, valuation and purchase-order reports cover that branch's warehouses and orders; the P&L, trial balance, account ledger, AR / AP aging and sales / purchases reports cover that branch's entries and documents (each branch's trial balance balances on its own). **The balance sheet is consolidated**: with several branches it opens only under **All branches**. Reports of the hidden modules (manufacturing, shipments, components) are Head Office reports. CSV exports use the selected branch too. Admins also get **All branches** (view only: lists then show a small branch code next to each document number; to create, post, pay or reverse something, pick a single branch). The choice is per browser tab, so two tabs can work in different branches.
 
-**Locations:** every warehouse, rack, shelf or box belongs to a branch. A new top-level location goes to the active branch; a child location always belongs to its parent's branch.
+**Locations:** every location belongs to a branch. A new top-level location goes to the active branch; a child location always belongs to its parent's branch.
+
+### 11j. Roles & Permissions (`Administration → Roles`)
+Only the **Super Admin** (or a role holding *Manage roles*) sees this page.
+
+- The list shows every role, its code, data scope, number of permissions and number of users. **System** roles are built in: they can be edited but not deleted. The **Super Admin** role is read-only apart from its name, description and discount limits: it always holds every permission.
+- **New Role / Edit:** give a code (lower-case letters, digits and `_`, fixed once saved), a name, an optional Bangla name and description, the **data scope** and the permissions. The permission matrix is grouped by module; the module checkbox ticks or clears the whole module. Permissions marked **Sensitive** (posting, approvals, overrides, cost prices, user and role management...) deserve extra care. Permissions marked **Needs costs** (vendor bills and payments, purchase returns, recurring templates, PO advances) show supplier prices and require *View cost prices and margins* on the same role: if one is ticked without it, a red message explains why Save is disabled and an **Add costs:read** button fixes it.
+- **Data scope:** *Assigned branches* (default) lets users switch between the branches assigned to them; *Default branch only* locks users to their default branch; *All branches* is only allowed for roles that hold *Work across all branches*.
+- **Discount limits** (max line %, max invoice %, max amount) are stored on the role now and will be enforced at the POS in a later release.
+- **Allow only one signed-in device per user:** signing in on a new device signs the user out of the others. It is on for **Cashier** and off for the other roles; a change works from the user's next sign-in. If the same rule is switched on in *Users & Settings*, it applies to everybody whatever the role says.
+- Changes to permissions and data scope apply on the user's next action; no new login is needed.
+- Safety rules: a role that users still hold cannot be deleted or deactivated (reassign them first); at least one active Super Admin must always remain, so the last one cannot be demoted or deactivated; you can only grant permissions you hold yourself, only a Super Admin can make someone a Super Admin, and a user who holds permissions you do not have cannot be edited by you. Every role change and every change of a user's role is written to the audit log.
+- **Reopening an accounting period** now needs its own permission (*Reopen accounting periods*), held by the Super Admin only; closing a period still needs *Close accounting periods*.

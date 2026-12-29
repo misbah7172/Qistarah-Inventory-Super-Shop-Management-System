@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Plus, Search, ShoppingCart, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
@@ -22,8 +22,12 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/features/auth/useAuth";
+import { ReorderLevelsGrid } from "@/features/inventory/ReorderLevels";
 import { ApiError, apiRequest } from "@/lib/api";
+import { resolveWriteBranch } from "@/lib/branch";
+import { useCanSeeCosts } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
+import { priceInUnit, type LineUnit } from "@/lib/units";
 import type { PurchaseOrderSummary, ReorderSuggestion } from "@/types/api";
 
 export function poStatusVariant(
@@ -44,16 +48,37 @@ export function poStatusVariant(
   }
 }
 
+const TABS = ["orders", "reorder", "levels"];
+const ROWS_STEP = 100;
+
+const rowKey = (s: ReorderSuggestion) => `${s.item_id}:${s.branch_id}`;
+const supplierKey = (s: ReorderSuggestion) => (s.supplier ?? "").trim().toLowerCase();
+const suggestionUnit = (s: ReorderSuggestion): LineUnit =>
+  s.unit_code && s.unit_factor ? { unit_code: s.unit_code, unit_factor: s.unit_factor } : null;
+
+/** "2 carton (24 pcs)", or "24 pcs" for an item bought in its base unit. */
+function suggestedText(s: ReorderSuggestion): string {
+  const pieces = `${formatNumber(s.suggested_order_qty)} ${s.unit_of_measure}`;
+  return s.packs && s.unit_code ? `${formatNumber(s.packs)} ${s.unit_code} (${pieces})` : pieces;
+}
+
 export function PurchaseOrdersListPage() {
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { hasPermission, defaultBranchId } = useAuth();
+  const canSeeCosts = useCanSeeCosts();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
 
   const canWrite = hasPermission("purchase_orders:write");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [selectedSuggestions, setSelectedSuggestions] = useState<string[]>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab") ?? "";
+  const tab = TABS.includes(tabParam) ? tabParam : "orders";
+  // Ticks the user changed; a row starts ticked unless it is on a draft order already.
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  const [supplierFilter, setSupplierFilter] = useState<string | null>(null);
+  const [rowsShown, setRowsShown] = useState(ROWS_STEP);
   const [deleteTarget, setDeleteTarget] = useState<PurchaseOrderSummary | null>(null);
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
@@ -68,7 +93,7 @@ export function PurchaseOrdersListPage() {
   });
 
   const reorderQuery = useQuery({
-    queryKey: ["reorder-suggestions"],
+    queryKey: ["items", "reorder-suggestions"],
     queryFn: () => apiRequest<ReorderSuggestion[]>("/purchase-orders/reorder-suggestions"),
   });
 
@@ -78,31 +103,46 @@ export function PurchaseOrdersListPage() {
       setDeleteTarget(null);
       setDeleteErr(null);
       queryClient.invalidateQueries({ queryKey: ["purchase-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["items"] });
     },
     onError: (err) => setDeleteErr(err.message),
   });
 
   const suggestions = reorderQuery.data ?? [];
-  const toggleSuggestion = (itemId: string) => {
-    setSelectedSuggestions((prev) =>
-      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
-    );
-  };
+  const suppliers = [
+    ...new Map(suggestions.map((s) => [supplierKey(s), s.supplier?.trim() ?? ""])).entries(),
+  ].sort((a, b) => a[1].localeCompare(b[1]));
+  const filtered = suggestions.filter(
+    (s) => supplierFilter === null || supplierKey(s) === supplierFilter
+  );
+  const shown = filtered.slice(0, rowsShown);
+  const isTicked = (s: ReorderSuggestion) => ticks[rowKey(s)] ?? Number(s.in_draft) === 0;
+  const picked = shown.filter(isTicked);
+  const writeBranchId = resolveWriteBranch(defaultBranchId);
+  // An order goes to one supplier and one branch.
+  const orderProblem = !writeBranchId
+    ? "Select one branch at the top to create an order."
+    : picked.length === 0
+      ? "Tick the items to order."
+      : new Set(picked.map(supplierKey)).size > 1
+        ? "Choose one supplier: an order goes to one supplier."
+        : null;
 
   const handleCreateFromLowStock = () => {
-    const picked = suggestions.filter((s) =>
-      selectedSuggestions.length > 0 ? selectedSuggestions.includes(s.item_id) : true
-    );
     navigate("/purchase-orders/new", {
       state: {
-        prefillLines: picked.map((s) => ({
-          item_id: s.item_id,
-          item_sku: s.sku,
-          item_name: s.name,
-          unit_of_measure: s.unit_of_measure,
-          quantity_ordered: formatNumber(s.suggested_order_qty),
-          unit_cost: s.unit_cost,
-        })),
+        prefillLines: picked.map((s) => {
+          const unit = suggestionUnit(s);
+          return {
+            item_id: s.item_id,
+            item_sku: s.sku,
+            item_name: s.name,
+            unit_of_measure: s.unit_of_measure,
+            quantity_ordered: formatNumber(unit && s.packs ? s.packs : s.suggested_order_qty),
+            unit_cost: priceInUnit(s.unit_cost, null, unit),
+            unit,
+          };
+        }),
         supplierName: picked[0]?.supplier ?? "",
       },
     });
@@ -124,7 +164,12 @@ export function PurchaseOrdersListPage() {
         )}
       </div>
 
-      <Tabs defaultValue="orders">
+      <Tabs
+        value={tab}
+        onValueChange={(next) =>
+          setSearchParams(next === "orders" ? {} : { tab: next }, { replace: true })
+        }
+      >
         <TabsList>
           <TabsTrigger value="orders">Purchase Orders</TabsTrigger>
           <TabsTrigger value="reorder" className="gap-1.5">
@@ -135,6 +180,11 @@ export function PurchaseOrdersListPage() {
               </Badge>
             )}
           </TabsTrigger>
+          {hasPermission("items:read") && (
+            <TabsTrigger value="levels">
+              {hasPermission("items:write") ? "Edit Levels" : "Reorder Levels"}
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="orders" className="space-y-4">
@@ -277,80 +327,161 @@ export function PurchaseOrdersListPage() {
                   Low-Stock Reorder Suggestions
                 </CardTitle>
               </div>
-              {canWrite && suggestions.length > 0 && (
-                <Button size="sm" onClick={handleCreateFromLowStock}>
-                  <ShoppingCart className="h-3.5 w-3.5" />
-                  {selectedSuggestions.length > 0
-                    ? `Create PO (${selectedSuggestions.length} Selected)`
-                    : `Create PO for All (${suggestions.length})`}
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  className="w-56"
+                  aria-label="Supplier"
+                  value={supplierFilter === null ? "all" : `s:${supplierFilter}`}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSupplierFilter(v === "all" ? null : v.slice(2));
+                    setRowsShown(ROWS_STEP);
+                  }}
+                >
+                  <option value="all">All suppliers</option>
+                  {suppliers.map(([key, name]) => (
+                    <option key={key} value={`s:${key}`}>
+                      {name || "No supplier"}
+                    </option>
+                  ))}
+                </Select>
+                {canWrite && suggestions.length > 0 && (
+                  <Button
+                    size="sm"
+                    disabled={orderProblem !== null}
+                    onClick={handleCreateFromLowStock}
+                  >
+                    <ShoppingCart className="h-3.5 w-3.5" />
+                    Create PO ({picked.length} {picked.length === 1 ? "item" : "items"})
+                  </Button>
+                )}
+              </div>
             </CardHeader>
+            {canWrite && suggestions.length > 0 && orderProblem && (
+              <p className="px-4 pb-3 text-xs text-muted-foreground">{orderProblem}</p>
+            )}
+            {reorderQuery.isError && (
+              <Alert variant="destructive">{reorderQuery.error.message}</Alert>
+            )}
             <CardContent className="p-0">
               <Table>
                 <TableHeader>
                   <TableRow>
                     {canWrite && <TableHead className="w-10" />}
                     <TableHead>SKU / Name</TableHead>
+                    {!writeBranchId && <TableHead>Branch</TableHead>}
                     <TableHead>Supplier</TableHead>
                     <TableHead className="text-right">Available</TableHead>
                     <TableHead className="text-right">On Order</TableHead>
-                    <TableHead className="text-right">Min Alert</TableHead>
+                    <TableHead className="text-right">In Transit</TableHead>
+                    <TableHead className="text-right">In Draft</TableHead>
+                    <TableHead className="text-right">Reorder At</TableHead>
                     <TableHead className="text-right">Suggested Order</TableHead>
-                    <TableHead className="text-right">Est. Cost</TableHead>
+                    {canSeeCosts && <TableHead className="text-right">Est. Cost</TableHead>}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {suggestions.length === 0 ? (
+                  {shown.length === 0 ? (
                     <TableRow>
-                      <TableCell
-                        colSpan={canWrite ? 8 : 7}
-                        className="py-8 text-center text-muted-foreground"
-                      >
-                        No items are currently below their reorder threshold (accounting for open POs).
+                      <TableCell colSpan={11} className="py-8 text-center text-muted-foreground">
+                        {reorderQuery.isLoading
+                          ? "Loading..."
+                          : "Nothing to reorder: stock, open orders and incoming transfers are above the reorder levels."}
                       </TableCell>
                     </TableRow>
                   ) : (
-                    suggestions.map((s) => (
-                      <TableRow key={s.item_id}>
+                    shown.map((s) => (
+                      <TableRow key={rowKey(s)}>
                         {canWrite && (
                           <TableCell>
                             <input
                               type="checkbox"
                               className="h-4 w-4 rounded border-input"
-                              checked={selectedSuggestions.includes(s.item_id)}
-                              onChange={() => toggleSuggestion(s.item_id)}
+                              aria-label={`Order ${s.sku}`}
+                              checked={isTicked(s)}
+                              onChange={(e) => {
+                                const { checked } = e.target;
+                                setTicks((prev) => ({ ...prev, [rowKey(s)]: checked }));
+                              }}
                             />
                           </TableCell>
                         )}
                         <TableCell>
-                          <div className="font-medium">{s.name}</div>
+                          <Link to={`/inventory/${s.item_id}`} className="font-medium hover:underline">
+                            {s.name}
+                          </Link>
                           <div className="font-mono text-xs text-muted-foreground">{s.sku}</div>
                         </TableCell>
+                        {!writeBranchId && (
+                          <TableCell className="font-mono text-xs" title={s.branch_name}>
+                            {s.branch_code}
+                          </TableCell>
+                        )}
                         <TableCell className="text-xs">{s.supplier ?? "—"}</TableCell>
-                        <TableCell className="text-right font-mono text-xs text-destructive">
+                        <TableCell
+                          className={`text-right font-mono text-xs ${
+                            Number(s.available_loose) <= 0 ? "text-destructive" : ""
+                          }`}
+                        >
                           {formatNumber(s.available_loose)} {s.unit_of_measure}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
                           {formatNumber(s.on_order)}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
-                          {formatNumber(s.min_stock_threshold)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs font-semibold">
-                          {formatNumber(s.suggested_order_qty)} {s.unit_of_measure}
+                          {formatNumber(s.in_transit)}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
-                          {formatCurrency(s.estimated_cost, symbol)}
+                          {Number(s.in_draft) > 0 ? (
+                            <Badge variant="warning" title="Already on a draft purchase order">
+                              {formatNumber(s.in_draft)}
+                            </Badge>
+                          ) : (
+                            "—"
+                          )}
                         </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {formatNumber(s.reorder_level)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs font-semibold">
+                          {suggestedText(s)}
+                          {s.over_max && (
+                            <div className="font-sans font-normal text-amber-700">
+                              Above the maximum of {formatNumber(s.max_level ?? "0")}
+                            </div>
+                          )}
+                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatCurrency(s.estimated_cost, symbol)}
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))
                   )}
                 </TableBody>
               </Table>
+              {filtered.length > shown.length && (
+                <div className="flex items-center justify-center gap-3 p-3 text-xs text-muted-foreground">
+                  Showing {shown.length} of {filtered.length}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setRowsShown((n) => n + ROWS_STEP)}
+                  >
+                    Show more
+                  </Button>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
+
+        {hasPermission("items:read") && (
+          <TabsContent value="levels">
+            <ReorderLevelsGrid />
+          </TabsContent>
+        )}
       </Tabs>
 
       <ConfirmDeleteDialog

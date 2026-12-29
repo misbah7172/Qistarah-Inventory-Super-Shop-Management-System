@@ -3,9 +3,9 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.enums import (
     AccountSubtype,
@@ -16,6 +16,7 @@ from app.domain.enums import (
     OpeningImportType,
     PeriodStatus,
 )
+from app.schemas.batches import Reason
 
 
 class AccountCreateRequest(BaseModel):
@@ -199,25 +200,83 @@ class GlReconciliationOut(BaseModel):
     inventory_gl_variance: Decimal
 
 
-class CsvTextImportRequest(BaseModel):
+def _refuse_nul(value: str) -> str:
+    """PostgreSQL cannot store NUL in text."""
+    if "\x00" in value:
+        raise ValueError("Control characters are not allowed")
+    return value
+
+
+StorableText = Annotated[str, AfterValidator(_refuse_nul)]
+OpeningAmount = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=4)]
+
+
+class CsvImportRequest(BaseModel):
     csv_content: str = Field(min_length=1, max_length=5_000_000)
-    file_name: str | None = Field(default=None, max_length=255)
+    file_name: StorableText | None = Field(default=None, max_length=255)
+
+
+class CsvTextImportRequest(CsvImportRequest):
+    # Left out: today in the shop.
     as_of_date: date | None = None
+    # How dates like 31/12/2027 are written in the file; without it only 2027-12-31 is accepted.
+    date_order: Literal["dmy", "mdy"] | None = None
+
+
+class ImportProblem(BaseModel):
+    """Something wrong (or only unusual) in an import file."""
+
+    # Row number in the spreadsheet; null = the whole file.
+    row: int | None = None
+    column: str | None = None
+    # Product, or account code.
+    sku: str | None = None
+    value: str | None = None
+    message: str
+
+
+class ImportWarehouseOut(BaseModel):
+    warehouse_code: str
+    branch_code: str
+    rows: int
+    value: Decimal
+
+
+class ImportCheckOut(BaseModel):
+    """What an import would do. Nothing was saved."""
+
+    rows: int
+    problem_count: int
+    # The first 1,000 of each.
+    problems: list[ImportProblem]
+    warning_count: int
+    warnings: list[ImportProblem]
+    notes: list[str]
+    # A date in the file needs ``date_order``.
+    needs_date_order: bool = False
+    total_value: Decimal | None = None
+    warehouses: list[ImportWarehouseOut] = Field(default_factory=list)
+
+
+class OpeningImportUndoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
 
 
 class OpeningAccountRowInput(BaseModel):
-    account_code: str = Field(min_length=1, max_length=32)
-    debit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
-    credit: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
-    description: str | None = Field(default=None, max_length=500)
+    account_code: StorableText = Field(min_length=1, max_length=32)
+    debit: OpeningAmount = Decimal("0")
+    credit: OpeningAmount = Decimal("0")
+    description: StorableText | None = Field(default=None, max_length=500)
 
 
 class OpeningAccountBalanceImportRequest(BaseModel):
     as_of_date: date
     auto_balance_opening_equity: bool = True
-    file_name: str | None = Field(default=None, max_length=255)
+    file_name: StorableText | None = Field(default=None, max_length=255)
     csv_content: str | None = Field(default=None, max_length=5_000_000)
-    rows: list[OpeningAccountRowInput] = Field(default_factory=list)
+    rows: list[OpeningAccountRowInput] = Field(default_factory=list, max_length=20_000)
 
 
 class OpeningImportBatchOut(BaseModel):
@@ -234,3 +293,11 @@ class OpeningImportBatchOut(BaseModel):
     imported_by: uuid.UUID
     imported_by_username: str
     created_at: datetime
+    # Null: products and barcodes (all branches), or stock of several branches.
+    branch_id: uuid.UUID | None = None
+    # An opening stock import that was taken back.
+    undone_at: datetime | None = None
+    undone_by_username: str | None = None
+    undo_reason: str | None = None
+    undo_journal_entry_id: uuid.UUID | None = None
+    undo_journal_entry_number: str | None = None

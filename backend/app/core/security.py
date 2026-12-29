@@ -28,6 +28,16 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
+# Hash of a random password nobody knows, verified for unknown users (see below).
+_DUMMY_PASSWORD_HASH = _password_hasher.hash(secrets.token_urlsafe(32))
+
+
+def verify_dummy_password(plain_password: str) -> None:
+    """Spend the same time as ``verify_password`` so login timing does not reveal whether a
+    username exists."""
+    verify_password(plain_password, _DUMMY_PASSWORD_HASH)
+
+
 def generate_token(nbytes: int = 32) -> str:
     """Generate a cryptographically secure URL-safe random token."""
     return secrets.token_urlsafe(nbytes)
@@ -39,6 +49,16 @@ def hash_session_token(raw_token: str) -> str:
     return hmac.new(
         settings.secret_key.encode("utf-8"),
         raw_token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def hash_login_identifier(value: str) -> str:
+    """Keyed hash of a rate-limit key (typed login name or user id)."""
+    settings = get_settings()
+    return hmac.new(
+        settings.secret_key.encode("utf-8"),
+        f"login-attempt:{value}".encode(),
         hashlib.sha256,
     ).hexdigest()
 

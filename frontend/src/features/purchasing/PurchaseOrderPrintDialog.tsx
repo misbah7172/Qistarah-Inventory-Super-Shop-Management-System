@@ -2,7 +2,7 @@ import { Printer } from "lucide-react";
 import { useRef } from "react";
 
 import { Code128Svg, QrCodeSvg } from "@/components/common/BarcodeGraphic";
-import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { useCurrency } from "@/lib/currency";
 import { printElementInIframe } from "@/lib/printHtml";
+import { formatQuantity, typedPrice } from "@/lib/units";
 import type { PurchaseOrderDetail } from "@/types/api";
 
 interface PurchaseOrderPrintDialogProps {
@@ -99,10 +100,15 @@ export function PurchaseOrderPrintDialog({
                       <td className="py-2 pr-2 font-mono font-semibold">{item.item_sku}</td>
                       <td className="py-2 pr-2">{item.item_name}</td>
                       <td className="py-2 pr-2 text-right font-mono">
-                        {formatNumber(item.quantity_ordered)} {item.unit_of_measure}
+                        {formatQuantity(
+                          item.quantity_ordered,
+                          item.unit_of_measure,
+                          item.entry,
+                          true
+                        )}
                       </td>
                       <td className="py-2 pr-2 text-right font-mono">
-                        {formatCurrency(item.unit_cost, symbol)}
+                        {formatCurrency(typedPrice(item.unit_cost, item.entry), symbol)}
                       </td>
                       <td className="py-2 text-right font-mono font-semibold">
                         {formatCurrency(item.line_total, symbol)}

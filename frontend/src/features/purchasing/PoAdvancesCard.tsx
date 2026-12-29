@@ -126,12 +126,17 @@ export function PoAdvancesCard({
     (action?.kind === "record" && recordError !== null) ||
     (action?.kind === "reverse" && reason.trim().length < 3);
 
-  const stats: Array<[string, string]> = [
+  // Order total, settlement position and Due are null without costs:read (shown as "—").
+  const paidOnBills =
+    po.bills_settled === null || po.advance_applied === null
+      ? null
+      : String(Number(po.bills_settled) - Number(po.advance_applied));
+  const stats: Array<[string, string | null]> = [
     ["Order total", po.total_cost],
     ["Advance paid", po.advance_paid],
     ["Applied to bills", po.advance_applied],
     ["Unused advance", po.advance_available],
-    ["Paid on bills", String(Number(po.bills_settled) - Number(po.advance_applied))],
+    ["Paid on bills", paidOnBills],
     ["Due", po.amount_due],
   ];
 

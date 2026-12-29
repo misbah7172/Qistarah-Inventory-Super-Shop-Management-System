@@ -4,7 +4,6 @@ import {
   Boxes,
   Briefcase,
   CalendarClock,
-  Cpu,
   Package,
   Smartphone,
   Truck,
@@ -33,10 +32,15 @@ import {
 import { shipmentStatusVariant } from "@/features/shipments/ShipmentsListPage";
 import { isHiddenModulePath } from "@/lib/modules";
 import { apiRequest } from "@/lib/api";
+import { ALL_BRANCHES, getActiveBranch } from "@/lib/branch";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type {
+  BatchSummaryCounts,
   ItemWithStock,
+  LowStockRow,
+  LowStockSummary,
   PaginatedResponse,
   PurchaseOrderSummary,
   ServiceSubscription,
@@ -98,6 +102,7 @@ function StatCard({
 
 export function DashboardPage() {
   const { hasPermission } = useAuth();
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const itemsQuery = useQuery({
     queryKey: ["items", "dashboard-summary"],
@@ -106,12 +111,21 @@ export function DashboardPage() {
   });
 
   const lowStockQuery = useQuery({
-    queryKey: ["items", "dashboard-low-stock"],
+    queryKey: ["items", "low-stock", "dashboard"],
     queryFn: () =>
-      apiRequest<PaginatedResponse<ItemWithStock>>(
-        "/items?stock_status=low_stock&page=1&page_size=10"
-      ),
+      apiRequest<PaginatedResponse<LowStockRow>>("/inventory/low-stock?page=1&page_size=10"),
   });
+  const lowStockSummaryQuery = useQuery({
+    queryKey: ["items", "low-stock", "summary"],
+    queryFn: () => apiRequest<LowStockSummary>("/inventory/low-stock/summary"),
+  });
+  const lowSummary = lowStockSummaryQuery.data;
+  const batchSummaryQuery = useQuery({
+    queryKey: ["items", "batches", "summary"],
+    queryFn: () => apiRequest<BatchSummaryCounts>("/inventory/batches/summary"),
+  });
+  const batchSummary = batchSummaryQuery.data;
+  const allBranches = getActiveBranch() === ALL_BRANCHES;
 
   const movementsQuery = useQuery({
     queryKey: ["movements", "dashboard-recent"],
@@ -175,8 +189,12 @@ export function DashboardPage() {
         <StatCard
           className="col-span-2"
           label="Loose Stock Value"
-          hint="On-hand quantity × warehouse average cost, summed over all warehouses"
-          value={formatCurrency(totalInventoryValue, symbol)}
+          hint={
+            canSeeCosts
+              ? "On-hand quantity × warehouse average cost, summed over all warehouses"
+              : "Hidden: your role cannot see cost prices (costs:read)"
+          }
+          value={canSeeCosts ? formatCurrency(totalInventoryValue, symbol) : "—"}
           icon={Wallet}
         />
         <StatCard
@@ -187,10 +205,14 @@ export function DashboardPage() {
           to="/inventory"
         />
         <StatCard
-          label="Loose Components"
-          hint="Available units (on hand − reserved) of all component items"
-          value={formatNumber(sumByType("component"))}
-          icon={Cpu}
+          label="Units in Stock"
+          hint="Available units (on hand − reserved − expired) of all items except services"
+          value={formatNumber(
+            items
+              .filter((i) => i.item_type !== "service")
+              .reduce((acc, i) => acc + Number(i.total_available), 0)
+          )}
+          icon={Boxes}
         />
         <StatCard
           label="Factory Modules"
@@ -231,6 +253,39 @@ export function DashboardPage() {
           value={formatNumber(openPOs.length)}
           to="/purchase-orders"
         />
+        <StatCard
+          size="sm"
+          label="Items to Reorder"
+          hint={
+            allBranches
+              ? `At or below their reorder level in one branch or more (${lowSummary?.rows ?? 0} item and branch pairs)`
+              : "At or below their reorder level"
+          }
+          value={lowSummary ? formatNumber(lowSummary.items) : "—"}
+          to={
+            hasPermission("purchase_orders:read")
+              ? "/purchase-orders?tab=reorder"
+              : "/inventory?stock_status=low_stock"
+          }
+        />
+        <StatCard
+          size="sm"
+          label="Items Below Zero"
+          hint="Sold before the stock was entered"
+          value={lowSummary ? formatNumber(lowSummary.negative) : "—"}
+          to="/inventory?stock_status=negative"
+        />
+        <StatCard
+          size="sm"
+          label="Expired / Expiring Batches"
+          hint={`Batches with stock that are expired, and batches that expire within ${batchSummary?.near_expiry_days ?? 30} days`}
+          value={
+            batchSummary
+              ? `${formatNumber(batchSummary.expired)} / ${formatNumber(batchSummary.soon)}`
+              : "—"
+          }
+          to="/expiry-dates"
+        />
         {showShipments && (
           <>
             <StatCard
@@ -267,7 +322,7 @@ export function DashboardPage() {
             </div>
             {hasPermission("purchase_orders:write") && (
               <Link
-                to="/purchase-orders"
+                to="/purchase-orders?tab=reorder"
                 className="text-xs font-medium text-primary hover:underline"
               >
                 Reorder →
@@ -279,35 +334,53 @@ export function DashboardPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Item</TableHead>
+                  {allBranches && <TableHead>Branch</TableHead>}
                   <TableHead className="text-right">Available</TableHead>
-                  <TableHead className="text-right">Min</TableHead>
+                  <TableHead className="text-right">Reorder at</TableHead>
                   <TableHead>Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {(lowStockQuery.data?.items ?? []).length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
-                      No low-stock alerts.
+                    <TableCell
+                      colSpan={allBranches ? 5 : 4}
+                      className="py-6 text-center text-muted-foreground"
+                    >
+                      {lowStockQuery.isError
+                        ? lowStockQuery.error.message
+                        : lowStockQuery.isLoading
+                          ? "Loading..."
+                          : "No low-stock alerts."}
                     </TableCell>
                   </TableRow>
                 ) : (
                   lowStockQuery.data?.items.map((item) => (
-                    <TableRow key={item.id}>
+                    <TableRow key={`${item.item_id}:${item.branch_id}`}>
                       <TableCell>
-                        <Link to={`/inventory/${item.id}`} className="font-medium hover:underline">
+                        <Link to={`/inventory/${item.item_id}`} className="font-medium hover:underline">
                           {item.name}
                         </Link>
                         <div className="font-mono text-xs text-muted-foreground">{item.sku}</div>
                       </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {formatNumber(item.total_available)}
+                      {allBranches && (
+                        <TableCell className="font-mono text-xs" title={item.branch_name}>
+                          {item.branch_code}
+                        </TableCell>
+                      )}
+                      <TableCell
+                        className={cn(
+                          "text-right font-mono",
+                          Number(item.available) < 0 && "text-destructive"
+                        )}
+                      >
+                        {formatNumber(item.available)} {item.unit_of_measure}
                       </TableCell>
                       <TableCell className="text-right font-mono text-muted-foreground">
-                        {formatNumber(item.min_stock_threshold)}
+                        {formatNumber(item.reorder_level)}
                       </TableCell>
                       <TableCell>
-                        <StockStatusBadge status={item.stock_status} />
+                        <StockStatusBadge status={item.status} />
                       </TableCell>
                     </TableRow>
                   ))

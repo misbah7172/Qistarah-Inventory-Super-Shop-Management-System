@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-29.
 
 ## Where things stand
 
@@ -63,7 +63,203 @@ Last updated: 2026-12-23.
   - Journal visibility: a journal is visible when its header or any line branch is in scope; outside "All branches" only visible lines are returned plus `hidden_lines_count` / `hidden_total` (shown as a note under the lines). Post / delete / reverse still need the header branch.
   - Credit-limit 409 for non-group users shows only the limit (company-wide exposure omitted); group users keep the detailed figures.
   - Tests: `tests/test_phase1_branch_review_fixes.py` (6 tests); `test_phase1_branch_documents.py` expects the clearing lines and adds a per-branch trial-balance test; `test_phase1_branch_reports_banking.py` covers the company-wide reconciliation.
-- Alembic head `e3b8c1d4f270` (phase 26). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 1 part 3a (DB-backed roles) is done** on branch `phase-1/roles` (not committed yet):
+  - Migration `f4c9d2e5a380` (phase 27): `roles` (code, name, name_bn, description, is_system, is_active, data_scope all/assigned/single, discount limits, audit columns) + `role_permissions`; 7 system roles seeded (literal copy of `SYSTEM_ROLES`); `users.role_id NOT NULL` backfilled admin→super_admin, inventory_manager→branch_manager, operator→cashier, viewer→viewer; `users.role` dropped (downgrade restores it).
+  - `app/domain/permissions.py`: `PERMISSION_CATALOG` (93 codes incl. the ROADMAP 1.2 codes, `items:force_delete`), `SYSTEM_ROLES`, `LEGACY_ROLE_MAP`, `has_permission(holder, code)` where holder is a `User` or `Role` (`effective_permissions`; an inactive role grants nothing). `ROLE_PERMISSIONS` is gone; services still take `actor_role=current_user.role` (now the `Role` object).
+  - `services/role_service.py` + `api/roles.py` (`/api/roles` CRUD, `/api/permissions`); guards: unknown code 422, super_admin immutable, system roles undeletable, role in use 409, last active super admin 409 (advisory lock `qistarah_role_assignment`), privilege escalation 403. `ensure_system_roles` runs at startup (and in `conftest`) and keeps super_admin = full catalogue.
+  - `accounting:reopen_period` split from `close_period` (super_admin only). Data scope `single` limits a user to their default branch. Maker-checker counts other active holders of `stock:adjust`; item force-delete needs `items:force_delete`.
+  - Frontend: `features/users/RolesPage.tsx` at `/roles` (sidebar gated by `roles:manage`), role picker on the users tab. Tests: `tests/test_roles.py`; `conftest.make_user` maps legacy `UserRole` values to role codes and `set_role_permissions` replaces the old `ROLE_PERMISSIONS` monkeypatching.
+- **Phase 1 part 3b (cost redaction, `costs:read`) is done** on branch `phase-1/cost-redaction` (not committed yet):
+  - Migration `a6d3e8f1b290` (phase 28): grants `costs:read` to the `branch_manager` system role when missing, with a `role.system_grant` audit row (actor NULL); downgrade removes it only while this migration's grant is the last word (grant audit rows > `role.system_revoke` rows) and writes a revoke row. `SYSTEM_ROLES` updated; `tests/test_roles.py` checks phase-27 literal + later `_GRANTS` == seed. Holders: super_admin, owner_admin, branch_manager, accountant (not cashier, warehouse_keeper, viewer).
+  - `app/services/cost_redaction.py`: `can_see_costs(user)`, `redact_costs(data, user, fields)` (nulls keys in models / dicts / lists, recursively), `assert_can_write_costs(payload, user)` (403 when `unit_cost` / `recurring_cost` is sent non-null without `costs:read`), `require_costs_permission`. Field sets: `INVENTORY_COST_FIELDS`, `PURCHASE_ORDER_COST_FIELDS` (+ `line_total`, `amount_due`), `COST_INPUT_FIELDS`.
+  - `app/api/redaction.py`: `cost_redacting_route(fields)` route class on the items, inventory, movements, transfers, sales, purchase-orders, payables, boms, manufacturing, assemblies, disassembly, shipments, barcodes, serials and service-subscriptions routers: after the endpoint serializes JSON it nulls the field set unless `request.state.can_see_costs` (set by `get_auth_context` and `require_permission` / `require_any_permission`; missing = redact). Explicit `redact_costs` on CSV/JSON in `api/reports.py` (`_format_or_csv(..., user=)`), items / subscriptions CSV export and sales-by-customer / sales-by-item. Opening product / stock imports need `costs:read`.
+  - Not redacted (decision): GL statements and journals (`accounting:read` exposes COGS / inventory accounts anyway; no system role has `accounting:read` without `costs:read`), expense amounts, fixed-asset cost. Vendor bills / payments / purchase returns / recurring templates / AP aging / purchases-by-vendor / supplier-invoice attachments are not field-redacted either; instead they are **cost-gated at the permission level** (security-review fix, below). Out schemas declare the cost fields Optional.
+  - Security-review fix (phase 29, migration `b7e4f2a9c351`): `COST_BEARING_PERMISSIONS` in `app/domain/permissions.py` (`payables:read|write|post|override_discrepancy`, `purchase_returns:write`, `purchase_orders:advance`, `recurring:read|write`) may only be held with `costs:read`. `role_service` rejects (422) a role created or saved with one of them but without `costs:read` (deactivating such a role stays possible). The migration revokes them from every system role (not super_admin) lacking `costs:read` in the DB (seed: viewer loses `payables:read`), one `role.system_revoke` audit row each (actor NULL), idempotent; custom roles are not changed (a warning lists violators; the rule applies on their next save); downgrade re-adds only what it removed and is not already back, with `role.system_grant` rows. PO settlement fields (`advance_paid|refunded|applied|available`, `bills_settled`) and vendor-advance amounts (`amount`, `amount_applied|refunded|available`, `VENDOR_ADVANCE_COST_FIELDS`; also on `/vendor-advances`) are null without `costs:read`. Roles page flags cost-bearing permissions ("Needs costs") and blocks Save with an explanation + "Add costs:read" button. `tests/test_roles.py` seed check also applies the phase-29 `revocations()`.
+  - Frontend: `lib/costs.ts` (`COSTS_PERMISSION`, `useCanSeeCosts`, `COST_FIELDS`); TS types nullable; cost columns / cards / inputs hidden on items, item detail, dashboard tile, movements, transfers, stock adjustments, sales invoices, PO list / detail / create / receive, scanner, services, quick-add, financial reports (sales by customer / item + CSV) and the generic reports table; cost fields are left out of requests without `costs:read`.
+  - Tests: `tests/test_cost_redaction.py` (13 tests); `test_purchase_orders.py` now expects the operator's cost-override receipt to be 403.
+- **Phase 1 part 4 (security controls) is done** on branch `phase-1/security-controls` (not committed yet):
+  - Migration `c9f1a4d7e362` (phase 30): `users.must_change_password` / `password_changed_at`, `user_sessions.last_seen_at` / `revoke_reason`, `system_settings.idle_timeout_minutes` (30, CHECK 5..1440) / `single_active_session`, `roles.single_active_session` (on for the system `cashier` role, with a `role.system_update` audit row). Existing users are not forced to change their password.
+  - Forced password change: default-deny in `get_auth_context` (403 `code=password_change_required`); only me / change-password / logout use `get_auth_context_allow_password_change`. Set for users created or reset by an admin, the env-bootstrapped admin and CLI `create-admin` (opt out: `--no-force-password-change`).
+  - `POST /api/auth/change-password`: wrong current password 422, 10 wrong tries per user in 15 minutes then 429 (counted separately from sign-ins), new session token + CSRF token, other sessions revoked. `PATCH /api/users/{id}` rejects one's own password (422).
+  - Idle timeout and single active session: see `CLAUDE.md` → Sign-in security. The server stores activity once a minute, so the browser signs out one minute before the configured limit, after a one-minute warning.
+  - Sign-in audit (`auth.*` actions). Typed names of unknown users are not in `audit_logs`; `login_attempts` keeps only a keyed hash (`identifier_hash`), and rows older than 24 hours are deleted during sign-ins.
+  - **Sign-in limits** (constants in `auth_service`, failed attempts per 15 minutes): 10 per account and address, 50 per account, 100 per address. The username and email of an account share one counter. Each attempt is counted before the password is checked (under advisory locks, then committed), so parallel guesses cannot exceed the limit and no transaction is open during Argon2. `auth.login_blocked` is written once per limit, account and / or address per window.
+  - `deps.client_ip` replaces the forgeable first `X-Forwarded-For` value. Caddy (no `trusted_proxies`) overwrites the header with its own peer, so the right-most value is the real client. Limits: (1) if Caddy only sees a NAT address (Docker Desktop, or another proxy / CDN in front without `trusted_proxies`), all clients share one address, so 100 failed sign-ins from there block everybody for 15 minutes, and 10 on one account block that account; (2) a client that reaches the backend port directly from a private network can still forge the header (the compose files do not publish that port; a host-run `uvicorn --host 0.0.0.0` does).
+  - Frontend: `/change-password` (key button in the top bar), `features/auth/session.ts`, `IdleSessionGuard.tsx`, *Sign-in Security* card and *Reset password* dialog in Users & Settings, one-device checkbox on Roles.
+  - Migration `d4b8e2c6f173` (phase 31, security-review fixes): `login_attempts.kind`, `identifier` → `identifier_hash`, index on `attempted_at`; failed rows of the last 15 minutes are converted, the rest deleted (`audit_logs` untouched).
+  - **Downgrade notes:** downgrading phase 31 empties `login_attempts` (running lockouts end). Downgrading phase 30 drops `users.must_change_password`, so users who still had to choose their own password are **no longer asked to**, also after upgrading again: list them first (`SELECT username FROM users WHERE must_change_password`) and reset their passwords afterwards. The idle timeout, the one-device settings and custom role flags are lost too.
+  - **Browser tabs:** sign-in and sign-out are announced to the other tabs. A tab that shows another user clears its data and reloads; the same user's tabs keep their open forms. Without browser storage a tab notices at its next `/auth/me` only.
+  - **Failed sign-out:** the screen is cleared at once, and the login page says that the server did not confirm and offers a retry. Until it succeeds or somebody signs in, the old session is not restored, also after a reload. If nobody retries, the server ends it at the idle timeout.
+  - Accepted: 10 failures on a username also block that account's email (one counter), so somebody who already knows both can tell they belong together.
+  - Tests: `tests/test_security_controls.py` (40 tests, incl. a sweep over every API route for a forced user).
+- **Phase 2 part 1 (product master, brands, status, photos, variants) is done** on branch `phase-2/product-master` (not committed yet):
+  - Migration `e5c7a9d2b418` (phase 32): `brands` (backfilled from the old text column; spellings that differ only in case or spacing are merged and listed in one audit row), `item_variant_groups`, `item_images`; item columns `status`, `name_bn`, `hs_code`, `vat_rate`, `brand_id`, variant fields; `categories.name_bn`. `is_archived` is now generated from `status`. It locks `inventory_items` while it runs: take a backup and run it outside shop hours.
+  - New item type `goods` (default). The old assembly types still work for existing items, and `/components` is hidden.
+  - API: `/api/brands`, `/api/variant-groups` (preview + generate, idempotent), `PUT/DELETE /api/items/{id}/image`. Categories have a tree in Settings (parent, Bangla name).
+  - Opening import: `brand` goes through the brand list, blank type = goods, samples are shop products.
+  - Review fixes: photo decoding needs far less memory (50-megapixel phone photo about 570 → 25 MB for item photos), size limits for documents too, request size limit before sign-in (backend and Caddyfile), 422 for text and prices the database cannot store, archived items cannot be submitted on a purchase order, brand lock taken up front in the import, `%` and `_` searched literally, search finds Bangla category names, item list rows of 57-68 px.
+  - Tests: `tests/test_phase2_product_master.py` (80). `tests/run_parallel.py` runs the suite in 4 groups on separate databases.
+  - Known gaps: adding, correcting or removing a member of a variant group has an API but no screen; replaced photo files are not cleaned up; on a 1400 px screen the item list scrolls sideways to reach the row buttons; pickers load at most 200 items; VAT % and HS code are stored only.
+- **Phase 2 part 3 (units, step 2b-1) is done** on branch `phase-2/units` (commit `63cb03c`):
+  - Migration `b6f1d8a3c724` (phase 33): `item_units` (packs only), `inventory_items.whole_units_only`, "as typed" columns on nine line tables, stored `purchase_order_items.line_total` and `vendor_bill_lines.unreceived_excess_value`, `purchase_return_lines.vendor_bill_line_id`. The downgrade refuses once a pack line holds money that base quantity x base price does not give.
+  - Orders, receipts, bills, purchase returns, quotations, invoices, quick sale, sales returns, transfers and recurring invoices accept `entry` (a pack as typed) or the old base fields. API: `/api/items/{id}/units`. Rules: `services/unit_service.py`.
+  - Returns at the original price now add up to exactly what was billed or sold (before: 1,000 / 12 x 12 = 999.9996).
+  - The base unit of an item is fixed once it has movements, stock, documents, subscriptions or pack units.
+  - Migration `c7e2a4b9d835` (review fixes): `vendor_bill_lines.clearing_released_value`, `price_typed` on both return line tables; serialized items get `whole_units_only`.
+  - Review fixes, accounting: rows are read again when they are locked (two simultaneous customer payments lost one of the account balance updates, two immediate transfers could move the same stock twice, reversing a sales return could undo another return's quantity; all older than units). A purchase return is refused when no single bill line has enough left. Reversing one of two bills made before receipt leaves nothing in Unbilled Clearing, and `reconcile_payables` checks that account. The last return of a line credits exactly what is left of it. Pack prices whose cost per base unit is more than 1% off are refused on orders, receipts and bills (lines of orders that already have such a price can be finished).
+  - Review fixes, other: serialized items never take fractions; numbers that do not fit a column give 422; switching on whole units names the open documents with part units; pack unit edits send the factor the form loaded (409 when it changed); one units request per form (`GET /api/items/units?item_id=...`).
+  - **After deploying, open Vendor Bills:** a red "Unbilled Clearing" badge means that an older bill reversal left a balance there, and an accountant should decide on the correcting journal. Account balances that lost an update before the fix show up in `reconcile_general_ledger` (`accounts_reconciled`).
+  - **Follow-up:** one bill line should be able to match several receipt lines. Today an order in packs that arrives in uneven parts is billed with one rounded line per receipt, so 100,000.00 can come to 99,999.36.
+  - **Follow-up:** the customer credit limit is checked without a lock on the customer, so two invoices posted at the same moment can exceed it together.
+  - **Follow-up:** returns made before phase 33 with a price rounded to 2 decimals are marked as typed prices by the migration. The last return of such a line can leave a residue of up to 0.005 x the quantity returned that way.
+  - **Follow-up:** a typed return price above the invoiced price can credit more than was invoiced. Decide between a cap and a permission together with POS returns (Phase 3).
+  - **Follow-up:** a deadlock in the database is answered with an error; there is no automatic retry.
+  - **Before deployment:** upgrade a restored copy of the real data to `c7e2a4b9d835`, compare `reconcile_payables` before and after, and try the downgrade there. The backfills have only run on test data. The downgrade refuses once a bill reversal has released another value than was billed.
+  - Tests: `test_document_posting_characterization.py` (exact journals of base-unit documents), `test_item_units.py`, `test_unit_review_fixes.py`, `test_concurrent_documents.py` (two sessions).
+  - **Known limit, older than units:** WAC has 4 decimals, so stock value and the inventory account can differ by up to 0.00005 x quantity for each change of the average (100 pcs at 10.00 plus a carton of 12 at 1,000.00 gives 0.0044). `reconcile_general_ledger` shows it; do not loosen that check. The fix (post the rounding difference wherever WAC changes) is a separate change for the accountant to review.
+  - The new fields are part of the idempotency hashes: a retry that spans the deployment gets a conflict. Deploy while quiet.
+- **Phase 2 part 4 (prices, step 2b-2) is done** on branch `phase-2/prices` (not committed yet):
+  - Migration `f3a9c5d7e214` (phase 34): `price_tiers` (retail, wholesale, dealer, corporate), `item_prices` (dated, per unit, tier and branch), `inventory_items.price_locked`, `recipients.price_tier_id`, minimum-price columns on quotation and invoice lines, grants for `prices:write` / `prices:manage`. It moves `selling_price` into `item_prices`, checks count and sum, then drops the column. BDT / ৳ is set only on a database that has never been used.
+  - The downgrade restores `selling_price` (today's head-office retail price of the base unit). It refuses when other prices, minimum price approvals or own price groups would be lost, unless run with `alembic -x drop_prices=yes`; older retail history is lost either way.
+  - API `/api/prices` (grid, bulk save, CSV export and import, history, resolve, item lock) and `/api/price-tiers`. Screen: Sales → Price List. Rules: `services/pricing_service.py` (reading, minimum) and `services/price_list_service.py` (writing).
+  - The minimum price is checked on quotations, invoices, quick sale, conversions and recurring drafts, and always again when an invoice is posted. It is today's minimum, for the customer's current price group, whatever the document date.
+  - A missing selling price is no longer replaced by the cost: the form stays empty and the backend answers 422. Items that had no selling price need one before they can be sold without typing a price.
+  - **Known limit:** a user without `costs:read` never sees the minimum, but can find it by trying prices.
+  - Review fixes (security and accounting):
+    - The size of a pack cannot change while the pack has its own price today or later (409). The price grid also sends the pack size it showed.
+    - A blank minimum takes the next one in the price order, up to the row's own price; 0 = no minimum. A line needs whole packs x the pack minimum + the pieces that are left x the piece minimum (or their share of the pack minimum, when higher).
+    - Migration `a8c2e6f4b917`: `item_prices.unit_factor` stores the pack size a price was made for. Prices and minimums are scaled from it, so an old carton price stays right after the size changes, and an old line of 12 is only a part of a carton of 120.
+    - Unlocking an item or a branch lists the branch prices below the head-office minimum. The price file has a `unit_factor` column; a row with an outdated size is refused.
+    - A pack smaller than the base unit gets no calculated price when rounding would move it by more than 1%.
+    - Minimums are not rounded per unit; the minimum of a line is rounded down to 4 decimals, and calculated prices are rounded up.
+    - Without `costs:read` a refusal names each item once, without lines or counts.
+    - An item without a price on an older document date takes today's price.
+    - Variants also copy the price lock and coming prices. Deleting a locked item, or one with more than its first price, needs `prices:manage`; the removed prices are in the audit log. The export refuses more rows than an import takes.
+  - **Known limit:** a flagged recurring draft shows its "below minimum" mark per line to everybody who may read invoices; the invoice screen uses it. The prices of these drafts come from the template, so they cannot be used to search for the minimum.
+  - **Known limit:** half a carton at the carton's list price is refused when that price is below the minimum of its pieces.
+  - **Known limit:** the sales form shows no minimum for an old line whose pack size is not the current one; the refusal names it.
+  - **Follow-up:** for very small units (1 mm of a km) an approval can survive a raised minimum, because the minimum stored on the line is rounded to 4 decimals.
+  - **Open (Phase 3):** a typed price on a sales return can refund more than was invoiced. Decide together with POS returns.
+  - **Open:** refused attempts to sell below the minimum are not in the audit log.
+  - **Open:** default document dates in the backend use the date of the server, not of Dhaka.
+  - **Note:** when a minimum goes up, older quotations and drafts below it are refused, also valid ones.
+  - **Note:** a seller can choose a wholesale customer to get the prices of that group.
+  - **Known limit:** the base unit of an item is also fixed once it has a price.
+  - **Known limit:** the warning list after a head-office change does not name branches whose carton price is calculated from their piece price. The sale itself is still refused below the minimum.
+  - **Known limit:** invoice drafts have no edit screen; the low-price mark on a draft shows the last check.
+  - Shipments (hidden module) take the retail price when they are created. Subscriptions create no sales lines. `sales:price_override` is not enforced before Phase 3.
+  - **Before deployment:** upgrade a restored copy of the real data and compare the number and sum of selling prices. The development data had none, so the move has only run on demo and test data. List the active items with an empty or zero price and give them one. Stop the application during the upgrade.
+  - Tests: `test_prices.py`, `test_concurrent_prices.py` (two sessions), `test_price_review_fixes.py`.
+- **Phase 2 part 6 (barcodes, step 2c) is done** on branch `phase-2/barcodes`:
+  - Migration `b9d4f7a1c286` (phase 35): `barcodes.scan_key` (normalised lookup value, unique among active rows), `barcode_kind`, `item_unit_id` (code on a pack), `is_primary` (one per item and unit), `inventory_items.scale_code`, `system_settings.scale_barcode_formats`, indexes on lower(sku) and lower(serial_number). It stops when two active codes get the same key and lists them. The downgrade needs `alembic -x drop_barcodes=yes` when pack codes, scale codes or scale settings would be lost.
+  - Migration `c3e8a1f5d702`: **owner decision, cashiers may not add, change, generate or delete product barcodes**: `barcodes:write` is revoked from the system `cashier` role (audited; the downgrade restores it only if this migration removed it). Custom roles are not touched. Scanning, printing and receiving with serials still work. The reprint log needs `labels:reprint`, which cashiers never had.
+  - Rules: `domain/barcodes.py` (pure). `barcode_service.find_scan` is one indexed query for a normal code and is meant for the Phase 3 POS. Scale labels are read only when nothing else matches; a price label uses today's retail price of the active branch, never the cost.
+  - The size of a pack cannot change, and the pack cannot be deleted, while it has a barcode (409). Internal codes are EAN-13 starting with 29.
+  - Frontend: `lib/scan.ts` (scan queue, exact quantities), `components/common/ScanBox.tsx`, labels in `LabelPrintDialog.tsx`, scale settings in `ScaleFormatsCard.tsx`. New locations no longer offer rack or shelf; existing ones are unchanged.
+  - **Before deployment:** upgrade a restored copy of the real data first; the development data had no barcodes, so the backfill has only run on test rows. Print a label of each size on the real printer and scan it.
+  - **Known limits:** nothing was tried with a real scanner, printer or scale. UPC-E is not expanded (set scanners to send UPC-A). Totals of weighed goods can have more than 2 decimals until cash rounding (Phase 3).
+  - Review fixes (same branch, no schema change): received serials cannot be a SKU, a scale label or, without `barcodes:write`, a valid product number; an exact SKU of another item wins over a serial; scans are at most 1,024 characters and QR texts give at most 10 lookups; a QR text with an unknown barcode does not fall back to its SKU; scans show no shipments without `shipments:read` and no stock or supplier without `items:read`; shipment codes are deleted by the head office only; the base unit is fixed while there is a barcode; Quick Sale compares cash with the total rounded to 2 decimals (the payment settles the full total); forms wait for open scans; refused scans stay visible. The settings tab is now "System & Scale".
+  - Recorded, not changed:
+    - Swapping a barcode writes a `barcode.delete` and a `barcode.create` audit row without a link between them.
+    - The downgrade of `c3e8a1f5d702` can give cashiers back a permission that an admin removed again later.
+    - The backend container runs `alembic upgrade head` on start, so upgrade a restored copy by hand before deploying. The upgrade lists custom roles that still hold `barcodes:write`; read its output.
+    - Printed labels keep their old price after a price change, and always show the retail price: customers of another price group pay a different one at the till.
+    - The screens send no Idempotency-Key for invoice create and purchase order receive (the API accepts one), so a request that is sent twice can post twice.
+    - A scale prefix that is switched on later is checked against item barcodes, not against 13-digit serials received before; such a serial still wins over the label with the same number.
+    - Approving a stock adjustment checks product-number serials against the approver's `barcodes:write`; check the requester's instead (only matters for custom approver roles).
+    - Quick Sale accepts 0 cash for a total under 0.005 (rounds to 0.00); refuse it with the Phase 3 cash rounding.
+    - Quick Sale after a lost reply (older than this branch): the key changes only after a success. Retrying the same cart is safe, but a changed cart gets 409 until the page is reloaded, and an identical next sale returns the first invoice. Phase 3 POS: keep the cart locked with "Try again" and "Check the last sale".
+    - Without `items:read`, resolve still fills `parent_item_*`, `root_machine_*` and `parent_serial_number`, and `/shipments/scan` returns `available_quantity` (custom roles only).
+    - About 1 in 10 all-digit serials of 8, 12, 13 or 14 digits is a valid product number by chance; a cashier then needs a manager to receive it (15-digit IMEIs are not affected).
+  - Tests: `test_barcode_rules.py`, `test_phase2_barcodes.py`, `test_barcode_review_fixes.py`, `test_concurrent_barcodes.py` (two sessions).
+- **Phase 2 parts 5, 8 and 9 (stock rules, step 2d) are done** on branch `phase-2/stock-rules`; accounting and security reviews and browser checks done:
+  - Migration `d8b5f2c4e917` (phase 36): `item_branch_settings`, `stock_cost_settlements`, `system_settings.allow_negative_stock` (off), `inventory_items.negative_stock_policy`, accounts for cost differences and samples, new CHECKs on `inventory_balances`. The downgrade always refuses while stock is below zero, and needs `alembic -x drop_stock_rules=yes` when settings, settlements or the new reasons would be lost.
+  - Reorder: a level, order quantity and maximum per branch; suggestions count open orders and incoming transfers, show drafts, and round up to the pack the item is bought in. "Low" now includes items at zero or below, and no longer lists items without a level.
+  - Adjustment reasons `expiry`, `loss`, `sample` (stock out only); the server decides the default account; new report by reason.
+  - Selling below zero: off by default, switched by the Super Admin with a reason (Settings, or per item). Only sales can cross zero. When goods arrive at another cost than the one the sale used, the difference goes to **5050 Negative Stock Cost Difference** in the same journal.
+  - **Before deployment:** upgrade a restored copy first. An account 5050 or 6300 that a user made earlier is never taken over, whatever its type: cost differences then go to the COGS account and samples to 5100, until an account is set with `PATCH /api/settings` (`default_negative_stock_account_id`: COGS or expense; `default_samples_account_id`: expense; no screen). A difference account that is switched off does not stop receipts: COGS is used.
+  - Known limits:
+    - Reversing an invoice after the goods arrived leaves the cost difference in 5050; the books balance, but it does not go back into stock (that needs FIFO layers).
+    - A sale in one month and the receipt in the next put the difference in the second month. Clear the "Stock Below Zero" report before closing a month.
+    - Undoing goods that came in while stock was below zero (reversed sales return, reversed increase) takes them out at the cost they have now and books the difference to 5050 as well.
+    - `inventory_items.unit_cost` is one row for all branches, so two documents that move the same item wait for each other from their stock lock to their commit, also in different branches.
+    - Opening import, reversal of an adjustment decrease or a raw movement, shipment returns, assembly and disassembly post no cost difference; while the item is below zero they are refused when one would arise. `/inventory/receive` and deleting a movement are always refused then.
+    - The purchase suggestions are one list without server paging (the screen shows 100 rows at a time).
+    - The warning on the sales screens uses the stock of a moment ago; the server decides when posting.
+  - Older defects found, not changed:
+    - Reversing an adjustment or a sales return after the average cost changed does not recalculate the average when stock was not below zero, so the inventory account and the stock value drift apart (2 at 110, 1 returned at 100 and reversed: account 220, stock 213.33).
+    - `/api/inventory/receive` (Receive Stock on an item, opening quantity in the item form) posts no journal.
+    - Purchase order receipts and vendor bills lock the order lines first and then stock; purchase returns do it the other way round, so the two at the same moment for one order can end in a database deadlock: one of them fails with an error and rolls back, the books stay right. Lock the order lines first in `expense_return_service` too. Rarer cases of the same kind: switching off a branch, or force-deleting an item, during a posting.
+  - Fixed after the reviews (`test_stock_rules_review_fixes.py`): reversal and transfer movements can no longer be deleted, or transfer legs reversed alone; every reversal movement links its journal (older rows are not filled in; the cost difference report shows such a row on the day it was made, without a journal number); offset accounts of adjustments are limited to expense and COGS, plus other income when stock is only added; a new variant copies the policy `block`; documents with several lines lock balances and then items in item order; the item list computes levels only for the page.
+  - Tests: `test_reorder_settings.py`, `test_adjustment_reasons.py`, `test_negative_stock.py`, `test_concurrent_stock.py` (two sessions), `test_stock_rules_migration.py`, `test_stock_rules_review_fixes.py`.
+- **Phase 2 part 7 (batch numbers and expiry dates, step 2e) is built** on branch `phase-2/batch-expiry`; the findings of the accounting and security reviews are fixed (`test_batch_review_fixes.py`); browser checks done 2026-12-29, except customer returns, transfers and label printing with batches:
+  - Migration `a4e7c1d9b536` (phase 37): `item_batches`, `batch_balances`, `stock_batch_entries`, item flags `track_batch` / `track_expiry`, `system_settings.near_expiry_days` (30), batch columns on document lines, permission `stock:batches` for branch managers and owner admins. Nothing is tracked after the upgrade. The downgrade refuses while batches would be lost, unless `alembic -x drop_batches=yes`; stock, costs and journals stay right either way.
+  - Migration `c6d2f9a8e314` (phase 38): permission `stock:batch_correct` for owner admins and super admins only: correct a batch, switch tracking, move dated goods to a later expiry date or to a batch without one. Branch managers keep `stock:batches`: move goods to an equal or earlier date, give older stock its real batch, and use Receive Stock for tracked items (cashiers and warehouse keepers receive those against a purchase order).
+  - Tracking is switched per item on the item page. The stock of that day goes into one batch "No batch (older stock)", which is sold first. The switch is refused while the item is below zero, reserved or on the way on a transfer, and it cannot be switched off while any branch has expired stock of the item.
+  - Goods in need their batch (purchase receipt, Receive Stock, opening import, adjustment increase). Goods out take the earliest expiry; a batch can be chosen on every line. Reversals and returns take the batches of the original document.
+  - Expired goods stay in stock and in its value until they are written off (Stock Adjustments, reason Expired), but are not "available" any more: item list, dashboard, reorder levels and purchase suggestions count without them.
+  - Known limits:
+    - Goods of a purchase receipt that were moved to another batch can go back with a return linked to that receipt, but only the quantity that was moved (`follow_moves`), so other goods in that batch are not taken. When the user picks a batch that can hold goods of several receipts of the order, the user chooses the delivery, because the price can differ.
+    - Undoing a document whose goods went into "No batch (older stock)" takes them from there and from the batches they were moved to since. When they were sold, it is refused (409); other batches are never used instead, because expired goods would then stay for sale under a later date.
+    - The delivery selector on the purchase return screen needs `purchase_orders:read`. No default role with `purchase_returns:write` lacks it; a custom role without it sees no purchase orders there.
+    - Goods cannot be moved into the batch "No batch (older stock)", because that would take away their expiry date.
+    - Switching tracking off and on again puts all stock into the older-stock batch; the dates are then no longer known.
+    - A batch number that is already known for the item must come with the same expiry date (409). Check the label, or have the batch corrected.
+    - Quotations and recurring drafts have no batch. An invoice draft keeps a chosen batch; posting is refused when it is sold out by then.
+    - `/api/inventory/receive` still posts no journal (older defect), also with batches.
+    - Barcodes do not carry batch or date (GS1); labels can print them as text.
+  - Open points:
+    - **Owner question:** a branch manager may receive a tracked item without a purchase order (`stock:receive` + `stock:batches`) and type a new date, which could cover expired goods. Kept for now; the alternative is `stock:batch_correct` there.
+    - The second round of review fixes was checked in the main session, not by a second independent review.
+    - Older: the default roles cashier and branch_manager lack `sales:post`, so they cannot complete a Quick Sale. Decide before the shop opens (Roles page, or the Phase 3 POS).
+    - Older: the Transfer button on the item page (`StockActionModal`) posts to `/inventory/transfer`, which answers 410. Remove it or link it to Stock Transfers.
+  - Tests: `test_batch_rules.py`, `test_batches.py`, `test_concurrent_batches.py` (two sessions), `test_expiry_lists.py`, `test_batches_migration.py`, `test_batch_review_fixes.py`.
+- **Phase 2 part 10 (stock take, step 2f) is built** on branch `phase-2/stock-take`. The findings of the accounting and security reviews are fixed (`test_stock_count_review_fixes.py`); the main flows were checked in the browser.
+  - Migration `e2b7d4f1a693` (phase 39): `stock_counts`, `stock_count_lines`, `stock_count_entries`; `stock:count` and `stock:count_approve` for branch managers. The downgrade refuses while stock takes exist, unless `alembic -x drop_counts=yes`.
+  - Inventory → Stock Take: start (everything, some categories, or only what is scanned), count on a tablet, type a paper sheet with its start and finish time, solve problems, send for approval, review with CSV and print, approve. Selling goes on; sales after the counting of an item are taken into account.
+  - Approval makes one stock adjustment (reason *Cycle count*) with one journal, and moves between batches without a journal. It is undone by reversing that adjustment on the Stock Adjustments page; moves between batches stay.
+  - While a counted item waits in an open count, corrections by hand of that item at that location are refused (409 `being_counted`): adjustments and their reversal, direct corrections, reversing or deleting a movement, moving between batches, switching batch tracking. Sales, receipts and transfers go on.
+  - The extraction from the approval of adjustments (`post_adjustment_locked`) did not change their journals: the characterization and adjustment tests pass unchanged. Two small changes there: a reversal is never dated before the original journal, and the adjustment list sends `line_count` and `loss_value` instead of the lines for an adjustment made by a stock take.
+  - Measured on the development PC with 5,000 items: start 0.5 s, saving 100 items 0.35 s, send for approval 0.6 s, review 0.4 s, approval 4.0 s with 500 differences and 11.3 s with 1,500 (target 30 s), undoing 1,500 differences 14.7 s. Sales of the items being corrected wait that long, so approve large counts after closing time.
+  - Known limits:
+    - Undoing an approved count has the older cost defect of adjustment reversals: when the average cost changed since the approval, the goods go back at the old cost of the adjustment, and stock value and ledger can differ. It matters more now, because a count corrects many items at once. Undo a count before new purchases of its items. To be fixed for all adjustments together, not only for counts.
+    - A hidden count still tells which batches have some stock (*Count these batches too*), because they must be confirmed. It does not depend on what was entered.
+    - A receipt or sale that is entered late, after its goods were counted, looks like a difference. The review shows goods on the way and all movements after the count, but a person has to decide.
+    - The review values differences at the cost of that moment; the cost at the approval is booked.
+    - A blind count hides the system quantity only in the stock take. A strict counter needs a role with just `branches:read` and `stock:count`; such a user cannot start a count (that needs the list of locations), only work in one.
+    - Undoing the adjustment does not undo moves between batches.
+    - Items with serial numbers are corrected in Stock Adjustments. No offline mode: unsaved entries stay on the screen with *Try again*, but are lost when the page is closed.
+  - Fixed after the reviews:
+    - Hidden counts: problems before the submit no longer depend on the expected quantity (*Too many entered as older stock* is for the approver only, and *More was sold than counted* also appears without a loss). Only an approver can start a count that shows the quantity.
+    - Who worked on a count: taking back or replacing the own entry does not make a person neutral. The check for another approver looks only at people who can work in the branch of the count, so a count can no longer get stuck because of a manager elsewhere; the audit log says when approvers exist in other branches.
+    - Later expiry dates: the owner must approve when a product lost dated goods and has more of a later-dated or undated batch, however the goods are paired. The review warns (no block) when the two halves are up to 90 days apart in the branch, in either order: a gain now after earlier-dated goods were written off, or a loss now after later-dated goods were found.
+    - Sending back and cancelling write the totals and up to 200 differing lines (largest value first, `lines_not_listed` has the rest) to the audit log, because sending back clears all results. Lines left out are listed and marked, but not in the totals.
+    - A cancelled count shows values at today's cost and says so; only a posted count has booked costs (`cost_basis` in the CSV).
+    - A counted total above 100,000,000 is refused when it is saved (`MAX_COUNTED`), so that the submit cannot fail on the size and tell that stock is below zero.
+    - Audit log without `costs:read`: `redact_audit_details` also hides purchase and stock totals whose key says nothing by itself (bill, vendor payment, vendor advance, purchase return, opening import, journal totals, transfer shortfall). A new audit entry with such a total needs its entity type in `AUDIT_ENTITY_COST_FIELDS`.
+    - Audit: entries taken back, entries of other people that were replaced, expected and counted quantity of items sent back, and the loss and gain of a submitted count that is cancelled. Such a count can still be read. Replaced entries are in the review.
+    - A receipt entered by hand and undone between counting on paper and typing means "count again". New balance rows are made in item order (two sessions could deadlock). The account of a count is always the one of *Cycle count*.
+  - Tests: `test_stock_count_rules.py`, `test_stock_counts.py`, `test_stock_count_access.py`, `test_concurrent_stock_counts.py` (two sessions), `test_stock_counts_migration.py`; driver `tests/stock_take.py`.
+- **Phase 2 part 11 (opening import, step 2g) is built** on branch `phase-2/opening-import`. The findings of the accounting and security reviews are fixed (`test_opening_review_fixes.py`). Checked in the browser on 2026-12-29 with files saved by Excel: all four tabs, problem list, dates, undo, lost connection, reorder levels, price import, change of branch, user rights, phone and tablet width, keyboard on the tabs. **Not checked: a screen reader and a real product list of the shop.**
+  - Migration `f5c1a8e3d746` (phase 40): branch and undo columns of `opening_import_batches`, import type `barcodes`.
+  - Opening Setup has four tabs (products, packs and barcodes, opening stock, account balances) and the history with Undo. Purchase Orders → Edit Levels has Export and Import. All use `components/common/CsvImport.tsx`: the file is checked at once, nothing is saved, and Import is possible only for the file, date and branch that were just checked.
+  - Differences from the plan are in `ROADMAP.md`, Phase 2, item 11.
+  - Fixed after the reviews:
+    - Undo is refused when a bill changed the cost, also when only goods of the import are left; when the movements do not match the import; and for goods that are expired today without `stock:batch_correct`. Products without other stock get their earlier cost back, also when several imports are undone in any order, but not when they were bought, sold or moved since.
+    - The same key and file after an undo answer 409 instead of the old success. References starting with `OPEN-STK` cannot be typed in Receive Stock.
+    - An account with an opening balance typed as a journal cannot get a second one by import.
+    - Files made to be slow (very long numbers, thousands of columns) are refused at once; at most 100 columns, and 20,000 serial numbers made by the system in one file.
+    - Products also need `items:write`; packs and barcodes (import, check, export) also `items:read`. The stock check does not show what is on hand.
+  - Measured on the development PC: 20,000 packs with barcode and defaults 20 s (check 3 s); 10,000 rows of stock 34-37 s (check 2-3 s), undoing them about 40 s. Sales wait meanwhile, so import when the shop is closed.
+  - Known limits:
+    - Imports from before phase 40 can often not be undone because of rounding; the message says so. Use a stock adjustment.
+    - The stock check still tells whether a product with an earlier opening import has any stock left (refused) or none (warning), because the import itself behaves differently.
+    - Two imports of the same product with fractions of a unit can round the average cost differently by 0.0001.
+    - Undo keeps the batch records with their dates. A wrong date is corrected on the page of the product.
+    - A user without `accounting:read` does not see the history, and so cannot undo on the page.
+    - *Receive Stock → Opening Balance* still adds goods without a journal (older behaviour); the user guide says not to use it for the start.
+  - Tests: `test_csv_files.py`, `test_opening_products_barcodes.py`, `test_opening_stock.py`, `test_opening_undo_accounts.py`, `test_opening_review_fixes.py`, `test_reorder_import.py`, `test_opening_import_migration.py`, `test_phase2_exit.py`; driver `tests/opening_setup.py`.
+- Alembic head `f5c1a8e3d746` (phase 40, opening import; previous `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -71,12 +267,30 @@ Last updated: 2026-12-23.
 - D1 Single company, multi-branch via `branch_id`; no tenancy.
 - D2 Posted invoices are never edited or deleted, even by Super Admin (cancel/reverse instead).
 - D3 Sales masking is deferred until the PM gives a business and legal reason.
+- No bin, rack or shelf location per product (owner decision, 2026-12-26; removed from SRS and ROADMAP). New locations no longer offer rack or shelf.
+- Cashiers do not add, change, generate or delete product barcodes (owner decision, 2026-12-26).
+- Batches and expiry dates (owner decisions, 2026-12-27):
+  - Nobody sells a product after its expiry date, the Super Admin included.
+  - The system picks the batch with the earliest expiry at a sale; choosing a batch by hand is possible.
+  - Older stock without a date is sold first.
+  - The expiry warning is 30 days, changeable in Settings.
+  - Only `owner_admin` and `super_admin` correct a batch number or date (own permission `stock:batch_correct`), and so only they move goods to a later expiry date.
+- Stock take (owner decisions, 2026-12-29):
+  - Products that were not counted keep their stock. Only a typed 0 makes zero. The manager sees the list of uncounted products.
+  - A branch manager may approve counts of the own branch, but not one he worked on (submitted or entered something), while somebody else can approve in that branch. Owner and super admin may approve for any branch. A sole approver may approve his own count; the audit log marks it.
+  - The system quantity is hidden on the count screens and the printed sheet by default. It can be switched on for one count (the printed sheet never shows it), and stays visible on the normal stock pages.
+  - Items with serial numbers are left out of the first version and corrected in Stock Adjustments; the count says so.
+  - Default, not asked: the difference is booked on the day of approval (Asia/Dhaka).
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d). Remaining Phase 1 slices: **DB-backed roles**, then **security controls** (forced password change / idle timeout / single session). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 10 are done and part 11, opening import, is built, reviewed and checked in the browser. Next: Phase 3 (POS counter). Merge the Phase 2 branches when the owner asks for it.
+
+From Phase 1:
+
+**Phase 1 — Branch and access foundation** (`docs/ROADMAP.md` → "Phase 1"): branches and branch scoping through all visible modules and reports are done (parts 1, 2a-2d), as are DB-backed roles (3a), cost redaction (3b) and the security controls (4). Remaining in Phase 1: item 4 (deployment decision Q3 and scheduled backups). Later: `accounts.branch_id` (branch-restricted cash / bank accounts) and branch balance sheets. First get the PM's answers to the ROADMAP §4 questions that affect Phase 1 (deployment model Q3, retail item type Q10).
 
 ## First run on this PC
 
@@ -90,14 +304,16 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-23, Phase 1 part 2d)
+## Verification baseline (2026-12-29, Phase 2 parts 1-11)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 138 source files |
-| `uv run pytest -q` | 97 passed |
+| `uv run mypy app` | Success, 190 source files |
+| `uv run python tests/run_parallel.py` | 1,011 passed, collected = executed = 1,011 (2026-12-29) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
+
+Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".
 
 ## Open items outside the code
 

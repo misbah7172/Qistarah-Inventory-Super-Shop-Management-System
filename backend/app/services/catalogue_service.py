@@ -2,17 +2,36 @@
 
 import re
 import uuid
+from collections.abc import Collection
 from decimal import Decimal
 
-from sqlalchemy import case, delete, func, or_, select, update
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased, contains_eager, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.core.sql import in_array
+from app.domain.barcodes import UNITS_PER_KG, scan_key
 from app.domain.branch_scope import BranchScope
-from app.domain.enums import ItemType, LocationType, PurchaseOrderStatus
+from app.domain.enums import (
+    SIMPLE_PRODUCT_TYPES,
+    ItemStatus,
+    ItemType,
+    LocationType,
+    NegativeStockPolicy,
+    PurchaseOrderStatus,
+)
+from app.domain.permissions import PermissionHolder, has_permission
+from app.domain.text import clean_text, match_key
+from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
 from app.models.branch import Branch
-from app.models.catalogue import Category, InventoryItem, Location
+from app.models.catalogue import Brand, Category, InventoryItem, ItemUnit, Location
 from app.models.inventory import InventoryBalance
 from app.models.purchasing import (
     PurchaseOrder,
@@ -20,6 +39,8 @@ from app.models.purchasing import (
     PurchaseOrderReceipt,
     PurchaseOrderReceiptLine,
 )
+from app.models.stock_count import StockCount, StockCountEntry, StockCountLine
+from app.models.stock_rules import StockCostSettlement
 from app.schemas.catalogue import (
     CategoryCreateRequest,
     CategoryUpdateRequest,
@@ -31,8 +52,34 @@ from app.schemas.catalogue import (
     LocationCreateRequest,
     LocationUpdateRequest,
 )
+from app.schemas.units import ItemUnitOut
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
+from app.services.brand_service import resolve_brand
+from app.services.expired_stock import expired_per_item, expired_stmt
+from app.services.inventory_service import (
+    company_allows_negative,
+    may_go_negative,
+    policy_allows,
+)
+from app.services.price_list_service import (
+    add_first_prices,
+    lock_price_list,
+    remove_item_prices,
+    set_central_retail_price,
+)
+from app.services.reorder_service import low_branches_per_item, low_item_ids
+from app.services.stock_count_guard import open_count_at, open_count_of_item
+from app.services.unit_service import (
+    assert_base_unit_can_change,
+    assert_can_be_whole,
+    lock_item,
+)
+
+BATCHES_ONLY_GOODS = (
+    "Only goods without serial numbers can track batches or expiry dates"
+)
+SERIALIZED_IS_WHOLE = "A serialized item is counted in whole units"
 
 
 def _slugify(value: str) -> str:
@@ -40,21 +87,104 @@ def _slugify(value: str) -> str:
     return slug or "category"
 
 
+def lock_skus(db: Session) -> None:
+    """Serialize item creation: SKUs are unique ignoring case, the unique index is not."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_item_skus'))"))
+
+
+def skus_taken_by_codes(db: Session, skus: Collection[str]) -> dict[str, str]:
+    """New SKUs that are another item's barcode, or a serial number: a scan would not find the
+    new item. SKU -> message, barcodes of items first."""
+    from app.models.manufacturing import SerialUnit
+
+    keys = {scan_key(sku): sku for sku in skus}
+    taken: dict[str, str] = {}
+    for key, item_id in db.execute(
+        select(Barcode.scan_key, Barcode.item_id)
+        .where(in_array(Barcode.scan_key, keys), Barcode.is_active)
+        .order_by(Barcode.item_id.is_(None), Barcode.scan_key)
+    ).tuples():
+        taken[keys[key]] = (
+            f"'{keys[key]}' is already a serial number or another barcode"
+            if item_id is None
+            else f"'{keys[key]}' is already the barcode of another item"
+        )
+    lower = {sku.lower(): sku for sku in skus}
+    for serial in db.scalars(
+        select(SerialUnit.serial_number).where(
+            in_array(func.lower(SerialUnit.serial_number), lower)
+        )
+    ):
+        taken.setdefault(
+            lower.get(serial.lower(), serial),
+            f"'{serial}' is already a serial number or another barcode"
+        )
+    return taken
+
+
+def assert_skus_not_barcodes(db: Session, skus: Collection[str]) -> None:
+    for message in skus_taken_by_codes(db, skus).values():
+        raise ConflictError(message)
+
+
+def _assert_scale_code(db: Session, item: InventoryItem) -> None:
+    """The scale code of a new or changed item (the caller holds ``lock_skus`` when it is new)."""
+    if item.scale_code is None:
+        return
+    if (
+        item.unit_of_measure.lower() not in UNITS_PER_KG
+        or item.whole_units_only
+        or item.is_serialized
+    ):
+        raise ValidationDomainError(
+            "Only an item counted in kg or g, not in whole units, can have a scale code"
+        )
+    with db.no_autoflush:
+        other = db.scalar(
+            select(InventoryItem.sku).where(
+                InventoryItem.scale_code == item.scale_code, InventoryItem.sku != item.sku
+            )
+        )
+    if other is not None:
+        raise ConflictError(f"Scale code {item.scale_code} already belongs to SKU {other}")
+
+
+def _remove_item_barcodes(db: Session, item: InventoryItem) -> list[dict[str, str | None]]:
+    """Delete the codes of an item that is being deleted (the caller locked it); returns them
+    for the audit log."""
+    rows = db.execute(
+        select(Barcode.barcode_value, Barcode.barcode_kind, ItemUnit.unit_code)
+        .outerjoin(ItemUnit, ItemUnit.id == Barcode.item_unit_id)
+        .where(Barcode.item_id == item.id)
+        .order_by(Barcode.barcode_value)
+    ).all()
+    db.execute(delete(Barcode).where(Barcode.item_id == item.id))
+    return [
+        {
+            "barcode_value": row.barcode_value,
+            "kind": row.barcode_kind,
+            "unit": row.unit_code or item.unit_of_measure,
+        }
+        for row in rows
+    ]
+
+
 def compute_stock_status(
     available: Decimal,
-    threshold: Decimal,
+    is_low: bool,
     is_archived: bool,
     *,
     item_type: str | None = None,
 ) -> str:
-    """Compute human-readable stock status label."""
+    """Stock status label. ``is_low``: at or below the reorder level in one of the branches
+    (``reorder_service``); a surplus in another branch does not hide it."""
     if is_archived:
         return "archived"
     if item_type == ItemType.SERVICE.value:
         return "service"
     if available <= Decimal("0"):
         return "out_of_stock"
-    if threshold > Decimal("0") and available <= threshold:
+    if is_low:
         return "low_stock"
     return "in_stock"
 
@@ -66,32 +196,113 @@ def list_categories(db: Session, *, include_inactive: bool = False) -> list[Cate
     return list(db.scalars(stmt).all())
 
 
-def create_category(
-    db: Session, payload: CategoryCreateRequest, *, actor_id: uuid.UUID
-) -> Category:
-    slug = _slugify(payload.slug or payload.name)
-    existing = db.scalar(select(Category).where(func.lower(Category.slug) == slug.lower()))
-    if existing is not None:
-        raise ConflictError(f"Category slug '{slug}' already exists")
+def lock_categories(db: Session) -> None:
+    """Serialize category writes: name / slug checks and the two-level rule."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_category_master'))"))
 
-    if payload.parent_id is not None and db.get(Category, payload.parent_id) is None:
+
+def _free_slug(db: Session, name: str) -> str:
+    """Slug from the name, numbered when taken (all-Bangla names share the base "category")."""
+    base = _slugify(name)[:90].rstrip("-")
+    taken = {
+        s.lower()
+        for s in db.scalars(
+            select(Category.slug).where(func.lower(Category.slug).startswith(base, autoescape=True))
+        )
+    }
+    slug, number = base, 2
+    while slug in taken:
+        slug = f"{base}-{number}"
+        number += 1
+    return slug
+
+
+def _assert_category_parent(
+    db: Session, parent_id: uuid.UUID, *, category_id: uuid.UUID | None = None
+) -> None:
+    """Two levels only, which also rules out cycles."""
+    if parent_id == category_id:
+        raise ValidationDomainError("A category cannot be its own parent")
+    parent = db.get(Category, parent_id, populate_existing=True)
+    if parent is None:
         raise NotFoundError("Parent category not found")
+    if parent.parent_id is not None:
+        raise ValidationDomainError(
+            f"'{parent.name}' is already a sub-category; choose a top-level category as parent"
+        )
+    if category_id is not None and db.scalar(
+        select(Category.id).where(Category.parent_id == category_id).limit(1)
+    ):
+        raise ValidationDomainError(
+            "This category has sub-categories, so it cannot be placed under another category"
+        )
 
+
+def _assert_category_name_free(
+    db: Session, name: str, parent_id: uuid.UUID | None, *, exclude_id: uuid.UUID | None = None
+) -> None:
+    siblings = select(Category.id, Category.name).where(
+        Category.parent_id.is_(None) if parent_id is None else Category.parent_id == parent_id
+    )
+    key = match_key(name)
+    for sibling_id, sibling_name in db.execute(siblings).all():
+        if sibling_id != exclude_id and match_key(sibling_name) == key:
+            raise ConflictError(f"Category '{sibling_name}' already exists here")
+
+
+def add_category(
+    db: Session,
+    name: str,
+    *,
+    name_bn: str | None = None,
+    slug: str | None = None,
+    parent_id: uuid.UUID | None = None,
+) -> Category:
+    """Check and flush a new category. The caller holds ``lock_categories`` and commits."""
+    if parent_id is not None:
+        _assert_category_parent(db, parent_id)
+    _assert_category_name_free(db, name, parent_id)
+    if slug is not None:
+        slug = _slugify(slug)
+        if db.scalar(select(Category.id).where(func.lower(Category.slug) == slug)) is not None:
+            raise ConflictError(f"Category slug '{slug}' already exists")
     category = Category(
-        name=payload.name.strip(),
-        slug=slug,
-        parent_id=payload.parent_id,
+        name=name,
+        name_bn=name_bn,
+        slug=slug or _free_slug(db, name),
+        parent_id=parent_id,
         is_active=True,
     )
     db.add(category)
     db.flush()
+    return category
+
+
+def create_category(
+    db: Session, payload: CategoryCreateRequest, *, actor_id: uuid.UUID
+) -> Category:
+    lock_categories(db)
+    name = payload.name.strip()
+    if not name:
+        raise ValidationDomainError("Category name cannot be empty")
+    category = add_category(
+        db,
+        name,
+        name_bn=payload.name_bn,
+        slug=payload.slug or None,
+        parent_id=payload.parent_id,
+    )
     record_audit(
         db,
         actor_id=actor_id,
         action="category.create",
         entity_type="category",
         entity_id=str(category.id),
-        details={"name": category.name, "slug": category.slug},
+        details={
+            "name": category.name,
+            "slug": category.slug,
+            "parent_id": str(category.parent_id) if category.parent_id else None,
+        },
     )
     db.commit()
     db.refresh(category)
@@ -101,12 +312,25 @@ def create_category(
 def update_category(
     db: Session, category_id: uuid.UUID, payload: CategoryUpdateRequest, *, actor_id: uuid.UUID
 ) -> Category:
-    category = db.get(Category, category_id)
+    lock_categories(db)
+    category = db.get(Category, category_id, populate_existing=True)
     if category is None:
         raise NotFoundError("Category not found")
 
-    if payload.name is not None:
-        category.name = payload.name.strip()
+    name = payload.name.strip() if payload.name is not None else category.name
+    if not name:
+        raise ValidationDomainError("Category name cannot be empty")
+    parent_id = (
+        payload.parent_id if "parent_id" in payload.model_fields_set else category.parent_id
+    )
+    if parent_id is not None and parent_id != category.parent_id:
+        _assert_category_parent(db, parent_id, category_id=category.id)
+    if parent_id != category.parent_id or match_key(name) != match_key(category.name):
+        _assert_category_name_free(db, name, parent_id, exclude_id=category.id)
+    category.name = name
+    category.parent_id = parent_id
+    if "name_bn" in payload.model_fields_set:
+        category.name_bn = payload.name_bn
     if payload.is_active is not None:
         category.is_active = payload.is_active
 
@@ -116,7 +340,11 @@ def update_category(
         action="category.update",
         entity_type="category",
         entity_id=str(category.id),
-        details={"name": category.name, "is_active": category.is_active},
+        details={
+            "name": category.name,
+            "is_active": category.is_active,
+            "parent_id": str(parent_id) if parent_id else None,
+        },
     )
     db.commit()
     db.refresh(category)
@@ -264,6 +492,17 @@ def update_location(
     if payload.description is not None:
         location.description = payload.description
     if payload.is_active is not None:
+        if not payload.is_active and location.is_active:
+            # Waits for a stock take that is just being started here.
+            db.execute(
+                select(Location.id).where(Location.id == location.id).with_for_update()
+            ).all()
+            open_count = open_count_at(db, location_id=location.id)
+            if open_count is not None:
+                raise ConflictError(
+                    f"Stock take {open_count} is still open at '{location.code}'; finish or "
+                    "cancel it first"
+                )
         location.is_active = payload.is_active
 
     record_audit(
@@ -284,21 +523,32 @@ def _default_serialized_for_type(item_type: ItemType) -> bool:
 
 
 def create_item(
-    db: Session, payload: ItemCreateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    payload: ItemCreateRequest,
+    *,
+    actor_id: uuid.UUID,
+    can_create_brand: bool = False,
 ) -> ItemOut:
+    """Create a catalogue item. ``can_create_brand``: the caller holds ``categories:write``, so
+    an unknown legacy ``brand`` name may be added to the brand list."""
+    lock_skus(db)
     sku = payload.sku.strip()
     existing = db.scalar(
         select(InventoryItem).where(func.lower(InventoryItem.sku) == sku.lower())
     )
     if existing is not None:
         raise ConflictError(f"Item SKU '{sku}' already exists")
+    assert_skus_not_barcodes(db, [sku])
 
-    category_name: str | None = None
-    if payload.category_id is not None:
-        category = db.get(Category, payload.category_id)
-        if category is None:
-            raise NotFoundError("Category not found")
-        category_name = category.name
+    if payload.category_id is not None and db.get(Category, payload.category_id) is None:
+        raise NotFoundError("Category not found")
+    brand = resolve_brand(
+        db,
+        brand_id=payload.brand_id,
+        brand_text=payload.brand,
+        can_create=can_create_brand,
+        actor_id=actor_id,
+    )
 
     is_serialized = (
         False
@@ -316,9 +566,17 @@ def create_item(
         else None
     )
 
+    base_unit = payload.unit_of_measure.strip().lower()
+    if is_serialized and payload.whole_units_only is False:
+        raise ValidationDomainError(SERIALIZED_IS_WHOLE)
+    if (payload.track_batch or payload.track_expiry) and (
+        payload.item_type is not ItemType.GOODS or is_serialized
+    ):
+        raise ValidationDomainError(BATCHES_ONLY_GOODS)
     item = InventoryItem(
         sku=sku,
         name=payload.name.strip(),
+        name_bn=payload.name_bn,
         item_type=payload.item_type.value,
         category_id=payload.category_id,
         inventory_account_id=payload.inventory_account_id,
@@ -326,27 +584,41 @@ def create_item(
         cogs_account_id=payload.cogs_account_id,
         expense_account_id=payload.expense_account_id,
         description=payload.description,
-        brand=payload.brand.strip() if payload.brand else None,
+        brand_id=brand.id if brand is not None else None,
         supplier=payload.supplier.strip() if payload.supplier else None,
         part_number=payload.part_number.strip() if payload.part_number else None,
-        unit_of_measure=payload.unit_of_measure.strip().lower(),
+        unit_of_measure=base_unit,
+        whole_units_only=(
+            payload.whole_units_only
+            if payload.whole_units_only is not None
+            else is_serialized or base_unit == "pcs"
+        ),
+        scale_code=payload.scale_code,
         min_stock_threshold=payload.min_stock_threshold,
         unit_cost=payload.unit_cost,
-        selling_price=payload.selling_price,
+        hs_code=payload.hs_code,
+        vat_rate=payload.vat_rate,
         is_serialized=is_serialized,
+        track_batch=payload.track_batch,
+        track_expiry=payload.track_expiry,
         is_recurring=is_recurring,
         billing_period_months=billing_period_months,
         attributes=payload.attributes,
         notes=payload.notes,
-        is_archived=False,
     )
+    _assert_scale_code(db, item)
 
     validated_bom_lines: list[tuple[InventoryItem, Decimal, str | None]] = []
     if payload.bom_lines:
         from app.services.inventory_service import validate_quantity_for_item
 
-        if payload.item_type in {ItemType.COMPONENT, ItemType.SERVICE}:
-            raise ValidationDomainError("Individual components and services cannot define a BOM")
+        if (
+            payload.item_type.value in SIMPLE_PRODUCT_TYPES
+            or payload.item_type == ItemType.SERVICE
+        ):
+            raise ValidationDomainError(
+                "Goods, individual components and services cannot define a BOM"
+            )
 
         seen_children: set[uuid.UUID] = set()
         for bl in payload.bom_lines:
@@ -383,6 +655,7 @@ def create_item(
 
     db.add(item)
     db.flush()
+    add_first_prices(db, {item.id: payload.selling_price}, actor_id=actor_id)
 
     if validated_bom_lines:
         from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
@@ -443,16 +716,60 @@ def create_item(
         action="item.create",
         entity_type="inventory_item",
         entity_id=str(item.id),
-        details={"sku": item.sku, "item_type": item.item_type},
+        details={"sku": item.sku, "item_type": item.item_type}
+        | ({"scale_code": item.scale_code} if item.scale_code is not None else {})
+        | {flag: True for flag in ("track_batch", "track_expiry") if getattr(item, flag)},
     )
     db.commit()
     db.refresh(item)
-    return _to_item_out(item, category_name=category_name)
+    return to_item_out(item)
+
+
+def _requested_status(item: InventoryItem, payload: ItemUpdateRequest) -> str:
+    """New status from ``status`` and/or the legacy ``is_archived`` flag."""
+    archived = ItemStatus.ARCHIVED.value
+    if payload.status is not None:
+        if payload.is_archived is not None and payload.is_archived != (
+            payload.status.value == archived
+        ):
+            raise ValidationDomainError(
+                f"'status' ({payload.status.value}) and 'is_archived' "
+                f"({str(payload.is_archived).lower()}) do not agree"
+            )
+        return payload.status.value
+    if payload.is_archived:
+        return archived
+    if payload.is_archived is False and item.status == archived:
+        return ItemStatus.ACTIVE.value
+    return item.status
+
+
+def _audited_item_fields(item: InventoryItem, brand_name: str | None) -> dict[str, str | None]:
+    return {
+        "status": item.status,
+        "brand": brand_name,
+        "hs_code": item.hs_code,
+        "vat_rate": format(item.vat_rate.normalize(), "f"),
+        "unit_of_measure": item.unit_of_measure,
+        "whole_units_only": str(item.whole_units_only).lower(),
+        "scale_code": None if item.scale_code is None else str(item.scale_code),
+        "min_stock_threshold": format(item.min_stock_threshold.normalize(), "f"),
+    }
 
 
 def update_item(
-    db: Session, item_id: uuid.UUID, payload: ItemUpdateRequest, *, actor_id: uuid.UUID
+    db: Session,
+    item_id: uuid.UUID,
+    payload: ItemUpdateRequest,
+    *,
+    actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
+    can_create_brand: bool = False,
 ) -> ItemOut:
+    """Change a catalogue item. Its ``selling_price`` is the head-office retail price: another
+    value needs ``prices:manage`` and applies from today."""
+    if payload.scale_code is not None:
+        lock_skus(db)  # scale codes are checked and taken one at a time
     item = db.scalar(
         select(InventoryItem)
         .options(joinedload(InventoryItem.category))
@@ -464,8 +781,40 @@ def update_item(
     if payload.category_id is not None and db.get(Category, payload.category_id) is None:
         raise NotFoundError("Category not found")
 
+    brand: Brand | None = None
+    brand_sent = "brand_id" in payload.model_fields_set or payload.brand is not None
+    if brand_sent:
+        if payload.brand_id is None and "brand_id" in payload.model_fields_set and (
+            payload.brand and payload.brand.strip()
+        ):
+            raise ValidationDomainError("'brand_id' is null but 'brand' names a brand")
+        brand = resolve_brand(
+            db,
+            brand_id=payload.brand_id,
+            brand_text=payload.brand,
+            can_create=can_create_brand,
+            actor_id=actor_id,
+            current_brand_id=item.brand_id,
+        )
+    # Lock order: SKU, category, brand, price list, item row, units.
+    if "selling_price" in payload.model_fields_set:
+        lock_price_list(db)
+    lock_item(db, item_id)
+
+    brand_name = item.brand
+    before = _audited_item_fields(item, brand_name)
+    item.status = _requested_status(item, payload)
+    if brand_sent:
+        item.brand_id = brand.id if brand is not None else None
+        brand_name = brand.name if brand is not None else None
     if payload.name is not None:
         item.name = payload.name.strip()
+    if "name_bn" in payload.model_fields_set:
+        item.name_bn = payload.name_bn
+    if "hs_code" in payload.model_fields_set:
+        item.hs_code = payload.hs_code
+    if payload.vat_rate is not None:
+        item.vat_rate = payload.vat_rate
     if "category_id" in payload.model_fields_set:
         item.category_id = payload.category_id
     for acc_field in (
@@ -478,20 +827,51 @@ def update_item(
             setattr(item, acc_field, getattr(payload, acc_field))
     if payload.description is not None:
         item.description = payload.description
-    if payload.brand is not None:
-        item.brand = payload.brand.strip() or None
     if payload.supplier is not None:
         item.supplier = payload.supplier.strip() or None
     if payload.part_number is not None:
         item.part_number = payload.part_number.strip() or None
     if payload.unit_of_measure is not None:
-        item.unit_of_measure = payload.unit_of_measure.strip().lower()
-    if payload.min_stock_threshold is not None:
+        base_unit = payload.unit_of_measure.strip().lower()
+        if base_unit != item.unit_of_measure.strip().lower():
+            assert_base_unit_can_change(db, item)
+            item.unit_of_measure = base_unit
+            if payload.whole_units_only is None:
+                item.whole_units_only = item.is_serialized or base_unit == "pcs"
+    is_serialized = item.is_serialized
+    if payload.is_serialized is not None and item.item_type != ItemType.SERVICE.value:
+        is_serialized = payload.is_serialized
+    if is_serialized and payload.whole_units_only is False:
+        raise ValidationDomainError(SERIALIZED_IS_WHOLE)
+    if is_serialized and item.tracks_batches:
+        raise ValidationDomainError(BATCHES_ONLY_GOODS)
+    whole_units_only = is_serialized or (
+        payload.whole_units_only
+        if payload.whole_units_only is not None
+        else item.whole_units_only
+    )
+    if whole_units_only and not item.whole_units_only:
+        assert_can_be_whole(db, item)
+    item.whole_units_only = whole_units_only
+    if (
+        payload.min_stock_threshold is not None
+        and payload.min_stock_threshold != item.min_stock_threshold
+    ):
+        if actor_role is not None and not has_permission(actor_role, "branches:all"):
+            raise ForbiddenError(
+                "Only users with access to all branches can change the default reorder level. "
+                "Set the level of your own branch instead"
+            )
         item.min_stock_threshold = payload.min_stock_threshold
     if payload.unit_cost is not None:
         item.unit_cost = payload.unit_cost
-    if "selling_price" in payload.model_fields_set:
-        item.selling_price = payload.selling_price
+    if (
+        "selling_price" in payload.model_fields_set
+        and payload.selling_price != item.selling_price
+    ):
+        set_central_retail_price(
+            db, item, payload.selling_price, actor_id=actor_id, actor_role=actor_role
+        )
     if (
         payload.is_serialized is not None
         and item.item_type != ItemType.SERVICE.value
@@ -520,6 +900,9 @@ def update_item(
                 "stock balances or serial units."
             )
         item.is_serialized = payload.is_serialized
+    if "scale_code" in payload.model_fields_set:
+        item.scale_code = payload.scale_code
+    _assert_scale_code(db, item)
     if item.item_type == ItemType.SERVICE.value:
         if payload.is_recurring is not None:
             item.is_recurring = payload.is_recurring
@@ -534,8 +917,6 @@ def update_item(
                 item.billing_period_months = None
     if payload.attributes is not None:
         item.attributes = payload.attributes
-    if payload.is_archived is not None:
-        item.is_archived = payload.is_archived
     if payload.notes is not None:
         item.notes = payload.notes
 
@@ -545,12 +926,16 @@ def update_item(
         action="item.update",
         entity_type="inventory_item",
         entity_id=str(item.id),
-        details={"sku": item.sku, "is_archived": item.is_archived},
+        details={
+            "sku": item.sku,
+            "is_archived": item.status == ItemStatus.ARCHIVED.value,
+            "before": before,
+            "after": _audited_item_fields(item, brand_name),
+        },
     )
     db.commit()
     db.refresh(item)
-    category_name = item.category.name if item.category else None
-    return _to_item_out(item, category_name=category_name)
+    return to_item_out(item)
 
 
 def get_item_with_stock(
@@ -572,6 +957,7 @@ def get_item_with_stock(
         func.coalesce(
             func.sum(InventoryBalance.quantity_on_hand * InventoryBalance.unit_cost), 0
         ),
+        func.count().filter(InventoryBalance.quantity_on_hand < 0),
     ).where(InventoryBalance.item_id == item.id)
     if scope is not None:
         agg_stmt = scope.filter(
@@ -583,7 +969,10 @@ def get_item_with_stock(
     reserved = Decimal(agg[1])
     quarantined = Decimal(agg[2])
     total_value = Decimal(agg[3]).quantize(Decimal("0.0001"))
-    available = on_hand - reserved
+    expired = Decimal("0")
+    if item.tracks_batches:
+        expired = expired_per_item(db, [item.id], scope=scope).get(item.id, expired)
+    available = on_hand - reserved - expired
     on_order_stmt = (
         select(
             func.coalesce(
@@ -608,24 +997,35 @@ def get_item_with_stock(
     if scope is not None:
         on_order_stmt = scope.filter(on_order_stmt, PurchaseOrder.branch_id)
     on_order = Decimal(db.scalar(on_order_stmt) or 0)
+    low = low_branches_per_item(scope, item_ids=[item.id])
+    low_row = db.execute(select(low.c.low_branches, low.c.level)).one_or_none()
+    low_branches: int = low_row.low_branches if low_row is not None else 0
+    level: Decimal = low_row.level if low_row is not None else Decimal("0")
     status = compute_stock_status(
-        available,
-        item.min_stock_threshold,
-        item.is_archived,
-        item_type=item.item_type,
+        available, low_branches > 0, item.is_archived, item_type=item.item_type
     )
 
-    cat_name = item.category.name if item.category else None
     return ItemWithStockOut(
-        **_to_item_out(item, category_name=cat_name).model_dump(),
+        **to_item_out(item).model_dump(),
         total_on_hand=on_hand,
         total_reserved=reserved,
+        total_expired=expired,
         total_available=available,
         total_on_order=on_order,
         total_quarantined=quarantined,
         total_stock_value=total_value,
         stock_status=status,
+        effective_reorder_level=level if _one_branch(scope) else None,
+        low_branch_count=low_branches,
+        negative_location_count=agg[4],
+        negative_stock_allowed=may_go_negative(item)
+        and policy_allows(item.negative_stock_policy, company_allows_negative(db)),
     )
+
+
+def _one_branch(scope: BranchScope | None) -> bool:
+    """One reorder level can be shown; over several branches there is no single one."""
+    return scope is not None and scope.active_branch_id is not None
 
 
 def list_items_with_stock(
@@ -637,12 +1037,16 @@ def list_items_with_stock(
     location_id: uuid.UUID | None = None,
     stock_status: str | None = None,
     include_archived: bool = False,
+    brand_id: uuid.UUID | None = None,
+    status: ItemStatus | None = None,
+    variant_group_id: uuid.UUID | None = None,
     page: int = 1,
     page_size: int = 25,
     scope: BranchScope | None = None,
 ) -> tuple[list[ItemWithStockOut], int]:
     """Items with stock totals; with a scope, totals cover only the scope's branches and a
-    ``location_id`` outside the scope is 404."""
+    ``location_id`` outside the scope is 404. A category includes its sub-categories; an
+    explicit ``status`` overrides ``include_archived``."""
     if scope is not None and location_id is not None:
         loc = db.get(Location, location_id)
         if loc is None or not scope.is_visible(loc.branch_id):
@@ -655,6 +1059,7 @@ def list_items_with_stock(
         func.coalesce(
             func.sum(InventoryBalance.quantity_on_hand * InventoryBalance.unit_cost), 0
         ).label("stock_value"),
+        func.count().filter(InventoryBalance.quantity_on_hand < 0).label("negative"),
     )
     if location_id is not None:
         bal_subq = bal_subq.where(InventoryBalance.location_id == location_id)
@@ -698,24 +1103,60 @@ def list_items_with_stock(
     quarantined_expr = func.coalesce(bal_cte.c.quarantined, 0)
     stock_value_expr = func.coalesce(bal_cte.c.stock_value, 0)
     on_order_expr = func.coalesce(po_cte.c.on_order, 0)
-    available_expr = on_hand_expr - reserved_expr
+    # The filters on available need the expired quantity of all items; otherwise it is read for
+    # the tracked items of the page only.
+    expired_cte = (
+        expired_stmt(BatchBalance.item_id, scope=scope, location_id=location_id).subquery()
+        if stock_status in ("out_of_stock", "in_stock")
+        else None
+    )
+    available_expr: ColumnElement[Decimal] = on_hand_expr - reserved_expr
+    if expired_cte is not None:
+        available_expr = available_expr - func.coalesce(expired_cte.c.quantity, 0)
+    negative_expr = func.coalesce(bal_cte.c.negative, 0)
 
     filters: list[ColumnElement[bool]] = []
-    if not include_archived:
+    parent_category = aliased(Category)
+    if status is not None:
+        filters.append(InventoryItem.status == status.value)
+    elif not include_archived:
         filters.append(InventoryItem.is_archived.is_(False))
+    if brand_id is not None:
+        filters.append(InventoryItem.brand_id == brand_id)
+    if variant_group_id is not None:
+        filters.append(InventoryItem.variant_group_id == variant_group_id)
     if item_type is not None:
         filters.append(InventoryItem.item_type == item_type.value)
     if category_id is not None:
-        filters.append(InventoryItem.category_id == category_id)
-    if search and search.strip():
-        term = f"%{search.strip()}%"
+        filters.append(or_(Category.id == category_id, Category.parent_id == category_id))
+    search = (search or "").replace("\x00", "")
+    if search.strip():
+        # Bangla letters can be typed in two Unicode forms: try the text as typed and as stored.
+        terms = {search.strip(), clean_text(search)}
         filters.append(
             or_(
-                InventoryItem.sku.ilike(term),
-                InventoryItem.name.ilike(term),
-                InventoryItem.part_number.ilike(term),
-                InventoryItem.brand.ilike(term),
-                Category.name.ilike(term),
+                *(
+                    column.icontains(term, autoescape=True)
+                    for term in sorted(terms)
+                    for column in (
+                        InventoryItem.sku,
+                        InventoryItem.name,
+                        InventoryItem.name_bn,
+                        InventoryItem.part_number,
+                        Brand.name,
+                        Category.name,
+                        Category.name_bn,
+                        parent_category.name,
+                        parent_category.name_bn,
+                    )
+                ),
+                InventoryItem.id.in_(
+                    select(Barcode.item_id).where(
+                        Barcode.scan_key == scan_key(search),
+                        Barcode.is_active,
+                        Barcode.item_id.is_not(None),
+                    )
+                ),
             )
         )
     if location_id is not None:
@@ -726,46 +1167,40 @@ def list_items_with_stock(
         filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
         filters.append(available_expr <= 0)
     elif stock_status == "low_stock":
-        filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
-        filters.append(available_expr > 0)
-        filters.append(InventoryItem.min_stock_threshold > 0)
-        filters.append(available_expr <= InventoryItem.min_stock_threshold)
+        # Everything to reorder, also with nothing left.
+        filters.append(InventoryItem.id.in_(low_item_ids(scope, location_id=location_id)))
     elif stock_status == "in_stock":
         filters.append(InventoryItem.item_type != ItemType.SERVICE.value)
         filters.append(available_expr > 0)
-        filters.append(
-            or_(
-                InventoryItem.min_stock_threshold == 0,
-                available_expr > InventoryItem.min_stock_threshold,
-            )
-        )
+        filters.append(InventoryItem.id.not_in(low_item_ids(scope, location_id=location_id)))
+    elif stock_status == "negative":
+        filters.append(negative_expr > 0)
 
     base_stmt = (
         select(
             InventoryItem,
-            Category.name.label("category_name"),
             on_hand_expr.label("total_on_hand"),
             reserved_expr.label("total_reserved"),
-            available_expr.label("total_available"),
             on_order_expr.label("total_on_order"),
             quarantined_expr.label("total_quarantined"),
             stock_value_expr.label("total_stock_value"),
-            case(
-                (InventoryItem.is_archived.is_(True), "archived"),
-                (InventoryItem.item_type == ItemType.SERVICE.value, "service"),
-                (available_expr <= 0, "out_of_stock"),
-                (
-                    (InventoryItem.min_stock_threshold > 0)
-                    & (available_expr <= InventoryItem.min_stock_threshold),
-                    "low_stock",
-                ),
-                else_="in_stock",
-            ).label("stock_status"),
+            negative_expr.label("negative_locations"),
         )
         .outerjoin(Category, InventoryItem.category_id == Category.id)
+        .outerjoin(parent_category, Category.parent_id == parent_category.id)
+        .outerjoin(Brand, InventoryItem.brand_id == Brand.id)
         .outerjoin(bal_cte, InventoryItem.id == bal_cte.c.item_id)
         .outerjoin(po_cte, InventoryItem.id == po_cte.c.item_id)
+        .options(
+            contains_eager(InventoryItem.category).contains_eager(
+                Category.parent.of_type(parent_category)
+            ),
+            contains_eager(InventoryItem.brand_ref),
+            selectinload(InventoryItem.units),
+        )
     )
+    if expired_cte is not None:
+        base_stmt = base_stmt.outerjoin(expired_cte, expired_cte.c.item_id == InventoryItem.id)
     if filters:
         base_stmt = base_stmt.where(*filters)
 
@@ -773,60 +1208,113 @@ def list_items_with_stock(
         select(func.count())
         .select_from(InventoryItem)
         .outerjoin(Category, InventoryItem.category_id == Category.id)
+        .outerjoin(parent_category, Category.parent_id == parent_category.id)
+        .outerjoin(Brand, InventoryItem.brand_id == Brand.id)
         .outerjoin(bal_cte, InventoryItem.id == bal_cte.c.item_id)
         .outerjoin(po_cte, InventoryItem.id == po_cte.c.item_id)
     )
+    if expired_cte is not None:
+        count_stmt = count_stmt.outerjoin(expired_cte, expired_cte.c.item_id == InventoryItem.id)
     if filters:
         count_stmt = count_stmt.where(*filters)
 
     total = int(db.scalar(count_stmt) or 0)
     rows = db.execute(
-        base_stmt.order_by(InventoryItem.name.asc())
+        base_stmt.order_by(InventoryItem.name.asc(), InventoryItem.id.asc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
 
+    # The levels of the items of this page only: for all items it doubles the time of the list.
+    low = low_branches_per_item(
+        scope, location_id=location_id, item_ids=[row[0].id for row in rows]
+    )
+    levels = {r.item_id: (r.level, r.low_branches) for r in db.execute(select(low))}
+    expired_by_item = expired_per_item(
+        db,
+        [row[0].id for row in rows if row[0].tracks_batches],
+        scope=scope,
+        location_id=location_id,
+    )
+    company_allows = company_allows_negative(db)
+    one_level = _one_branch(scope) or location_id is not None
     results = [
         ItemWithStockOut(
-            **_to_item_out(row[0], category_name=row[1]).model_dump(),
-            total_on_hand=Decimal(row[2]),
-            total_reserved=Decimal(row[3]),
-            total_available=Decimal(row[4]),
-            total_on_order=Decimal(row[5]),
-            total_quarantined=Decimal(row[6]),
-            total_stock_value=Decimal(row[7]).quantize(Decimal("0.0001")),
-            stock_status=str(row[8]),
+            **to_item_out(row[0]).model_dump(),
+            total_on_hand=Decimal(row[1]),
+            total_reserved=Decimal(row[2]),
+            total_expired=expired,
+            total_available=available,
+            total_on_order=Decimal(row[3]),
+            total_quarantined=Decimal(row[4]),
+            total_stock_value=Decimal(row[5]).quantize(Decimal("0.0001")),
+            stock_status=compute_stock_status(
+                available,
+                low_branches > 0,
+                row[0].is_archived,
+                item_type=row[0].item_type,
+            ),
+            effective_reorder_level=Decimal(level) if one_level else None,
+            low_branch_count=low_branches,
+            negative_location_count=row.negative_locations,
+            negative_stock_allowed=may_go_negative(row[0])
+            and policy_allows(row[0].negative_stock_policy, company_allows),
         )
         for row in rows
+        for level, low_branches in [levels.get(row[0].id, (Decimal("0"), 0))]
+        for expired in [expired_by_item.get(row[0].id, Decimal("0"))]
+        for available in [Decimal(row[1]) - Decimal(row[2]) - expired]
     ]
     return results, total
 
 
-def _to_item_out(item: InventoryItem, *, category_name: str | None) -> ItemOut:
+def to_item_out(item: InventoryItem) -> ItemOut:
+    category = item.category
+    parent = category.parent if category is not None else None
+    image_url = (
+        f"/api/items/{item.id}/image?v={item.image_id}" if item.image_id is not None else None
+    )
     return ItemOut(
         id=item.id,
         sku=item.sku,
         name=item.name,
+        name_bn=item.name_bn,
         item_type=ItemType(item.item_type),
         category_id=item.category_id,
-        category_name=category_name,
+        category_name=category.name if category is not None else None,
+        parent_category_name=parent.name if parent is not None else None,
         inventory_account_id=item.inventory_account_id,
         sales_account_id=item.sales_account_id,
         cogs_account_id=item.cogs_account_id,
         expense_account_id=item.expense_account_id,
         description=item.description,
+        brand_id=item.brand_id,
         brand=item.brand,
+        hs_code=item.hs_code,
+        vat_rate=item.vat_rate,
         supplier=item.supplier,
         part_number=item.part_number,
         unit_of_measure=item.unit_of_measure,
+        whole_units_only=item.whole_units_only,
+        scale_code=item.scale_code,
+        units=[ItemUnitOut.model_validate(unit) for unit in item.units],
         min_stock_threshold=item.min_stock_threshold,
+        negative_stock_policy=NegativeStockPolicy(item.negative_stock_policy),
         unit_cost=item.unit_cost,
         selling_price=item.selling_price,
+        price_locked=item.price_locked,
         is_serialized=item.is_serialized,
+        track_batch=item.track_batch,
+        track_expiry=item.track_expiry,
         is_recurring=item.is_recurring,
         billing_period_months=item.billing_period_months,
         attributes=item.attributes,
+        status=ItemStatus(item.status),
         is_archived=item.is_archived,
+        image_url=image_url,
+        thumb_url=f"{image_url}&size=thumb" if image_url is not None else None,
+        variant_group_id=item.variant_group_id,
+        variant_attributes=item.variant_attributes,
         notes=item.notes,
         created_at=item.created_at,
         updated_at=item.updated_at,
@@ -844,6 +1332,7 @@ def delete_category(
     db: Session, category_id: uuid.UUID, *, actor_id: uuid.UUID
 ) -> None:
     """Delete an unused category; reject if items or subcategories reference it."""
+    lock_categories(db)
     category = db.get(Category, category_id)
     if category is None:
         raise NotFoundError("Category not found")
@@ -917,7 +1406,11 @@ def delete_location(
         .limit(1)
     )
     has_other = (
-        db.scalar(select(Location.id).where(Location.parent_id == location_id).limit(1))
+        db.scalar(
+            select(StockBatchEntry.id).where(StockBatchEntry.location_id == location_id).limit(1)
+        )
+        or db.scalar(select(StockCount.id).where(StockCount.location_id == location_id).limit(1))
+        or db.scalar(select(Location.id).where(Location.parent_id == location_id).limit(1))
         or db.scalar(
             select(SerialUnit.id)
             .where(SerialUnit.current_location_id == location_id)
@@ -957,6 +1450,7 @@ def delete_location(
         )
 
     code = location.code
+    db.execute(delete(BatchBalance).where(BatchBalance.location_id == location_id))
     db.execute(delete(InventoryBalance).where(InventoryBalance.location_id == location_id))
     db.delete(location)
     record_audit(
@@ -970,12 +1464,23 @@ def delete_location(
     db.commit()
 
 
+def _delete_batches(db: Session, item_id: uuid.UUID) -> None:
+    """Batches only go together with their item, before its movements and balances."""
+    db.execute(delete(StockBatchEntry).where(StockBatchEntry.item_id == item_id))
+    db.execute(delete(BatchBalance).where(BatchBalance.item_id == item_id))
+    db.execute(delete(ItemBatch).where(ItemBatch.item_id == item_id))
+
+
 def delete_item(
-    db: Session, item_id: uuid.UUID, *, actor_id: uuid.UUID, force: bool = False
+    db: Session,
+    item_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID,
+    actor_role: PermissionHolder | None = None,
+    force: bool = False,
 ) -> None:
     """Hard-delete an unreferenced item, or (when force=True) purge non-active history."""
     from app.models.accounting import JournalLine
-    from app.models.barcode import Barcode
     from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
     from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
     from app.models.inventory import StockMovement
@@ -989,9 +1494,7 @@ def delete_item(
     from app.models.shipment import Shipment, ShipmentItem, ShipmentReturnItem, ShipmentSerial
     from app.models.stock_adjustment import StockAdjustmentLine
 
-    item = db.get(InventoryItem, item_id)
-    if item is None:
-        raise NotFoundError("Inventory item not found")
+    item = lock_item(db, item_id)
 
     if not force:
         reasons: list[str] = []
@@ -1010,6 +1513,10 @@ def delete_item(
             reasons.append("non-zero stock balances")
         if db.scalar(select(StockMovement.id).where(StockMovement.item_id == item_id).limit(1)):
             reasons.append("stock movements")
+        if db.scalar(
+            select(StockBatchEntry.id).where(StockBatchEntry.item_id == item_id).limit(1)
+        ):
+            reasons.append("batch history")
         if db.scalar(select(BomHeader.id).where(BomHeader.output_item_id == item_id).limit(1)) or (
             db.scalar(select(BomLine.id).where(BomLine.child_item_id == item_id).limit(1))
         ):
@@ -1057,6 +1564,10 @@ def delete_item(
         ):
             reasons.append("stock adjustment requests")
         if db.scalar(
+            select(StockCountLine.id).where(StockCountLine.item_id == item_id).limit(1)
+        ):
+            reasons.append("stock takes")
+        if db.scalar(
             select(JournalLine.id).where(JournalLine.item_id == item_id).limit(1)
         ):
             reasons.append("accounting journal entries")
@@ -1068,7 +1579,10 @@ def delete_item(
             )
 
         sku = item.sku
+        _delete_batches(db, item_id)
         db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
+        removed_prices = remove_item_prices(db, item, actor_role=actor_role)
+        removed_barcodes = _remove_item_barcodes(db, item)
         db.delete(item)
         record_audit(
             db,
@@ -1076,7 +1590,7 @@ def delete_item(
             action="item.delete",
             entity_type="inventory_item",
             entity_id=str(item_id),
-            details={"sku": sku},
+            details={"sku": sku, "prices": removed_prices, "barcodes": removed_barcodes},
         )
         db.commit()
         return
@@ -1144,6 +1658,12 @@ def delete_item(
             f"Complete or cancel active PO '{active_po}' first before force-deleting '{item.sku}'."
         )
 
+    open_count = open_count_of_item(db, item_id)
+    if open_count is not None:
+        raise ConflictError(
+            f"Finish or cancel stock take '{open_count}' first before force-deleting '{item.sku}'."
+        )
+
     own_batch_ids = list(
         db.scalars(select(AssemblyBatch.id).where(AssemblyBatch.output_item_id == item_id)).all()
     )
@@ -1172,10 +1692,9 @@ def delete_item(
             gen_conds.append(SerialGenealogy.batch_id.in_(own_batch_ids))
         db.execute(delete(SerialGenealogy).where(or_(*gen_conds)))
 
-    bc_conds = [Barcode.item_id == item_id]
+    removed_barcodes = _remove_item_barcodes(db, item)
     if serial_ids:
-        bc_conds.append(Barcode.serial_unit_id.in_(serial_ids))
-    db.execute(delete(Barcode).where(or_(*bc_conds)))
+        db.execute(delete(Barcode).where(Barcode.serial_unit_id.in_(serial_ids)))
 
     rec_conds = [DisassemblyRecovery.recovered_item_id == item_id]
     if serial_ids:
@@ -1237,16 +1756,21 @@ def delete_item(
     )
     db.execute(delete(PurchaseOrderItem).where(PurchaseOrderItem.item_id == item_id))
     db.execute(delete(StockAdjustmentLine).where(StockAdjustmentLine.item_id == item_id))
+    db.execute(delete(StockCountEntry).where(StockCountEntry.item_id == item_id))
+    db.execute(delete(StockCountLine).where(StockCountLine.item_id == item_id))
 
     db.execute(
         update(StockMovement)
         .where(StockMovement.item_id == item_id)
         .values(reversed_movement_id=None)
     )
+    db.execute(delete(StockCostSettlement).where(StockCostSettlement.item_id == item_id))
+    _delete_batches(db, item_id)
     db.execute(delete(StockMovement).where(StockMovement.item_id == item_id))
     db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
 
     sku = item.sku
+    removed_prices = remove_item_prices(db, item, actor_role=actor_role)
     db.delete(item)
     record_audit(
         db,
@@ -1254,18 +1778,16 @@ def delete_item(
         action="item.force_delete",
         entity_type="inventory_item",
         entity_id=str(item_id),
-        details={"sku": sku},
+        details={"sku": sku, "prices": removed_prices, "barcodes": removed_barcodes},
     )
     db.commit()
 
 
 def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
-    """Return distinct non-empty brands and suppliers across items and active vendors."""
+    """Active brand names, and distinct suppliers across items and active vendors."""
     from app.models.shipment import Recipient
 
-    brand_rows = db.scalars(
-        select(InventoryItem.brand).where(InventoryItem.brand.is_not(None)).distinct()
-    ).all()
+    brands = db.scalars(select(Brand.name).where(Brand.is_active.is_(True))).all()
     supplier_rows = db.scalars(
         select(InventoryItem.supplier).where(InventoryItem.supplier.is_not(None)).distinct()
     ).all()
@@ -1275,12 +1797,6 @@ def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
             Recipient.is_archived.is_(False),
         )
     ).all()
-
-    brand_map: dict[str, str] = {}
-    for b in brand_rows:
-        clean = (b or "").strip()
-        if clean and clean.lower() not in brand_map:
-            brand_map[clean.lower()] = clean
 
     supplier_map: dict[str, str] = {}
     for s in supplier_rows:
@@ -1293,6 +1809,6 @@ def get_item_suggestions(db: Session) -> ItemSuggestionsOut:
             supplier_map[clean.lower()] = clean
 
     return ItemSuggestionsOut(
-        brands=sorted(brand_map.values(), key=str.lower),
+        brands=sorted(brands, key=str.lower),
         suppliers=sorted(supplier_map.values(), key=str.lower),
     )

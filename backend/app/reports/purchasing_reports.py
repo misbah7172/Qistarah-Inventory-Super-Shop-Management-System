@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import PurchaseOrderStatus
 from app.models.purchasing import PurchaseOrder, PurchaseOrderItem
+from app.services.unit_service import value_of_part
 
 
 def report_purchase_orders(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
@@ -28,9 +29,7 @@ def report_purchase_orders(db: Session, *, scope: BranchScope) -> list[dict[str,
     for po in orders:
         ordered_qty = sum((pi.quantity_ordered for pi in po.items), Decimal("0"))
         received_qty = sum((pi.quantity_received for pi in po.items), Decimal("0"))
-        total_cost = sum(
-            (pi.quantity_ordered * pi.unit_cost for pi in po.items), Decimal("0")
-        ).quantize(Decimal("0.0001"))
+        total_cost = sum((pi.line_total for pi in po.items), Decimal("0.0000"))
         rows.append(
             {
                 "po_number": po.po_number,
@@ -81,7 +80,15 @@ def report_open_po_items(db: Session, *, scope: BranchScope) -> list[dict[str, A
                     "received_qty": str(pi.quantity_received),
                     "on_order_qty": str(remaining),
                     "unit_cost": str(pi.unit_cost),
-                    "open_value": str((remaining * pi.unit_cost).quantize(Decimal("0.0001"))),
+                    "open_value": str(
+                        value_of_part(
+                            total=pi.line_total,
+                            quantity=pi.quantity_ordered,
+                            part=remaining,
+                            unit_price=pi.unit_cost,
+                            is_pack=pi.entered_unit_code is not None,
+                        )
+                    ),
                 }
             )
     return rows

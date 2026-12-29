@@ -20,7 +20,8 @@ export function downloadCsvFile(
     headers.map((key) => escapeCsvCell(row[key])).join(",")
   );
   const csvContent = [headerLine, ...dataLines].join("\r\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  // The byte order mark lets Excel read Bangla text.
+  const blob = new Blob(["\uFEFF", csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

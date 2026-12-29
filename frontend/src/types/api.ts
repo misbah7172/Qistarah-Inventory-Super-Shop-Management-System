@@ -1,11 +1,76 @@
-export type UserRole = "admin" | "inventory_manager" | "operator" | "viewer";
+export type RoleDataScope = "all" | "assigned" | "single";
+
+export interface RoleSummary {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface RoleLimits {
+  max_line_discount_pct: string | null;
+  max_invoice_discount_pct: string | null;
+  max_discount_amount: string | null;
+}
+
+/** Role of the signed-in user as returned by /api/auth/me. */
+export interface AuthRole extends RoleSummary {
+  data_scope: RoleDataScope;
+  is_active: boolean;
+  limits: RoleLimits;
+}
+
+export interface Role extends RoleSummary, RoleLimits {
+  name_bn: string | null;
+  description: string | null;
+  is_system: boolean;
+  is_active: boolean;
+  data_scope: RoleDataScope;
+  single_active_session: boolean;
+  permissions: string[];
+  user_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoleInput {
+  code?: string;
+  name?: string;
+  name_bn?: string | null;
+  description?: string | null;
+  is_active?: boolean;
+  data_scope?: RoleDataScope;
+  max_line_discount_pct?: string | null;
+  max_invoice_discount_pct?: string | null;
+  max_discount_amount?: string | null;
+  single_active_session?: boolean;
+  permissions?: string[];
+}
+
+export interface PermissionDef {
+  code: string;
+  module: string;
+  action: string;
+  label_en: string;
+  label_bn: string;
+  sensitive: boolean;
+}
+
+export interface PermissionModule {
+  module: string;
+  permissions: PermissionDef[];
+}
 
 export type ItemType =
+  | "goods"
   | "component"
   | "factory_module"
   | "custom_module"
   | "finished_device"
   | "service";
+
+export type ItemStatus = "active" | "discontinued" | "archived";
+
+export type VariantAxis = "size" | "colour" | "material";
 
 export type LocationType = "warehouse" | "rack" | "shelf" | "box";
 
@@ -14,7 +79,7 @@ export interface User {
   username: string;
   email: string;
   full_name: string;
-  role: UserRole;
+  role: RoleSummary;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -49,10 +114,14 @@ export interface UserBranchAssignment {
 export interface AuthMeResponse {
   user: User;
   permissions: string[];
+  role: AuthRole;
   /** Active branches the user may work in. */
   branches: BranchSummary[];
   default_branch_id: string | null;
   can_view_all_branches: boolean;
+  /** Until the password is changed the API only allows me / change-password / logout. */
+  must_change_password: boolean;
+  idle_timeout_minutes: number;
 }
 
 export interface PaginatedResponse<T> {
@@ -62,9 +131,17 @@ export interface PaginatedResponse<T> {
   page_size: number;
 }
 
+export interface Brand {
+  id: string;
+  name: string;
+  is_active: boolean;
+  item_count: number;
+}
+
 export interface Category {
   id: string;
   name: string;
+  name_bn: string | null;
   slug: string;
   parent_id: string | null;
   is_active: boolean;
@@ -84,43 +161,170 @@ export interface Location {
   created_at: string;
 }
 
+/** Pack unit of an item (carton, dozen). The base unit is `unit_of_measure`. */
+export interface ItemUnit {
+  id: string;
+  unit_code: string;
+  factor_to_base: string;
+  is_purchase_default: boolean;
+  is_sale_default: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+/**
+ * A document line as typed in a pack unit; null when typed in the base unit. All other
+ * quantities and prices of the line are per base unit. Send it back unchanged to keep the line.
+ */
+export interface UnitEntry {
+  unit_code: string;
+  unit_factor: string;
+  quantity: string;
+  /** Per pack. Purchase orders and receipts have `unit_cost` instead, transfers neither. */
+  unit_price?: string;
+  unit_cost?: string | null;
+}
+
 export interface InventoryItem {
   id: string;
   sku: string;
   name: string;
+  name_bn: string | null;
   item_type: ItemType;
   category_id: string | null;
   category_name: string | null;
+  parent_category_name: string | null;
   inventory_account_id: string | null;
   sales_account_id: string | null;
   cogs_account_id: string | null;
   expense_account_id: string | null;
   description: string | null;
+  brand_id: string | null;
   brand: string | null;
+  hs_code: string | null;
+  /** Percent. Stored and shown only; not added to bills yet. */
+  vat_rate: string;
   supplier: string | null;
   part_number: string | null;
   unit_of_measure: string;
+  whole_units_only: boolean;
+  units: ItemUnit[];
+  /** Item number on the weighing scale; only for items sold by weight. */
+  scale_code: number | null;
+  /** Company default; a branch can have its own level. */
   min_stock_threshold: string;
-  unit_cost: string;
+  negative_stock_policy: "inherit" | "allow" | "block";
+  unit_cost: string | null;
+  /** Today's head-office retail price per base unit, VAT included. */
   selling_price: string | null;
+  price_locked: boolean;
   is_serialized: boolean;
+  /** Batch number / expiry date are asked for at every receipt. */
+  track_batch: boolean;
+  track_expiry: boolean;
   is_recurring: boolean;
   billing_period_months: number | null;
   attributes: Record<string, string>;
+  status: ItemStatus;
   is_archived: boolean;
+  /** Ready-to-use `<img>` paths (with the `/api` prefix). */
+  image_url: string | null;
+  thumb_url: string | null;
+  variant_group_id: string | null;
+  variant_attributes: Partial<Record<VariantAxis, string>> | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
 }
 
+export interface VariantGroup {
+  id: string;
+  name: string;
+  name_bn: string | null;
+  attributes: Array<{ key: VariantAxis; values: string[] }>;
+  members: InventoryItem[];
+}
+
+export interface VariantPreviewRow {
+  attributes: Partial<Record<VariantAxis, string>>;
+  sku: string;
+  name: string;
+  exists: boolean;
+  existing_item_id: string | null;
+}
+
+export interface VariantPreview {
+  rows: VariantPreviewRow[];
+  new_count: number;
+}
+
+export interface VariantGenerateResult {
+  group: VariantGroup;
+  created: InventoryItem[];
+}
+
 export interface ItemWithStock extends InventoryItem {
   total_on_hand: string;
   total_reserved: string;
+  /** Part of on hand; not in `total_available`. */
+  total_expired: string;
   total_available: string;
   total_on_order: string;
   total_quarantined: string;
-  total_stock_value: string;
+  total_stock_value: string | null;
   stock_status: "in_stock" | "low_stock" | "out_of_stock" | "archived" | "service";
+  /** Level that counts in the active branch; null under "All branches". */
+  effective_reorder_level: string | null;
+  low_branch_count: number;
+  /** Locations with stock below zero. */
+  negative_location_count: number;
+  /** A sale may take the item below zero (company setting and item policy together). */
+  negative_stock_allowed: boolean;
+}
+
+/** An item at or below its reorder level in one branch. */
+export interface LowStockRow {
+  item_id: string;
+  sku: string;
+  name: string;
+  unit_of_measure: string;
+  thumb_url: string | null;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  on_hand: string;
+  available: string;
+  reorder_level: string;
+  on_order: string;
+  in_transit: string;
+  status: "below_zero" | "out_of_stock" | "low_stock";
+}
+
+export interface LowStockSummary {
+  items: number;
+  rows: number;
+  out_of_stock: number;
+  negative: number;
+}
+
+/** Reorder settings of an item in one branch; null = not set there. */
+export interface ReorderSetting {
+  item_id: string;
+  sku: string;
+  name: string;
+  unit_of_measure: string;
+  whole_units_only: boolean;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  reorder_level: string | null;
+  reorder_qty: string | null;
+  max_level: string | null;
+  default_level: string;
+  effective_level: string;
+  is_carried: boolean;
+  available: string;
+  updated_at: string | null;
 }
 
 export interface Balance {
@@ -135,12 +339,51 @@ export interface Balance {
   branch_id?: string | null;
   quantity_on_hand: string;
   quantity_reserved: string;
+  quantity_expired: string;
   quantity_available: string;
   quantity_quarantined: string;
   quantity_in_transit: string;
-  unit_cost: string;
-  stock_value: string;
+  unit_cost: string | null;
+  stock_value: string | null;
   updated_at: string;
+}
+
+export type BatchStatus = "expired" | "soon" | "ok" | "no_date";
+
+/** Part of a line or movement in base units. */
+export interface BatchQuantity {
+  /** Null for a new batch of a request that is not approved yet. */
+  batch_id: string | null;
+  batch_no: string;
+  mfg_date: string | null;
+  expiry_date: string | null;
+  /** "No batch (older stock)": stock from before batches were tracked. */
+  is_placeholder: boolean;
+  quantity: string;
+}
+
+/** A batch at one location. */
+export interface BatchStock extends BatchQuantity {
+  batch_id: string;
+  days_left: number | null;
+  status: BatchStatus;
+  item_id: string;
+  item_sku: string;
+  item_name: string;
+  unit_of_measure: string;
+  location_id: string;
+  location_code: string;
+  location_name: string;
+  branch_id: string;
+  branch_code: string;
+  stock_value: string | null;
+  updated_at: string;
+}
+
+export interface BatchSummaryCounts {
+  expired: number;
+  soon: number;
+  near_expiry_days: number;
 }
 
 export interface StockMovement {
@@ -166,6 +409,7 @@ export interface StockMovement {
   performed_by: string;
   performed_by_username: string;
   created_at: string;
+  batches: BatchQuantity[];
 }
 
 export interface SystemSetting {
@@ -180,7 +424,10 @@ export interface SystemSetting {
   currency_code: string;
   currency_symbol: string;
   allowed_units: string[];
+  scale_barcode_formats: ScaleBarcodeFormat[];
   fiscal_year_start_month: number;
+  idle_timeout_minutes: number;
+  single_active_session: boolean;
   accounting_go_live_date: string | null;
   default_inventory_account_id: string | null;
   default_inventory_in_transit_account_id?: string | null;
@@ -197,6 +444,12 @@ export interface SystemSetting {
   default_unbilled_clearing_account_id?: string | null;
   default_sni_account_id?: string | null;
   default_sales_returns_account_id?: string | null;
+  default_negative_stock_account_id?: string | null;
+  default_samples_account_id?: string | null;
+  /** Read-only in PATCH /settings: `PUT /settings/negative-stock` changes it. */
+  allow_negative_stock: boolean;
+  /** Warn this many days before the expiry date. */
+  near_expiry_days: number;
   quotation_prefix?: string;
   invoice_prefix?: string;
   customer_payment_prefix?: string;
@@ -351,7 +604,7 @@ export interface GlReconciliation {
 export interface OpeningImportBatch {
   id: string;
   batch_code: string;
-  import_type: "products" | "opening_stock" | "opening_accounts";
+  import_type: "products" | "barcodes" | "opening_stock" | "opening_accounts";
   file_name: string | null;
   as_of_date: string | null;
   row_count: number;
@@ -362,6 +615,42 @@ export interface OpeningImportBatch {
   imported_by: string;
   imported_by_username: string;
   created_at: string;
+  /** Null: products and barcodes (all branches), or stock of several branches. */
+  branch_id: string | null;
+  undone_at: string | null;
+  undone_by_username: string | null;
+  undo_reason: string | null;
+  undo_journal_entry_id: string | null;
+  undo_journal_entry_number: string | null;
+}
+
+export interface ImportProblem {
+  /** Row number in the spreadsheet; null = the whole file. */
+  row: number | null;
+  column: string | null;
+  /** Product, or account code. */
+  sku: string | null;
+  value: string | null;
+  message: string;
+}
+
+/** What an import would do. Nothing was saved. */
+export interface ImportCheck {
+  rows: number;
+  problem_count: number;
+  /** The first 1,000 of each. */
+  problems: ImportProblem[];
+  warning_count: number;
+  warnings: ImportProblem[];
+  notes: string[];
+  needs_date_order: boolean;
+  total_value: string | null;
+  warehouses: { warehouse_code: string; branch_code: string; rows: number; value: string }[];
+}
+
+export interface ReorderImportResult {
+  rows: number;
+  changed: number;
 }
 
 export interface AuditLog {
@@ -397,8 +686,8 @@ export interface BomLine {
   child_item_type: ItemType;
   child_unit_of_measure: string;
   quantity_per_unit: string;
-  child_unit_cost: string;
-  line_cost: string;
+  child_unit_cost: string | null;
+  line_cost: string | null;
   notes: string | null;
 }
 
@@ -410,7 +699,7 @@ export interface BomHeader {
   output_item_type: ItemType;
   version: number;
   is_active: boolean;
-  estimated_unit_cost: string;
+  estimated_unit_cost: string | null;
   notes: string | null;
   created_by: string;
   created_at: string;
@@ -425,8 +714,8 @@ export interface BomTreeNode {
   unit_of_measure: string;
   quantity_per_parent: string;
   cumulative_quantity: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
   is_informational: boolean;
   children: BomTreeNode[];
 }
@@ -477,8 +766,8 @@ export interface AssemblyRequirementLine {
   available_loose_quantity: string;
   remaining_after: string;
   shortage_quantity: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
   available_serials: string[];
 }
 
@@ -493,8 +782,8 @@ export interface AssemblyPreview {
   location_code: string;
   quantity: number;
   can_execute: boolean;
-  estimated_unit_cost: string;
-  estimated_total_cost: string;
+  estimated_unit_cost: string | null;
+  estimated_total_cost: string | null;
   errors: string[];
   requirements: AssemblyRequirementLine[];
 }
@@ -583,6 +872,8 @@ export interface SerialDetail extends SerialUnit {
   shipment_history: Array<Record<string, unknown>>;
 }
 
+export type BarcodeKind = "manufacturer" | "internal" | "legacy";
+
 export interface BarcodeRecord {
   id: string;
   barcode_value: string;
@@ -590,19 +881,62 @@ export interface BarcodeRecord {
   entity_type: string;
   item_id: string | null;
   serial_unit_id: string | null;
+  kind: BarcodeKind | null;
+  /** Pack unit the code is on; null = one base unit. */
+  item_unit_id: string | null;
+  unit_code: string | null;
+  unit_factor: string | null;
+  is_primary: boolean;
   qr_payload?: string | null;
   is_active: boolean;
   created_at: string;
 }
 
 export interface BarcodeResolveResponse {
-  status: "matched" | "unknown";
+  /** "invalid": a scale label that cannot be used; `message` says why. */
+  status: "matched" | "unknown" | "invalid";
   barcode_value: string;
   entity_type: "item" | "serial_unit" | "shipment" | null;
   symbology: string | null;
+  /** Without items:read there is no stock, supplier or other detail. */
   item: ItemWithStock | null;
   serial: SerialDetail | null;
   shipment: Record<string, unknown> | null;
+  source: "barcode" | "serial" | "sku" | "scale" | null;
+  message: string | null;
+  /** Unit the code is on, and how many of it one scan means (the weight on a scale label). */
+  unit: { unit_code: string; unit_factor: string; is_active: boolean } | null;
+  quantity: string | null;
+  /** Only for scale labels that show a price. */
+  unit_price: string | null;
+  label_total: string | null;
+}
+
+/** Text of a price label. */
+export interface LabelData {
+  item_id: string;
+  item_unit_id: string | null;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  base_unit: string;
+  /** False: sold by weight or measure, the price is per base unit. */
+  whole_units_only: boolean;
+  unit_code: string;
+  unit_factor: string;
+  barcode_value: string | null;
+  symbology: string | null;
+  /** Today's retail price of one unit, incl. VAT. */
+  price: string | null;
+}
+
+export interface ScaleBarcodeFormat {
+  prefix: string;
+  item_digits: number;
+  value_type: "weight" | "price";
+  value_digits: number;
+  divisor: number;
+  verify_check_digit: boolean;
 }
 
 export type RecipientType = "vendor" | "customer" | "partner";
@@ -650,6 +984,8 @@ export interface Recipient {
   payment_terms_days: number;
   credit_limit: string | null;
   default_currency: string;
+  /** Price group; null = retail. */
+  price_tier_id: string | null;
   notes: string | null;
   is_archived: boolean;
   created_at: string;
@@ -773,6 +1109,8 @@ export interface ShipmentScanResolveResponse {
   is_serialized: boolean | null;
   serial_number: string | null;
   available_quantity: string | null;
+  /** Base units one scan means: 12 for a carton of 12. */
+  quantity: string | null;
   shipment: ShipmentDetail | null;
 }
 
@@ -802,15 +1140,19 @@ export interface PurchaseOrderItemOut {
   item_name: string;
   item_type: ItemType;
   unit_of_measure: string;
+  whole_units_only: boolean;
   is_serialized: boolean;
+  track_batch: boolean;
+  track_expiry: boolean;
   quantity_ordered: string;
   quantity_received: string;
   quantity_remaining: string;
   quantity_billed: string;
   quantity_returned: string;
   quantity_unbilled: string;
-  unit_cost: string;
-  line_total: string;
+  unit_cost: string | null;
+  line_total: string | null;
+  entry: UnitEntry | null;
   notes: string | null;
 }
 
@@ -826,8 +1168,10 @@ export interface PurchaseOrderReceiptLineOut {
   quantity_returned: string;
   quantity_unbilled: string;
   quantity_returnable: string;
-  unit_cost: string;
-  line_cost: string;
+  unit_cost: string | null;
+  line_cost: string | null;
+  entry: UnitEntry | null;
+  batches: BatchQuantity[];
 }
 
 export interface PurchaseOrderReceiptOut {
@@ -864,16 +1208,17 @@ export interface PurchaseOrderSummary {
   supplier_ref: string | null;
   total_ordered_qty: string;
   total_received_qty: string;
-  total_cost: string;
+  total_cost: string | null;
   created_at: string;
-  advance_paid: string;
-  advance_refunded: string;
-  advance_applied: string;
-  advance_available: string;
+  /** Settlement position: null without `costs:read` (the PO total can be derived from it). */
+  advance_paid: string | null;
+  advance_refunded: string | null;
+  advance_applied: string | null;
+  advance_available: string | null;
   /** Paid or credited on the PO's posted bills (includes advances applied to them). */
-  bills_settled: string;
+  bills_settled: string | null;
   /** PO total minus unused advances and everything paid/credited on its bills. */
-  amount_due: string;
+  amount_due: string | null;
 }
 
 export interface PurchaseOrderDetail extends PurchaseOrderSummary {
@@ -905,7 +1250,8 @@ export interface VendorAdvanceApplication {
   bill_id: string;
   bill_number: string;
   application_date: string;
-  amount: string;
+  /** Null without `costs:read`. */
+  amount: string | null;
   is_reversed: boolean;
   journal_entry_id: string;
   reversal_journal_entry_id: string | null;
@@ -928,10 +1274,11 @@ export interface VendorAdvance {
   payment_method: PaymentMethod;
   reference_number: string | null;
   notes: string | null;
-  amount: string;
-  amount_applied: string;
-  amount_refunded: string;
-  amount_available: string;
+  /** Advance amounts are null without `costs:read` (they reveal the PO total). */
+  amount: string | null;
+  amount_applied: string | null;
+  amount_refunded: string | null;
+  amount_available: string | null;
   status: VendorAdvanceStatus;
   journal_entry_id: string;
   refund_date: string | null;
@@ -955,10 +1302,24 @@ export interface ReorderSuggestion {
   unit_of_measure: string;
   available_loose: string;
   on_order: string;
+  branch_id: string;
+  branch_code: string;
+  branch_name: string;
+  in_transit: string;
+  /** On draft orders: shown, not counted as coming. */
+  in_draft: string;
+  projected: string;
   min_stock_threshold: string;
+  reorder_level: string;
+  max_level: string | null;
   suggested_order_qty: string;
-  unit_cost: string;
-  estimated_cost: string;
+  /** The pack the item is bought in; null = the base unit. */
+  unit_code: string | null;
+  unit_factor: string | null;
+  packs: string | null;
+  over_max: boolean;
+  unit_cost: string | null;
+  estimated_cost: string | null;
 }
 
 export interface ServiceSubscription {
@@ -979,7 +1340,7 @@ export interface ServiceSubscription {
   next_renewal_date: string;
   days_until_renewal: number;
   renewal_status: "active" | "due_soon" | "overdue" | "paused" | "cancelled";
-  recurring_cost: string;
+  recurring_cost: string | null;
   recurring_price: string | null;
   auto_renew: boolean;
   status: "active" | "paused" | "cancelled";
@@ -1010,7 +1371,19 @@ export type StockAdjustmentReason =
   | "found_stock"
   | "shrinkage"
   | "entry_correction"
-  | "internal_use";
+  | "internal_use"
+  | "expiry"
+  | "loss"
+  | "sample";
+
+export interface StockAdjustmentReasonInfo {
+  reason: StockAdjustmentReason;
+  /** The reason cannot be used to add stock. */
+  decrease_only: boolean;
+  account_id: string | null;
+  account_code: string | null;
+  account_name: string | null;
+}
 
 export interface StockAdjustmentLine {
   id: string;
@@ -1023,9 +1396,11 @@ export interface StockAdjustmentLine {
   counted_qty: string | null;
   direction: "increase" | "decrease" | "defect_scrap";
   quantity: string;
-  unit_cost_snapshot: string;
-  line_cost_impact: string;
+  unit_cost_snapshot: string | null;
+  line_cost_impact: string | null;
   serial_numbers: string[];
+  tracks_batches: boolean;
+  batches: BatchQuantity[];
   movement_id: string | null;
 }
 
@@ -1039,7 +1414,7 @@ export interface StockAdjustment {
   reason_category: StockAdjustmentReason;
   reason_notes: string;
   status: StockAdjustmentStatus;
-  total_cost_impact: string;
+  total_cost_impact: string | null;
   requested_by: string;
   requested_by_username: string;
   requested_at: string;
@@ -1059,7 +1434,206 @@ export interface StockAdjustment {
   reversed_by_username?: string | null;
   reversed_at?: string | null;
   reversal_reason?: string | null;
+  /** Set when a stock take made it. The list then has only `line_count`, not the lines. */
+  stock_count_id: string | null;
+  stock_count_number: string | null;
+  line_count: number;
+  /** Value of the lines that lose stock. */
+  loss_value: string | null;
   lines: StockAdjustmentLine[];
+}
+
+export type StockCountStatus = "counting" | "submitted" | "posted" | "cancelled";
+export type StockCountScope = "all" | "categories" | "chosen";
+
+export interface StockCountProgress {
+  listed: number;
+  counted: number;
+  not_counted: number;
+  recount: number;
+  left_out: number;
+}
+
+export interface StockCount {
+  id: string;
+  number: string;
+  status: StockCountStatus;
+  branch_id: string;
+  branch_code: string;
+  location_id: string;
+  location_code: string;
+  location_name: string;
+  scope_kind: StockCountScope;
+  is_blind: boolean;
+  notes: string | null;
+  revision: number;
+  created_by: string;
+  created_by_username: string;
+  created_at: string;
+  submitted_by_username: string | null;
+  submitted_at: string | null;
+  approved_by_username: string | null;
+  approved_at: string | null;
+  cancelled_by_username: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  decision_notes: string | null;
+  stock_adjustment_id: string | null;
+  adjustment_code: string | null;
+  adjustment_status: StockAdjustmentStatus | null;
+  progress: StockCountProgress;
+}
+
+export interface StockCountDetail extends StockCount {
+  category_names: string[];
+  /** Items with serial numbers at the location; they are not part of the count. */
+  serial_items: number;
+  /** This user submitted the count or entered something that is still valid. */
+  worked_on: boolean;
+}
+
+export interface CountLine {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  category_name: string | null;
+  unit_of_measure: string;
+  whole_units_only: boolean;
+  track_batch: boolean;
+  track_expiry: boolean;
+  is_found: boolean;
+  counted_qty: string | null;
+  counted_at: string | null;
+  needs_recount: boolean;
+  left_out: boolean;
+  /** Only sent for a count that shows the system quantity. */
+  on_hand?: string;
+}
+
+export interface CountBatch {
+  batch_id: string | null;
+  batch_no: string;
+  mfg_date: string | null;
+  expiry_date: string | null;
+  is_placeholder: boolean;
+}
+
+export interface CountEntry {
+  id: string;
+  quantity: string;
+  entry: UnitEntry | null;
+  batch: CountBatch | null;
+  source: string;
+  started_at: string;
+  counted_at: string;
+  counted_by_username: string;
+  is_mine: boolean;
+  voided_at: string | null;
+  void_reason: string | null;
+}
+
+export interface CountItem extends CountLine {
+  on_list: boolean;
+  units: { unit_code: string; unit_factor: string }[];
+  batches: CountBatch[];
+  entries: CountEntry[];
+}
+
+export interface CountScanResult {
+  status: "matched" | "unknown" | "refused";
+  message: string | null;
+  unit_code: string | null;
+  unit_factor: string | null;
+  quantity: string | null;
+  item: CountItem | null;
+}
+
+export interface CountSheet {
+  number: string;
+  location_code: string;
+  location_name: string;
+  rows: {
+    sku: string;
+    name: string;
+    name_bn: string | null;
+    category_name: string | null;
+    unit_of_measure: string;
+    tracks_batches: boolean;
+    batches: CountBatch[];
+  }[];
+}
+
+export interface CountProblem {
+  item_id: string;
+  sku: string;
+  name: string;
+  code: string;
+  message: string;
+  batches: CountBatch[];
+}
+
+export interface CountReviewLine {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  category_name: string | null;
+  unit_of_measure: string;
+  is_found: boolean;
+  left_out: boolean;
+  left_out_reason: string | null;
+  counted: string | null;
+  expected: string | null;
+  difference: string | null;
+  moved_after: string;
+  moved_after_count: number;
+  movements: {
+    created_at: string;
+    movement_type: string;
+    reference_id: string | null;
+    quantity_delta: string;
+  }[];
+  in_transit: string;
+  unit_cost: string | null;
+  cost_value: string | null;
+  batches: (CountBatch & { expected: string; counted: string; difference: string })[];
+  moves: { from_batch_no: string; to_batch_no: string; quantity: string; later: boolean }[];
+  counted_by: string[];
+  counted_at: string | null;
+  /** Entries that were taken back, replaced or sent back. */
+  voided_count: number;
+  voided: {
+    quantity: string;
+    batch_no: string | null;
+    counted_by: string;
+    counted_at: string;
+    voided_by: string;
+    voided_at: string;
+    reason: string;
+  }[];
+  problems: string[];
+  warnings: string[];
+}
+
+export interface CountReview extends PaginatedResponse<CountReviewLine> {
+  count: StockCountDetail;
+  totals: {
+    differences: number;
+    losses: number;
+    gains: number;
+    batch_changes: number;
+    moved_after: number;
+    not_counted: number;
+    left_out: number;
+    problems: number;
+    loss_value: string | null;
+    gain_value: string | null;
+    net_value: string | null;
+    uncounted_value: string | null;
+  };
+  archived: { item_id: string; sku: string; name: string }[];
+  needs_batch_correct: boolean;
 }
 
 export type StockTransferStatus =
@@ -1082,12 +1656,18 @@ export interface StockTransferLineOut {
   quantity_received: string;
   quantity_shortfall: string;
   quantity_remaining: string;
-  unit_cost: string;
-  line_dispatched_value: string;
+  entry: UnitEntry | null;
+  unit_cost: string | null;
+  line_dispatched_value: string | null;
   requested_serials: string[];
   dispatched_serials: string[];
   received_serials: string[];
   shortfall_serials: string[];
+  tracks_batches: boolean;
+  /** Dispatched; on a draft the chosen ones (none = the system chooses). */
+  batches: BatchQuantity[];
+  /** On the way, or lost when the shortfall was closed. */
+  batches_remaining: BatchQuantity[];
   dispatch_movement_id: string | null;
 }
 
@@ -1098,8 +1678,11 @@ export interface StockTransferReceiptLineOut {
   item_sku: string;
   item_name: string;
   quantity_received: string;
-  unit_cost: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
+  unit_cost: string | null;
   received_serials: string[];
+  batches: BatchQuantity[];
   stock_movement_id: string | null;
 }
 
@@ -1135,9 +1718,9 @@ export interface StockTransferOut {
   notes: string | null;
   shortfall_reason: string | null;
   cancel_reason: string | null;
-  total_dispatched_value: string;
-  total_received_value: string;
-  total_shortfall_value: string;
+  total_dispatched_value: string | null;
+  total_received_value: string | null;
+  total_shortfall_value: string | null;
   dispatch_journal_entry_id: string | null;
   shortfall_journal_entry_id: string | null;
   cancel_journal_entry_id: string | null;
@@ -1171,11 +1754,11 @@ export interface TransferDestinationOut {
 
 export interface TransferReconciliationOut {
   is_reconciled: boolean;
-  in_transit_gl_balance: string;
-  in_transit_subledger_value: string;
-  gl_variance: string;
-  interbranch_clearing_total: string;
-  interbranch_clearing_by_branch: Record<string, string>;
+  in_transit_gl_balance: string | null;
+  in_transit_subledger_value: string | null;
+  gl_variance: string | null;
+  interbranch_clearing_total: string | null;
+  interbranch_clearing_by_branch: Record<string, string> | null;
   quantity_discrepancies: Array<{
     item_id: string;
     item_sku: string;
@@ -1221,14 +1804,16 @@ export interface VendorBillLineOut {
   quantity: string;
   unit_price: string;
   line_total: string;
+  unit_of_measure: string | null;
+  entry: UnitEntry | null;
   matched_receipt_qty: string;
   unreceived_excess_qty: string;
   qty_discrepancy: boolean;
   price_discrepancy: boolean;
   expected_unit_cost: string | null;
-  price_variance_amount: string;
-  inventory_reval_amount: string;
-  ppv_amount: string;
+  price_variance_amount: string | null;
+  inventory_reval_amount: string | null;
+  ppv_amount: string | null;
 }
 
 export interface VendorBillSummary {
@@ -1359,10 +1944,13 @@ export interface PurchaseReturnLineOut {
   stock_movement_id: string;
   quantity: string;
   return_unit_cost: string;
-  inventory_unit_cost: string;
+  inventory_unit_cost: string | null;
   line_total: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
   credit_target: string;
   serial_numbers: string[];
+  batches: BatchQuantity[];
 }
 
 export interface PurchaseReturnOut {
@@ -1404,6 +1992,10 @@ export interface PayablesReconciliationOut {
   unbilled_receipts_value: string;
   grni_variance: string;
   is_grni_reconciled: boolean;
+  clearing_gl_balance: string;
+  billed_not_received_value: string;
+  clearing_variance: string;
+  is_clearing_reconciled: boolean;
   advances_gl_balance: string;
   open_advances_balance: string;
   advances_variance: string;
@@ -1450,6 +2042,12 @@ export interface QuotationLineOut {
   discount_amount: string;
   line_subtotal: string;
   line_total: string;
+  entry: UnitEntry | null;
+  /** Lowest allowed price per typed unit; null without `costs:read`. */
+  min_price_snapshot: string | null;
+  min_price_overridden: boolean;
+  min_price_override_reason: string | null;
+  below_min_price: boolean;
 }
 
 export interface QuotationOut {
@@ -1461,6 +2059,7 @@ export interface QuotationOut {
   customer_name: string;
   location_id: string | null;
   location_code: string | null;
+  price_tier_id: string | null;
   quote_date: string;
   valid_until: string | null;
   status: QuotationStatus;
@@ -1496,9 +2095,20 @@ export interface SalesInvoiceLineOut {
   discount_amount: string;
   line_subtotal: string;
   line_total: string;
-  cogs_unit_cost: string;
-  cogs_total: string;
+  entry: UnitEntry | null;
+  /** Lowest allowed price per typed unit; null without `costs:read`. */
+  min_price_snapshot: string | null;
+  min_price_overridden: boolean;
+  min_price_override_reason: string | null;
+  below_min_price: boolean;
+  cogs_unit_cost: string | null;
+  cogs_total: string | null;
   serial_numbers: string[];
+  tracks_batches: boolean;
+  /** Sold; on a draft the chosen ones (none = the system chooses). */
+  batches: BatchQuantity[];
+  /** Can still come back. */
+  batches_returnable: BatchQuantity[];
 }
 
 export interface SalesInvoiceSummary {
@@ -1523,8 +2133,11 @@ export interface SalesInvoiceSummary {
   amount_paid: string;
   amount_credited: string;
   balance_due: string;
-  total_cogs: string;
+  total_cogs: string | null;
   credit_limit_overridden: boolean;
+  price_tier_id: string | null;
+  /** A draft that cannot be posted: a line is below its minimum price. */
+  below_min_price: boolean;
   journal_entry_id: string | null;
   created_at: string;
 }
@@ -1591,9 +2204,12 @@ export interface SalesReturnLineOut {
   quantity: string;
   return_unit_price: string;
   line_total: string;
-  cogs_unit_cost: string;
-  cogs_total: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
+  cogs_unit_cost: string | null;
+  cogs_total: string | null;
   serial_numbers: string[];
+  batches: BatchQuantity[];
 }
 
 export interface SalesReturnOut {
@@ -1610,8 +2226,8 @@ export interface SalesReturnOut {
   return_date: string;
   reason: string;
   total_amount: string;
-  total_cogs_restored: string;
-  total_shrinkage_loss: string;
+  total_cogs_restored: string | null;
+  total_shrinkage_loss: string | null;
   credit_applied_to_invoice: string;
   status: "posted" | "reversed";
   journal_entry_id: string | null;
@@ -1632,9 +2248,9 @@ export interface ReceivablesReconciliationOut {
   subledger_ar_balance: string;
   ar_variance: string;
   is_ar_reconciled: boolean;
-  sni_gl_balance: string;
-  uninvoiced_shipments_cogs: string;
-  sni_variance: string;
+  sni_gl_balance: string | null;
+  uninvoiced_shipments_cogs: string | null;
+  sni_variance: string | null;
   is_sni_reconciled: boolean;
 }
 
@@ -2017,8 +2633,8 @@ export interface SalesByCustomerRow {
   gross_sales: string;
   returns: string;
   net_sales: string;
-  cogs: string;
-  gross_profit: string;
+  cogs: string | null;
+  gross_profit: string | null;
   margin_percent: string | null;
 }
 
@@ -2032,8 +2648,8 @@ export interface SalesByItemRow {
   gross_sales: string;
   returns: string;
   net_sales: string;
-  cogs: string;
-  gross_profit: string;
+  cogs: string | null;
+  gross_profit: string | null;
   margin_percent: string | null;
 }
 
@@ -2118,4 +2734,120 @@ export interface FolderMonth {
   period: string;
   vendors: FolderParty[];
   clients: FolderParty[];
+}
+
+export interface PriceTier {
+  id: string;
+  code: string;
+  name: string;
+  name_bn: string | null;
+  is_system: boolean;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export type PriceSource = "branch" | "head_office";
+
+/** One unit of an item for the chosen price group, branch and day. */
+export interface PriceCell {
+  unit_code: string;
+  is_base_unit: boolean;
+  unit_factor: string;
+  is_active: boolean;
+  own_price: string | null;
+  min_price: string | null;
+  effective_from: string | null;
+  next_price: string | null;
+  next_from: string | null;
+  /** What a sale would use. */
+  price: string | null;
+  calculated: boolean;
+  source: PriceSource | null;
+  source_tier_id: string | null;
+  central_price: string | null;
+  /** The minimum a sale must reach, also when the field is blank. */
+  effective_min_price: string | null;
+}
+
+export interface PriceItem {
+  item_id: string;
+  sku: string;
+  name: string;
+  name_bn: string | null;
+  unit_of_measure: string;
+  price_locked: boolean;
+  branch_prices_locked: boolean;
+  units: PriceCell[];
+}
+
+/** A branch price below the head-office minimum. */
+export interface PriceConflict {
+  branch_code: string;
+  sku: string;
+  unit_code: string;
+  tier_code: string;
+  price: string;
+  central_min_price: string | null;
+}
+
+export interface PriceConflictList {
+  conflicts: PriceConflict[];
+  /** In branches the user cannot open. */
+  other_conflicts: number;
+}
+
+export interface PriceSaveResult extends PriceConflictList {
+  changed: number;
+  unchanged: number;
+}
+
+export interface PriceImportResult extends PriceSaveResult {
+  rows: number;
+  errors: { row: number; sku: string; message: string }[];
+  changes: {
+    row: number;
+    sku: string;
+    unit_code: string;
+    /** Pack size; null for the base unit. */
+    unit_factor: string | null;
+    base_unit: string;
+    tier_code: string;
+    branch_code: string | null;
+    effective_from: string;
+    old_price: string | null;
+    price: string | null;
+    old_min_price: string | null;
+    min_price: string | null;
+  }[];
+}
+
+export interface PriceHistoryRow {
+  id: string;
+  unit_code: string;
+  /** Pack size the price was made for; null for the base unit. */
+  unit_factor: string | null;
+  tier_id: string;
+  tier_name: string;
+  branch_id: string | null;
+  branch_code: string | null;
+  price: string | null;
+  min_price: string | null;
+  effective_from: string;
+  created_by_username: string | null;
+  updated_at: string;
+}
+
+export interface ResolvedPrice {
+  item_id: string;
+  unit_code: string;
+  is_base_unit: boolean;
+  unit_factor: string;
+  /** Null: no selling price, the user types one. */
+  price: string | null;
+  calculated: boolean;
+  source: PriceSource | null;
+  /** For whole packs. */
+  min_price: string | null;
+  /** Packs only: rate for the part of a pack in a quantity like 1.5. */
+  min_price_part: string | null;
 }

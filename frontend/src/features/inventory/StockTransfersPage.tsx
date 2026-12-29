@@ -6,7 +6,6 @@ import {
   Minus,
   PackageCheck,
   Plus,
-  QrCode,
   Repeat,
   Send,
   Trash2,
@@ -17,6 +16,9 @@ import { useMemo, useState } from "react";
 
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
+import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
+import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,9 +51,36 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
+import { chosenBody, chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
+import {
+  addScan,
+  exactBase,
+  exceeds,
+  lineScanProblem,
+  scannedQuantity,
+  scanProblem,
+  scanText,
+  useScan,
+  useWithScannedItems,
+  type ScanMessage,
+  type ScannedQuantity,
+} from "@/lib/scan";
+import {
+  baseQuantity,
+  entryUnit,
+  formatQuantity,
+  lineFields,
+  maxInUnit,
+  quantityInUnit,
+  quantityText,
+  stepQuantity,
+  type LineUnit,
+  unitKey,
+} from "@/lib/units";
 import type {
   Balance,
   BarcodeResolveResponse,
@@ -59,6 +88,7 @@ import type {
   Location,
   PaginatedResponse,
   SerialUnit,
+  StockTransferLineOut,
   StockTransferOut,
   TransferDestinationOut,
   TransferReconciliationOut,
@@ -67,13 +97,33 @@ import type {
 interface DraftTransferLine {
   item_id: string;
   quantity: string;
+  unit: LineUnit;
   serial_numbers: string[];
+  /** Null: the system chooses. */
+  batches: ChosenBatches;
 }
 
 interface ReceiveLineState {
   transfer_line_id: string;
   quantity_received: string;
+  unit: LineUnit;
   serial_numbers: string[];
+  /** Null: the system chooses. */
+  batches: ChosenBatches;
+}
+
+/** Everything still in transit, in the unit of the transfer when that is exact. */
+function allRemaining(line: StockTransferLineOut): { quantity_received: string; unit: LineUnit } {
+  const unit = entryUnit(line.entry);
+  const quantity = quantityInUnit(line.quantity_remaining, unit);
+  return quantity !== null && unit
+    ? { quantity_received: quantity, unit }
+    : { quantity_received: line.quantity_remaining, unit: null };
+}
+
+/** Expired goods are not available for sale, but they can be sent when their batch is chosen. */
+function canSend(balance: Balance | undefined): number {
+  return Number(balance?.quantity_available ?? 0) + Number(balance?.quantity_expired ?? 0);
 }
 
 function transferStatusBadge(
@@ -94,6 +144,7 @@ export function StockTransfersPage() {
   const queryClient = useQueryClient();
 
   const canTransfer = hasPermission("stock:transfer");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const canCloseShortfall = hasPermission("stock:transfer_shortfall");
 
   const [tab, setTab] = useState("all");
@@ -114,8 +165,6 @@ export function StockTransfersPage() {
   const [dispatchNow, setDispatchNow] = useState(false);
   const [draftLines, setDraftLines] = useState<DraftTransferLine[]>([]);
   const [pickerItemId, setPickerItemId] = useState("");
-  const [createScanInput, setCreateScanInput] = useState("");
-  const [createScanMsg, setCreateScanMsg] = useState<string | null>(null);
 
   // Receive modal state
   const [receiveTarget, setReceiveTarget] = useState<StockTransferOut | null>(null);
@@ -124,8 +173,6 @@ export function StockTransfersPage() {
   );
   const [receiveNotes, setReceiveNotes] = useState("");
   const [receiveLines, setReceiveLines] = useState<ReceiveLineState[]>([]);
-  const [receiveScanInput, setReceiveScanInput] = useState("");
-  const [receiveScanMsg, setReceiveScanMsg] = useState<string | null>(null);
 
   // Shortfall & Cancel modals
   const [shortfallTarget, setShortfallTarget] = useState<StockTransferOut | null>(null);
@@ -190,13 +237,14 @@ export function StockTransfersPage() {
     enabled: createOpen,
   });
 
-  const physicalItems = useMemo(
+  const listedItems = useMemo(
     () =>
       (itemsQuery.data?.items ?? []).filter(
         (i) => i.item_type !== "service" && !i.is_archived
       ),
     [itemsQuery.data?.items]
   );
+  const { items: physicalItems, remember } = useWithScannedItems(listedItems);
   const itemById = useMemo(
     () => new Map(physicalItems.map((i) => [i.id, i])),
     [physicalItems]
@@ -223,6 +271,11 @@ export function StockTransfersPage() {
     return map;
   }, [serialsQuery.data, effectiveSourceLocId]);
 
+  const receiveUnits = useItemUnits(
+    (receiveTarget?.lines ?? []).map((l) => l.item_id),
+    Boolean(receiveTarget)
+  );
+
   const invalidateTransferQueries = () => {
     queryClient.invalidateQueries({ queryKey: ["transfers"] });
     queryClient.invalidateQueries({ queryKey: ["balances"] });
@@ -233,76 +286,80 @@ export function StockTransfersPage() {
     queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
   };
 
-  const addDraftLine = (itemId: string, scannedSerial?: string) => {
-    const item = itemById.get(itemId);
-    const bal = srcBalanceByItem.get(itemId);
-    const avail = Number(bal?.quantity_available ?? "0");
-    if (!item || avail <= 0) {
-      setCreateScanMsg("Item has no available stock at the selected source warehouse.");
-      return;
+  const addDraftLine = (
+    item: ItemWithStock,
+    scanned: ScannedQuantity,
+    scannedSerial?: string
+  ): ScanMessage => {
+    const itemId = item.id;
+    if (item.item_type === "service") {
+      return { kind: "destructive", text: `${item.sku} is a service and has no stock.` };
     }
-
-    setDraftLines((prev) => {
-      const existing = prev.find((l) => l.item_id === itemId);
-      if (existing) {
-        if (scannedSerial) {
-          if (existing.serial_numbers.includes(scannedSerial)) return prev;
-          const nextSerials = [...existing.serial_numbers, scannedSerial];
-          const nextQty = Math.min(avail, Math.max(Number(existing.quantity) || 0, nextSerials.length));
-          return prev.map((l) =>
-            l.item_id === itemId
-              ? { ...l, quantity: String(nextQty), serial_numbers: nextSerials }
-              : l
-          );
-        }
-        const nextQty = Math.min(avail, (Number(existing.quantity) || 0) + 1);
-        return prev.map((l) =>
-          l.item_id === itemId ? { ...l, quantity: String(nextQty) } : l
-        );
-      }
-      return [
-        ...prev,
-        {
-          item_id: itemId,
-          quantity: "1",
-          serial_numbers: scannedSerial ? [scannedSerial] : [],
-        },
-      ];
-    });
+    if (!srcBalancesQuery.data) {
+      return { kind: "destructive", text: `${item.sku}: stock is still loading, scan again.` };
+    }
+    const avail = String(canSend(srcBalanceByItem.get(itemId)));
+    if (Number(avail) <= 0) {
+      return {
+        kind: "destructive",
+        text: `${item.sku} has no available stock at the source warehouse.`,
+      };
+    }
+    const existing = draftLines.find((l) => l.item_id === itemId);
+    if (scannedSerial && existing?.serial_numbers.includes(scannedSerial)) {
+      return { kind: "destructive", text: `Serial ${scannedSerial} is already on this transfer.` };
+    }
+    const serials = [...(existing?.serial_numbers ?? []), ...(scannedSerial ? [scannedSerial] : [])];
+    const current = { quantity: existing?.quantity ?? "0", unit: existing?.unit ?? null };
+    let next: ScannedQuantity | null = existing ? addScan(current, scanned) : scanned;
+    if (scannedSerial) {
+      // The line may already count units whose serials are not chosen yet.
+      const counted = baseQuantity(current.quantity, current.unit);
+      next = { quantity: String(Math.max(counted, serials.length)), unit: null };
+    }
+    if (!next) {
+      return { kind: "destructive", text: `Check the quantity of ${item.sku} first.` };
+    }
+    if (exceeds(next, avail)) {
+      return {
+        kind: "destructive",
+        text: `${item.sku}: not added. Only ${formatNumber(avail)} ${item.unit_of_measure} available at the source.`,
+      };
+    }
+    const sameUnit = unitKey(existing?.unit ?? null) === unitKey(next.unit);
+    const line = {
+      item_id: itemId,
+      ...next,
+      serial_numbers: serials,
+      batches: existing && sameUnit ? existing.batches : null,
+    };
+    setDraftLines((prev) =>
+      existing ? prev.map((l) => (l.item_id === itemId ? line : l)) : [...prev, line]
+    );
+    return {
+      kind: "success",
+      text: `${item.sku}: ${scannedSerial ? `serial ${scannedSerial}` : scanText(scanned, item)}`,
+    };
   };
 
-  const handleCreateScan = async (raw: string) => {
-    const code = raw.trim();
-    if (!code) return;
-    setCreateScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setCreateScanMsg(`Barcode '${code}' was not found.`);
-        return;
-      }
-      if (res.entity_type === "serial_unit" && res.serial) {
-        if (
-          res.serial.status !== "in_stock" ||
-          res.serial.current_location_id !== effectiveSourceLocId
-        ) {
-          setCreateScanMsg(
-            `Serial ${res.serial.serial_number} is not available at the source warehouse.`
-          );
-          return;
-        }
-        addDraftLine(res.item.id, res.serial.serial_number);
-      } else {
-        addDraftLine(res.item.id);
-      }
-      setCreateScanInput("");
-    } catch (err) {
-      setCreateScanMsg(err instanceof Error ? err.message : "Scan failed");
+  const onCreateScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
+    const problem = lineScanProblem(res, code);
+    if (problem || !res.item) {
+      return { kind: "destructive", text: problem ?? `${code} is not an item` };
     }
+    if (
+      res.serial &&
+      (res.serial.status !== "in_stock" || res.serial.current_location_id !== effectiveSourceLocId)
+    ) {
+      return {
+        kind: "destructive",
+        text: `Serial ${res.serial.serial_number} is not available at the source warehouse.`,
+      };
+    }
+    remember(res.item);
+    return addDraftLine(res.item, scannedQuantity(res), res.serial?.serial_number);
   };
+  const createScan = useScan({ onScan: onCreateScan, isSaving: () => createMut.isPending });
 
   const createMut = useMutation<StockTransferOut, ApiError>({
     mutationFn: () =>
@@ -316,8 +373,9 @@ export function StockTransfersPage() {
           dispatch_immediately: dispatchNow,
           lines: draftLines.map((l) => ({
             item_id: l.item_id,
-            quantity: l.quantity,
+            ...lineFields(l, { quantity: "quantity", price: "unit_price" }),
             serial_numbers: l.serial_numbers,
+            batches: chosenBody(l.batches),
           })),
         }),
       }),
@@ -350,8 +408,7 @@ export function StockTransfersPage() {
 
   const openReceiveModal = (tr: StockTransferOut) => {
     setModalError(null);
-    setReceiveScanInput("");
-    setReceiveScanMsg(null);
+    receiveScan.reset();
     setReceiveNotes("");
     setReceiveDate(new Date().toISOString().slice(0, 10));
     setReceiveTarget(tr);
@@ -360,72 +417,78 @@ export function StockTransfersPage() {
         .filter((l) => Number(l.quantity_remaining) > 0)
         .map((l) => ({
           transfer_line_id: l.id,
-          quantity_received: l.is_serialized ? "0" : l.quantity_remaining,
+          ...(l.is_serialized ? { quantity_received: "0", unit: null } : allRemaining(l)),
           serial_numbers: [],
+          batches: null,
         }))
     );
   };
 
-  const handleReceiveScan = async (raw: string) => {
-    const code = raw.trim();
-    if (!code || !receiveTarget) return;
-    setReceiveScanMsg(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-      if (res.status !== "matched" || !res.item) {
-        setReceiveScanMsg(`Barcode '${code}' was not found.`);
-        return;
-      }
-      const trLine = receiveTarget.lines.find((l) => l.item_id === res.item?.id);
-      if (!trLine || Number(trLine.quantity_remaining) <= 0) {
-        setReceiveScanMsg(`Item '${res.item.sku}' has no remaining units on this transfer.`);
-        return;
-      }
-      const maxRem = Number(trLine.quantity_remaining);
-
-      if (res.entity_type === "serial_unit" && res.serial) {
-        const sn = res.serial.serial_number;
-        const alreadyDone = new Set([
-          ...trLine.received_serials,
-          ...trLine.shortfall_serials,
-        ]);
-        if (!trLine.dispatched_serials.includes(sn) || alreadyDone.has(sn)) {
-          setReceiveScanMsg(`Serial '${sn}' is not waiting for receipt on this transfer.`);
-          return;
-        }
-        setReceiveLines((prev) =>
-          prev.map((rl) => {
-            if (rl.transfer_line_id !== trLine.id || rl.serial_numbers.includes(sn)) {
-              return rl;
-            }
-            const nextSerials = [...rl.serial_numbers, sn];
-            return {
-              ...rl,
-              serial_numbers: nextSerials,
-              quantity_received: String(Math.min(maxRem, nextSerials.length)),
-            };
-          })
-        );
-        setReceiveScanMsg(`Scanned in-transit serial ${sn} ready to receive.`);
-      } else {
-        setReceiveLines((prev) =>
-          prev.map((rl) => {
-            if (rl.transfer_line_id !== trLine.id) return rl;
-            const curr = Number(rl.quantity_received) || 0;
-            if (curr >= maxRem) return rl;
-            return { ...rl, quantity_received: String(Math.min(maxRem, curr + 1)) };
-          })
-        );
-        setReceiveScanMsg(`Incremented receipt quantity for ${res.item.sku} (+1).`);
-      }
-      setReceiveScanInput("");
-    } catch (err) {
-      setReceiveScanMsg(err instanceof Error ? err.message : "Scan failed");
+  const onReceiveScan = (res: BarcodeResolveResponse, code: string): ScanMessage | void => {
+    if (!receiveTarget) return;
+    const problem = scanProblem(res, code);
+    const item = res.item;
+    if (problem || !item) return { kind: "destructive", text: problem ?? `${code} is not an item` };
+    const trLine = receiveTarget.lines.find((l) => l.item_id === item.id);
+    const row = receiveLines.find((l) => l.transfer_line_id === trLine?.id);
+    if (!trLine || !row) {
+      return { kind: "destructive", text: `${item.sku} has nothing left to receive on this transfer.` };
     }
+    const update = (next: ScannedQuantity, serials = row.serial_numbers) =>
+      setReceiveLines((prev) =>
+        prev.map((rl) =>
+          rl.transfer_line_id === trLine.id
+            ? {
+                ...rl,
+                quantity_received: next.quantity,
+                unit: next.unit,
+                serial_numbers: serials,
+                batches: unitKey(rl.unit) === unitKey(next.unit) ? rl.batches : null,
+              }
+            : rl
+        )
+      );
+
+    if (res.serial) {
+      const sn = res.serial.serial_number;
+      const done = [...trLine.received_serials, ...trLine.shortfall_serials, ...row.serial_numbers];
+      if (!trLine.dispatched_serials.includes(sn) || done.includes(sn)) {
+        return {
+          kind: "destructive",
+          text: `Serial ${sn} is not waiting for receipt on this transfer.`,
+        };
+      }
+      const serials = [...row.serial_numbers, sn];
+      update({ quantity: String(serials.length), unit: null }, serials);
+      return { kind: "success", text: `${item.sku}: serial ${sn}` };
+    }
+
+    const scanned = scannedQuantity(res);
+    const sentUnit = entryUnit(trLine.entry);
+    if (res.unit && !res.unit.is_active && unitKey(sentUnit) !== unitKey(scanned.unit)) {
+      return { kind: "destructive", text: res.message ?? "This unit is switched off" };
+    }
+    const next = addScan({ quantity: row.quantity_received, unit: row.unit }, scanned);
+    if (!next) return { kind: "destructive", text: `Check the quantity of ${item.sku} first.` };
+    const base = trLine.unit_of_measure;
+    if (exceeds(next, trLine.quantity_remaining)) {
+      return {
+        kind: "destructive",
+        text: `${item.sku}: not added. ${formatNumber(trLine.quantity_remaining)} ${base} are on the way, ${baseQuantity(
+          row.quantity_received,
+          row.unit
+        )} ${base} are entered. Set the quantity to 0 to count by scanning.`,
+      };
+    }
+    update(next);
+    return {
+      kind: "success",
+      text: `${item.sku}: ${scanText(scanned, item)}. Receiving ${
+        exactBase(next) ?? next.quantity
+      } of ${formatNumber(trLine.quantity_remaining)} ${base}.`,
+    };
   };
+  const receiveScan = useScan({ onScan: onReceiveScan, isSaving: () => receiveMut.isPending });
 
   const receiveMut = useMutation<StockTransferOut, ApiError>({
     mutationFn: () => {
@@ -441,7 +504,15 @@ export function StockTransfersPage() {
         body: JSON.stringify({
           received_date: receiveDate || null,
           notes: receiveNotes.trim() || null,
-          lines: activeLines,
+          lines: activeLines.map((l) => ({
+            transfer_line_id: l.transfer_line_id,
+            ...lineFields(
+              { unit: l.unit, quantity: l.quantity_received },
+              { quantity: "quantity_received", price: "unit_price" }
+            ),
+            serial_numbers: l.serial_numbers,
+            batches: chosenBody(l.batches),
+          })),
         }),
       });
     },
@@ -546,7 +617,7 @@ export function StockTransfersPage() {
   const stockedPickerItems = physicalItems.filter((it) => {
     if (selectedCreateItemIds.has(it.id)) return false;
     const bal = srcBalanceByItem.get(it.id);
-    return bal && Number(bal.quantity_available) > 0;
+    return canSend(bal) > 0;
   });
 
   return (
@@ -562,7 +633,7 @@ export function StockTransfersPage() {
           <Button
             onClick={() => {
               setModalError(null);
-              setCreateScanMsg(null);
+              createScan.reset();
               setDraftLines([]);
               setTransferNotes("");
               setDispatchNow(false);
@@ -583,7 +654,7 @@ export function StockTransfersPage() {
             <CardTitle className="font-mono text-2xl">{openTransitCount}</CardTitle>
           </CardHeader>
         </Card>
-        {canViewAllBranches && (
+        {canViewAllBranches && canSeeCosts && (
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>1210 In-Transit GL Balance</CardDescription>
@@ -610,21 +681,21 @@ export function StockTransfersPage() {
                 </Badge>
               ) : (
                 <Badge variant="destructive" className="text-xs">
-                  Variance: {formatCurrency(recon?.gl_variance ?? "0", symbol)}
+                  Variance: {formatCurrency(recon?.gl_variance, symbol)}
                 </Badge>
               )}
             </CardTitle>
-            {recon && (
+            {recon && canSeeCosts && (
               <p className="pt-1 text-xs text-muted-foreground">
                 Inter-branch clearing (1495) total:{" "}
                 <span className="font-mono">
                   {formatCurrency(recon.interbranch_clearing_total, symbol)}
                 </span>
-                {Object.entries(recon.interbranch_clearing_by_branch).length > 0 && (
+                {Object.entries(recon.interbranch_clearing_by_branch ?? {}).length > 0 && (
                   <>
                     {" "}
                     (
-                    {Object.entries(recon.interbranch_clearing_by_branch)
+                    {Object.entries(recon.interbranch_clearing_by_branch ?? {})
                       .map(
                         ([branchId, amount]) =>
                           `${branches.find((b) => b.id === branchId)?.code ?? "?"} ${formatCurrency(amount, symbol)}`
@@ -790,8 +861,12 @@ export function StockTransfersPage() {
                           <TableHead className="text-right">Received</TableHead>
                           <TableHead className="text-right">Shortfall</TableHead>
                           <TableHead className="text-right">Remaining In-Transit</TableHead>
-                          <TableHead className="text-right">Source WAC</TableHead>
-                          <TableHead className="text-right">Dispatched Value</TableHead>
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Source WAC</TableHead>
+                          )}
+                          {canSeeCosts && (
+                            <TableHead className="text-right">Dispatched Value</TableHead>
+                          )}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -809,11 +884,30 @@ export function StockTransfersPage() {
                                   S/Ns: {ln.dispatched_serials.join(", ")}
                                 </div>
                               )}
+                              <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
+                              {tr.status !== "draft" && tr.status !== "received" && (
+                                <BatchSummary
+                                  label={
+                                    tr.status === "shortfall_closed" ? "Lost" : "Still on the way"
+                                  }
+                                  batches={ln.batches_remaining}
+                                  unit={ln.unit_of_measure}
+                                />
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs">
-                              {tr.status === "draft"
-                                ? `${formatNumber(ln.quantity_requested)} ${ln.unit_of_measure}`
-                                : `${formatNumber(ln.quantity_dispatched)} ${ln.unit_of_measure}`}
+                              {formatQuantity(
+                                tr.status === "draft"
+                                  ? ln.quantity_requested
+                                  : ln.quantity_dispatched,
+                                ln.unit_of_measure,
+                                // The entry is the requested quantity.
+                                tr.status === "draft" ||
+                                  Number(ln.quantity_dispatched) === Number(ln.quantity_requested)
+                                  ? ln.entry
+                                  : null,
+                                true
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs text-emerald-700">
                               {formatNumber(ln.quantity_received)}
@@ -824,12 +918,16 @@ export function StockTransfersPage() {
                             <TableCell className="text-right font-mono text-xs font-semibold">
                               {formatNumber(ln.quantity_remaining)}
                             </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
-                              {formatCurrency(ln.unit_cost, symbol)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs">
-                              {formatCurrency(ln.line_dispatched_value, symbol)}
-                            </TableCell>
+                            {canSeeCosts && (
+                              <TableCell className="text-right font-mono text-xs">
+                                {formatCurrency(ln.unit_cost, symbol)}
+                              </TableCell>
+                            )}
+                            {canSeeCosts && (
+                              <TableCell className="text-right font-mono text-xs">
+                                {formatCurrency(ln.line_dispatched_value, symbol)}
+                              </TableCell>
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>
@@ -853,7 +951,7 @@ export function StockTransfersPage() {
                               {rec.lines
                                 .map(
                                   (rl) =>
-                                    `${rl.item_sku} × ${formatNumber(rl.quantity_received)}`
+                                    `${rl.item_sku} × ${formatQuantity(rl.quantity_received, rl.unit_of_measure, rl.entry)}`
                                 )
                                 .join(", ")}
                             </span>
@@ -926,30 +1024,7 @@ export function StockTransfersPage() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <div className="flex flex-1 min-w-[230px] gap-2">
-                <div className="relative flex-1">
-                  <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    className="pl-8 font-mono text-xs"
-                    placeholder="Scan item barcode or source serial..."
-                    value={createScanInput}
-                    onChange={(e) => setCreateScanInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void handleCreateScan(createScanInput);
-                      }
-                    }}
-                  />
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleCreateScan(createScanInput)}
-                >
-                  Scan Add
-                </Button>
-              </div>
+              <ScanBox scan={createScan} label="Scan an item barcode or a serial at the source" />
 
               <div className="flex flex-1 min-w-[260px] gap-2">
                 <Select
@@ -958,7 +1033,7 @@ export function StockTransfersPage() {
                 >
                   <option value="">Select stocked item at source...</option>
                   {stockedPickerItems.map((it) => {
-                    const avail = srcBalanceByItem.get(it.id)?.quantity_available ?? "0";
+                    const avail = String(canSend(srcBalanceByItem.get(it.id)));
                     return (
                       <option key={it.id} value={it.id}>
                         {it.sku} — {it.name} (Avail: {formatNumber(avail)})
@@ -971,8 +1046,9 @@ export function StockTransfersPage() {
                   variant="outline"
                   disabled={!pickerItemId}
                   onClick={() => {
-                    if (!pickerItemId) return;
-                    addDraftLine(pickerItemId);
+                    const picked = itemById.get(pickerItemId);
+                    if (!picked) return;
+                    createScan.notify(addDraftLine(picked, { quantity: "1", unit: null }));
                     setPickerItemId("");
                   }}
                 >
@@ -982,7 +1058,7 @@ export function StockTransfersPage() {
               </div>
             </div>
 
-            {createScanMsg && <Alert variant="destructive">{createScanMsg}</Alert>}
+            <ScanNotice scan={createScan} />
 
             <div className="overflow-x-auto rounded-md border">
               <Table>
@@ -991,7 +1067,9 @@ export function StockTransfersPage() {
                     <TableHead>Item</TableHead>
                     <TableHead className="text-right">Avail at Source</TableHead>
                     <TableHead className="w-40 text-center">Transfer Qty (+/-)</TableHead>
-                    <TableHead className="text-right">Source WAC</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">Source WAC</TableHead>
+                    )}
                     <TableHead>Serial Numbers</TableHead>
                     <TableHead className="w-10" />
                   </TableRow>
@@ -1000,7 +1078,7 @@ export function StockTransfersPage() {
                   {draftLines.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={6}
+                        colSpan={canSeeCosts ? 6 : 5}
                         className="py-6 text-center text-sm text-muted-foreground"
                       >
                         Scan or add items above to build the transfer manifest.
@@ -1011,7 +1089,7 @@ export function StockTransfersPage() {
                       const item = itemById.get(line.item_id);
                       if (!item) return null;
                       const bal = srcBalanceByItem.get(line.item_id);
-                      const avail = Number(bal?.quantity_available ?? "0");
+                      const avail = canSend(bal);
                       const unitCost = Number(bal?.unit_cost ?? item.unit_cost ?? "0");
                       const qtyNum = Number(line.quantity) || 0;
                       const availSerials =
@@ -1024,6 +1102,25 @@ export function StockTransfersPage() {
                               {item.sku}
                             </div>
                             <div className="text-xs">{item.name}</div>
+                            {tracksBatches(item) && (
+                              <StockBatchChooser
+                                itemId={item.id}
+                                locationId={effectiveSourceLocId}
+                                expired="show"
+                                automatic="Batch: earliest expiry first, without expired goods"
+                                chosen={line.batches}
+                                onChange={(batches) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((l) =>
+                                      l.item_id === line.item_id ? { ...l, batches } : l
+                                    )
+                                  )
+                                }
+                                quantity={line.quantity}
+                                unit={line.unit}
+                                baseUnit={item.unit_of_measure}
+                              />
+                            )}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs">
                             {formatNumber(String(avail))} {item.unit_of_measure}
@@ -1036,14 +1133,18 @@ export function StockTransfersPage() {
                                 size="icon"
                                 className="h-8 w-8"
                                 onClick={() => {
-                                  const next = Math.max(1, qtyNum - 1);
+                                  const next = stepQuantity(line.quantity, -1n);
+                                  if (!next) return;
                                   setDraftLines((prev) =>
                                     prev.map((l) =>
                                       l.item_id === line.item_id
                                         ? {
                                             ...l,
-                                            quantity: String(next),
-                                            serial_numbers: l.serial_numbers.slice(0, next),
+                                            quantity: next,
+                                            serial_numbers: l.serial_numbers.slice(
+                                              0,
+                                              Number(next)
+                                            ),
                                           }
                                         : l
                                     )
@@ -1055,9 +1156,9 @@ export function StockTransfersPage() {
                               <Input
                                 type="number"
                                 min="1"
-                                max={avail}
+                                max={maxInUnit(avail, line.unit)}
                                 step={
-                                  item.is_serialized || item.unit_of_measure === "pcs"
+                                  !line.unit && (item.is_serialized || item.whole_units_only)
                                     ? "1"
                                     : "any"
                                 }
@@ -1080,11 +1181,11 @@ export function StockTransfersPage() {
                                 size="icon"
                                 className="h-8 w-8"
                                 onClick={() => {
-                                  const next = Math.min(avail, qtyNum + 1);
+                                  const next = Math.min(maxInUnit(avail, line.unit), qtyNum + 1);
                                   setDraftLines((prev) =>
                                     prev.map((l) =>
                                       l.item_id === line.item_id
-                                        ? { ...l, quantity: String(next) }
+                                        ? { ...l, quantity: quantityText(next) }
                                         : l
                                     )
                                   );
@@ -1093,10 +1194,25 @@ export function StockTransfersPage() {
                                 <Plus className="h-3.5 w-3.5" />
                               </Button>
                             </div>
+                            <UnitPicker
+                              units={item.units}
+                              baseUnit={item.unit_of_measure}
+                              value={line.unit}
+                              quantity={line.quantity}
+                              onChange={(unit) =>
+                                setDraftLines((prev) =>
+                                  prev.map((l) =>
+                                    l.item_id === line.item_id ? { ...l, unit, batches: null } : l
+                                  )
+                                )
+                              }
+                            />
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs">
-                            {formatCurrency(String(unitCost), symbol)}
-                          </TableCell>
+                          {canSeeCosts && (
+                            <TableCell className="text-right font-mono text-xs">
+                              {formatCurrency(String(unitCost), symbol)}
+                            </TableCell>
+                          )}
                           <TableCell className="min-w-[200px]">
                             {!item.is_serialized ? (
                               <span className="text-xs text-muted-foreground">Bulk</span>
@@ -1125,10 +1241,9 @@ export function StockTransfersPage() {
                                             return {
                                               ...l,
                                               serial_numbers: nextSns,
-                                              quantity:
-                                                nextSns.length > 0
-                                                  ? String(nextSns.length)
-                                                  : l.quantity,
+                                              ...(nextSns.length > 0
+                                                ? { quantity: String(nextSns.length), unit: null }
+                                                : {}),
                                             };
                                           })
                                         )
@@ -1196,6 +1311,8 @@ export function StockTransfersPage() {
                 !effectiveDestLocId ||
                 effectiveSourceLocId === effectiveDestLocId ||
                 draftLines.length === 0 ||
+                draftLines.some((l) => chosenProblem(l.batches, l.quantity) !== null) ||
+                createScan.busy ||
                 createMut.isPending
               }
               onClick={() => createMut.mutate()}
@@ -1239,33 +1356,10 @@ export function StockTransfersPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Scan Arriving Barcode / Serial</Label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <QrCode className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                      <Input
-                        className="pl-8 font-mono text-xs"
-                        placeholder="Scan arriving SKU or serial..."
-                        value={receiveScanInput}
-                        onChange={(e) => setReceiveScanInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleReceiveScan(receiveScanInput);
-                          }
-                        }}
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => void handleReceiveScan(receiveScanInput)}
-                    >
-                      Scan
-                    </Button>
-                  </div>
+                  <ScanBox scan={receiveScan} label="Scan an arriving barcode or serial" />
                 </div>
               </div>
-              {receiveScanMsg && <Alert variant="default">{receiveScanMsg}</Alert>}
+              <ScanNotice scan={receiveScan} />
 
               <div className="overflow-x-auto rounded-md border">
                 <Table>
@@ -1286,7 +1380,10 @@ export function StockTransfersPage() {
                           (rl) => rl.transfer_line_id === trLine.id
                         );
                         const qtyVal = Number(state?.quantity_received ?? "0") || 0;
-                        const maxRem = Number(trLine.quantity_remaining);
+                        const maxRem = maxInUnit(
+                          trLine.quantity_remaining,
+                          state?.unit ?? null
+                        );
                         const doneSet = new Set([
                           ...trLine.received_serials,
                           ...trLine.shortfall_serials,
@@ -1302,6 +1399,27 @@ export function StockTransfersPage() {
                                 {trLine.item_sku}
                               </div>
                               <div className="text-xs">{trLine.item_name}</div>
+                              {state && trLine.batches_remaining.length > 0 && qtyVal > 0 && (
+                                <BatchChooser
+                                  options={trLine.batches_remaining}
+                                  automatic={
+                                    trLine.batches_remaining.length === 1
+                                      ? `Batch: ${trLine.batches_remaining[0].batch_no}`
+                                      : "Batch: as sent, earliest expiry first"
+                                  }
+                                  chosen={state.batches}
+                                  onChange={(batches) =>
+                                    setReceiveLines((prev) =>
+                                      prev.map((rl) =>
+                                        rl.transfer_line_id === trLine.id ? { ...rl, batches } : rl
+                                      )
+                                    )
+                                  }
+                                  quantity={state.quantity_received}
+                                  unit={state.unit}
+                                  baseUnit={trLine.unit_of_measure}
+                                />
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs">
                               {formatNumber(trLine.quantity_remaining)}{" "}
@@ -1321,7 +1439,7 @@ export function StockTransfersPage() {
                                         rl.transfer_line_id === trLine.id
                                           ? {
                                               ...rl,
-                                              quantity_received: String(next),
+                                              quantity_received: quantityText(next),
                                               serial_numbers: rl.serial_numbers.slice(
                                                 0,
                                                 next
@@ -1361,7 +1479,7 @@ export function StockTransfersPage() {
                                     setReceiveLines((prev) =>
                                       prev.map((rl) =>
                                         rl.transfer_line_id === trLine.id
-                                          ? { ...rl, quantity_received: String(next) }
+                                          ? { ...rl, quantity_received: quantityText(next) }
                                           : rl
                                       )
                                     );
@@ -1370,6 +1488,21 @@ export function StockTransfersPage() {
                                   <Plus className="h-3.5 w-3.5" />
                                 </Button>
                               </div>
+                              <UnitPicker
+                                units={receiveUnits.get(trLine.item_id)}
+                                baseUnit={trLine.unit_of_measure}
+                                value={state?.unit ?? null}
+                                quantity={state?.quantity_received ?? "0"}
+                                onChange={(unit) =>
+                                  setReceiveLines((prev) =>
+                                    prev.map((rl) =>
+                                      rl.transfer_line_id === trLine.id
+                                        ? { ...rl, unit, batches: null }
+                                        : rl
+                                    )
+                                  )
+                                }
+                              />
                             </TableCell>
                             <TableCell className="min-w-[200px]">
                               {!trLine.is_serialized ? (
@@ -1396,8 +1529,12 @@ export function StockTransfersPage() {
                                               return {
                                                 ...rl,
                                                 serial_numbers: nextSns,
+                                                unit: null,
                                                 quantity_received: String(
-                                                  Math.min(maxRem, nextSns.length)
+                                                  Math.min(
+                                                    Number(trLine.quantity_remaining),
+                                                    nextSns.length
+                                                  )
                                                 ),
                                               };
                                             })
@@ -1428,7 +1565,7 @@ export function StockTransfersPage() {
                                       rl.transfer_line_id === trLine.id
                                         ? {
                                             ...rl,
-                                            quantity_received: trLine.quantity_remaining,
+                                            ...allRemaining(trLine),
                                             serial_numbers: trLine.is_serialized
                                               ? eligibleSerials
                                               : [],
@@ -1463,7 +1600,11 @@ export function StockTransfersPage() {
               Cancel
             </Button>
             <Button
-              disabled={receiveMut.isPending}
+              disabled={
+                receiveScan.busy ||
+                receiveMut.isPending ||
+                receiveLines.some((l) => chosenProblem(l.batches, l.quantity_received) !== null)
+              }
               onClick={() => receiveMut.mutate()}
             >
               <CheckCircle2 className="h-4 w-4" />

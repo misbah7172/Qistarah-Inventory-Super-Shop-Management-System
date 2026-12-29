@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.domain.enums import StockTransferStatus
 from app.models.auth import User
@@ -30,7 +31,7 @@ from app.services.transfer_service import (
     reconcile_transfers,
 )
 
-router = APIRouter(prefix="/transfers", tags=["transfers"])
+router = APIRouter(prefix="/transfers", tags=["transfers"], route_class=cost_redacting_route())
 
 
 @router.get("/reconcile", response_model=TransferReconciliationOut)

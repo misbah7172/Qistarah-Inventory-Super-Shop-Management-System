@@ -12,9 +12,8 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
-from app.core.config import get_settings
+from app.api.uploads import read_upload
 from app.core.database import get_db
-from app.core.exceptions import ValidationDomainError
 from app.domain.enums import AttachmentEntityType, AttachmentPartyType
 from app.models.auth import User
 from app.schemas.attachments import AttachmentOut, FolderMonthOut
@@ -88,18 +87,12 @@ def upload_document_attachment_endpoint(
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> AttachmentOut:
-    limit = get_settings().attachment_max_upload_mb * 1024 * 1024
-    data = file.file.read(limit + 1)
-    if len(data) > limit:
-        raise ValidationDomainError(
-            f"File is larger than {get_settings().attachment_max_upload_mb} MB"
-        )
     return upload_attachment(
         db,
         entity_type=entity_type,
         entity_id=entity_id,
         filename=file.filename or "upload",
-        data=data,
+        data=read_upload(file),
         actor_id=current_user.id,
         actor_role=current_user.role,
         scope=scope,

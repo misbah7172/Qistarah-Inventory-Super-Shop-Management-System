@@ -24,6 +24,7 @@ from app.domain.enums import PurchaseOrderStatus
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.shipment import Recipient
+from app.models.unit_entry import EnteredCost, entry_checks
 
 
 def utcnow() -> datetime:
@@ -96,7 +97,7 @@ class PurchaseOrder(Base):
     )
 
 
-class PurchaseOrderItem(Base):
+class PurchaseOrderItem(EnteredCost, Base):
     """Line item ordered on a Purchase Order."""
 
     __tablename__ = "purchase_order_items"
@@ -107,6 +108,8 @@ class PurchaseOrderItem(Base):
         CheckConstraint("quantity_billed >= 0", name="non_negative_po_qty_billed"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_po_qty_returned"),
         CheckConstraint("unit_cost >= 0", name="non_negative_po_unit_cost"),
+        CheckConstraint("line_total >= 0", name="non_negative_po_line_total"),
+        *entry_checks("quantity_ordered", "entered_unit_cost"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -135,6 +138,9 @@ class PurchaseOrderItem(Base):
     unit_cost: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
+    # Money of the whole line, as ordered. Never rebuild it from quantity_ordered * unit_cost:
+    # the cost of one piece of a carton is rounded.
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     purchase_order: Mapped[PurchaseOrder] = relationship(back_populates="items")
@@ -192,13 +198,14 @@ class PurchaseOrderReceipt(Base):
     )
 
 
-class PurchaseOrderReceiptLine(Base):
+class PurchaseOrderReceiptLine(EnteredCost, Base):
     """Individual item line received inside a PurchaseOrderReceipt."""
 
     __tablename__ = "purchase_order_receipt_lines"
     __table_args__ = (
         CheckConstraint("quantity_billed >= 0", name="non_negative_po_receipt_qty_billed"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_po_receipt_qty_returned"),
+        *entry_checks("quantity_received", "entered_unit_cost"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

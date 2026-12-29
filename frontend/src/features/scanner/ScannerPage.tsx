@@ -8,7 +8,6 @@ import {
   Plus,
   Printer,
   QrCode,
-  Search,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -25,7 +24,6 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import {
@@ -36,7 +34,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { useAuth } from "@/features/auth/useAuth";
+import { COSTS_PERMISSION } from "@/lib/costs";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
 import { ItemFormModal } from "@/features/items/ItemFormModal";
 import {
@@ -50,6 +50,8 @@ import {
   type PrintableLabelItem,
 } from "@/features/scanner/LabelPrintDialog";
 import { apiRequest } from "@/lib/api";
+import { useCanReceive } from "@/lib/batches";
+import { scannedQuantity, scanText, useScan } from "@/lib/scan";
 import { useCurrency } from "@/lib/currency";
 import {
   buildItemQrPayload,
@@ -114,9 +116,7 @@ export function ScannerPage() {
   const queryClient = useQueryClient();
   const scanInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [scanInput, setScanInput] = useState("");
   const [result, setResult] = useState<BarcodeResolveResponse | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
   const [scanSuccess, setScanSuccess] = useState<string | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -144,6 +144,12 @@ export function ScannerPage() {
   });
 
   const activeItem = itemDetailQuery.data ?? result?.item ?? null;
+  // Without items:read a scan gives only name, SKU, unit and price.
+  const hasDetails = activeItem?.stock_status !== undefined;
+  const scanned = result?.status === "matched" && result.item ? scannedQuantity(result) : null;
+  const scannedUnitId = scanned?.unit
+    ? (activeItem?.units.find((u) => u.unit_code === scanned.unit?.unit_code)?.id ?? null)
+    : null;
 
   const balancesQuery = useQuery({
     queryKey: ["balances", "scanner", matchedItemId],
@@ -152,9 +158,10 @@ export function ScannerPage() {
   });
 
   const canReadBoms = hasPermission("boms:read");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const isServiceItem = activeItem?.item_type === "service";
   const supportsBom = Boolean(
-    activeItem && activeItem.item_type !== "component" && activeItem.item_type !== "service"
+    activeItem && !["goods", "component", "service"].includes(activeItem.item_type)
   );
 
   const activeBomsQuery = useQuery({
@@ -192,35 +199,31 @@ export function ScannerPage() {
 
   const canWriteItems = hasPermission("items:write");
   const canWriteBarcodes = hasPermission("barcodes:write");
-  const canReceive = hasPermission("stock:receive");
+  const canReceive = useCanReceive();
   const canReprint = hasPermission("labels:reprint");
 
-  const resolveCode = async (rawCode: string, autoPopup = true) => {
-    const clean = rawCode.trim();
-    if (!clean) return;
-    setScanError(null);
-    setScanSuccess(null);
-    try {
-      const res = await apiRequest<BarcodeResolveResponse>("/barcodes/resolve", {
-        method: "POST",
-        body: JSON.stringify({ code: clean }),
-      });
+  // Codes looked up again after a save: these must not open the item form.
+  const quietCodes = useRef(new Set<string>());
+  const scan = useScan({
+    onScan: (res, code) => {
       setResult(res);
-      setScanInput("");
-      if (autoPopup && res.status === "unknown" && canWriteItems) {
-        setEditingItem(null);
-        setQrPrefill(parseQrItemPayload(clean));
-        setItemModalOpen(true);
-      } else {
+      const quiet = quietCodes.current.delete(code);
+      if (!quiet) setScanSuccess(null);
+      if (quiet || res.status !== "unknown" || !canWriteItems) {
         setTimeout(() => scanInputRef.current?.focus(), 50);
+        return;
       }
-    } catch (err) {
-      setScanError(err instanceof Error ? err.message : "Failed to resolve barcode");
-    }
-  };
+      setEditingItem(null);
+      setQrPrefill(parseQrItemPayload(code));
+      setItemModalOpen(true);
+    },
+  });
+  const { submit: submitScan, setValue: setScanInput } = scan;
 
-  const resolveCodeRef = useRef(resolveCode);
-  resolveCodeRef.current = resolveCode;
+  const lookUpQuietly = (code: string) => {
+    quietCodes.current.add(code.trim());
+    submitScan(code);
+  };
 
   const linkBarcodeMut = useMutation<unknown, Error>({
     mutationFn: () =>
@@ -228,7 +231,6 @@ export function ScannerPage() {
         method: "POST",
         body: JSON.stringify({
           barcode_value: result?.barcode_value,
-          symbology: "CODE128",
           entity_type: "item",
           item_id: linkItemId,
         }),
@@ -236,7 +238,7 @@ export function ScannerPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["barcodes"] });
       if (result?.barcode_value) {
-        void resolveCode(result.barcode_value, false);
+        lookUpQuietly(result.barcode_value);
       }
     },
   });
@@ -279,7 +281,7 @@ export function ScannerPage() {
           e.preventDefault();
           const captured = wedgeBuffer;
           wedgeBuffer = "";
-          void resolveCodeRef.current(captured);
+          submitScan(captured);
         } else {
           wedgeBuffer = "";
         }
@@ -294,7 +296,7 @@ export function ScannerPage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [itemModalOpen, stockModal.open, printLabels, barcodeDialogItem]);
+  }, [itemModalOpen, stockModal.open, printLabels, barcodeDialogItem, submitScan, setScanInput]);
 
   return (
     <div className="space-y-6">
@@ -314,32 +316,26 @@ export function ScannerPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Input
-              ref={scanInputRef}
-              value={scanInput}
-              onChange={(e) => setScanInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void resolveCode(e.currentTarget.value);
-                }
-              }}
-              placeholder="Scan barcode, SKU, serial number, or shipment code..."
-              className="max-w-lg font-mono"
+            <ScanBox
+              scan={scan}
+              inputRef={scanInputRef}
+              label="Scan a barcode, SKU, serial number or shipment code"
+              buttonText="Lookup"
             />
-            <Button onClick={() => void resolveCode(scanInput)} disabled={!scanInput.trim()}>
-              <Search className="h-4 w-4" />
-              Lookup
-            </Button>
           </div>
 
           <CameraScannerView
             active={cameraActive}
             onActiveChange={setCameraActive}
-            onDecode={(text) => void resolveCode(text)}
+            onDecode={submitScan}
           />
 
-          {scanError && <Alert variant="destructive">{scanError}</Alert>}
+          <ScanNotice scan={scan} />
+          {result?.status === "invalid" && (
+            <Alert variant="destructive">
+              {result.message ?? `${result.barcode_value} cannot be used`}
+            </Alert>
+          )}
           {scanSuccess && <Alert variant="success">{scanSuccess}</Alert>}
         </CardContent>
       </Card>
@@ -437,6 +433,16 @@ export function ScannerPage() {
                 <CardDescription className="font-mono">
                   SKU: {activeItem.sku} • Barcode: {result.barcode_value}
                 </CardDescription>
+                {scanned && (scanned.unit || result.source === "scale") && (
+                  <p className="mt-1 text-sm">
+                    This scan: {scanText(scanned, activeItem)}
+                    {result.label_total &&
+                      `, label price ${formatCurrency(result.label_total, symbol)}`}
+                  </p>
+                )}
+                {result.message && (
+                  <p className="mt-1 text-sm text-destructive">{result.message}</p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant="outline">{formatItemType(activeItem.item_type)}</Badge>
@@ -445,7 +451,7 @@ export function ScannerPage() {
                     Recurring • {activeItem.billing_period_months ?? 12} mo
                   </Badge>
                 )}
-                <StockStatusBadge status={activeItem.stock_status} />
+                {hasDetails && <StockStatusBadge status={activeItem.stock_status} />}
               </div>
             </div>
           </CardHeader>
@@ -466,12 +472,14 @@ export function ScannerPage() {
                     {activeItem.unit_of_measure}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] text-muted-foreground">Service Cost</div>
-                  <div className="font-mono text-base font-medium">
-                    {formatCurrency(activeItem.unit_cost, symbol)}
+                {canSeeCosts && (
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">Service Cost</div>
+                    <div className="font-mono text-base font-medium">
+                      {formatCurrency(activeItem.unit_cost, symbol)}
+                    </div>
                   </div>
-                </div>
+                )}
                 <div>
                   <div className="text-[11px] text-muted-foreground">Selling Price</div>
                   <div className="font-mono text-base font-medium">
@@ -481,7 +489,7 @@ export function ScannerPage() {
                   </div>
                 </div>
               </div>
-            ) : (
+            ) : hasDetails && (
               <div className="grid grid-cols-2 gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-5">
                 <div>
                   <div className="text-[11px] text-muted-foreground">Available Loose</div>
@@ -751,7 +759,7 @@ export function ScannerPage() {
                   Edit Info
                 </Button>
               )}
-              {!isServiceItem && canReceive && (
+              {!isServiceItem && canReceive(activeItem) && (
                 <Button
                   size="sm"
                   onClick={() =>
@@ -784,7 +792,10 @@ export function ScannerPage() {
                       ]
                         .filter(Boolean)
                         .join(" • "),
-                      code: result.barcode_value,
+                      // A scale label is one weighed pack: print the code of the item instead.
+                      code: result.source === "scale" ? "" : result.barcode_value,
+                      itemId: activeItem.id,
+                      itemUnitId: scannedUnitId,
                       qrValue: buildItemQrPayload(activeItem, result.barcode_value),
                       sku: activeItem.sku,
                     },
@@ -1002,12 +1013,15 @@ export function ScannerPage() {
               ? `Added item ${info.item.sku} (${info.item.name})`
               : `Updated item ${info.item.sku} (${info.item.name})`,
           ];
-          if (info.barcodeLinked) msgs.push(`QR linked (${info.barcodeLinked})`);
+          if (info.barcodeLinked) msgs.push(`barcode ${info.barcodeLinked}`);
+          if (info.barcodeError) msgs.push(`Barcode not saved: ${info.barcodeError}`);
           if (info.receivedQuantity) {
             msgs.push(`received ${info.receivedQuantity} ${info.item.unit_of_measure}`);
           }
+          if (info.photoError) msgs.push(`Photo not saved: ${info.photoError}`);
+          if (info.packUnitsError) msgs.push(`Pack units not saved: ${info.packUnitsError}`);
           setScanSuccess(msgs.join(" • "));
-          void resolveCode(info.barcodeLinked || info.item.sku, false);
+          lookUpQuietly(info.barcodeLinked || info.item.sku);
         }}
       />
       <ItemBarcodeDialog

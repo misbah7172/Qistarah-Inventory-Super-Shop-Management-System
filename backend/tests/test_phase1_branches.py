@@ -16,6 +16,7 @@ from app.models.branch import Branch, UserBranch
 from app.models.catalogue import InventoryItem, Location
 from app.models.settings import AuditLog
 from app.services.inventory_service import apply_stock_movement
+from app.services.role_service import get_role_by_code
 from tests.conftest import login_client, make_user
 
 
@@ -97,7 +98,7 @@ def test_head_office_seeded_and_new_users_default_to_it(
             "email": "clerk2@qistarah.test",
             "full_name": "Clerk Two",
             "password": "StrongPass123!",
-            "role": "viewer",
+            "role_id": str(get_role_by_code(db_session, "viewer").id),
         },
     )
     assert resp.status_code == 201, resp.text
@@ -437,22 +438,27 @@ def test_child_location_rejected_under_inactive_branch_parent(
 
 
 def test_user_branch_assignment_requires_users_manage(
-    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, db_session: Session
 ) -> None:
     """Review hardening: assigning branches needs users:manage in addition to branches:manage."""
-    from app.domain import permissions as perms
-
-    make_user(db_session, username="admin_assign", role=UserRole.ADMIN)
+    admin_user = make_user(db_session, username="admin_assign", role=UserRole.ADMIN)
     target = make_user(db_session, username="target_user", role=UserRole.OPERATOR)
     admin = _client("admin_assign")
     ho_id = str(_head_office(db_session).id)
     body = {"branch_ids": [ho_id], "default_branch_id": ho_id}
     assert admin.put(f"/api/branches/users/{target.id}", json=body).status_code == 200
 
-    monkeypatch.setitem(
-        perms.ROLE_PERMISSIONS,
-        UserRole.ADMIN,
-        perms.ROLE_PERMISSIONS[UserRole.ADMIN] - {"users:manage"},
-    )
+    # A custom role with branch rights but without users:manage.
+    from app.models.role import Role, RolePermission
+
+    limited = Role(code="branch_admin", name="Branch admin", data_scope="all")
+    limited.permissions = [
+        RolePermission(permission=c)
+        for c in sorted(admin_user.role.permission_codes - {"users:manage"})
+    ]
+    db_session.add(limited)
+    db_session.flush()
+    admin_user.role_id = limited.id
+    db_session.commit()
     assert admin.put(f"/api/branches/users/{target.id}", json=body).status_code == 403
     assert admin.get(f"/api/branches/users/{target.id}").status_code == 403

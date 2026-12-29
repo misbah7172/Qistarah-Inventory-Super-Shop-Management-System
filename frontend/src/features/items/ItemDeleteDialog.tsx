@@ -19,11 +19,11 @@ export function ItemDeleteDialog({
   item,
   onCompleted,
 }: ItemDeleteDialogProps) {
-  const { user } = useAuth();
+  const { hasPermission } = useAuth();
   const queryClient = useQueryClient();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [canFallback, setCanFallback] = useState(false);
-  const isAdmin = user?.role === "admin";
+  const isAdmin = hasPermission("items:force_delete");
 
   useEffect(() => {
     if (open) {
@@ -67,7 +67,7 @@ export function ItemDeleteDialog({
     mutationFn: () =>
       apiRequest<InventoryItem>(`/items/${item!.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ is_archived: true }),
+        body: JSON.stringify({ status: "archived" }),
       }),
     onSuccess: (updated) => {
       invalidate();

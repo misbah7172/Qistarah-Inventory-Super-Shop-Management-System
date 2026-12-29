@@ -11,6 +11,7 @@ from app.domain.enums import (
     StockAdjustmentReason,
     StockAdjustmentStatus,
 )
+from app.schemas.batches import BatchList, BatchQuantityOut
 
 
 class BalanceOut(BaseModel):
@@ -25,23 +26,26 @@ class BalanceOut(BaseModel):
     branch_id: uuid.UUID | None = None
     quantity_on_hand: Decimal
     quantity_reserved: Decimal
+    # Past the expiry date: part of on hand, not of available.
+    quantity_expired: Decimal = Decimal("0")
     quantity_available: Decimal
     quantity_quarantined: Decimal
     quantity_in_transit: Decimal = Decimal("0")
-    unit_cost: Decimal = Decimal("0")
-    stock_value: Decimal = Decimal("0")
+    unit_cost: Decimal | None = Decimal("0")
+    stock_value: Decimal | None = Decimal("0")
     updated_at: datetime
 
 
 class ReceiveStockRequest(BaseModel):
     item_id: uuid.UUID
     location_id: uuid.UUID | None = None
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal = Field(gt=Decimal("0"), max_digits=14, decimal_places=4)
     unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
     movement_type: MovementType = MovementType.PURCHASE_RECEIVE
     reference_id: str | None = Field(default=None, max_length=128)
     scanned_barcode: str | None = Field(default=None, max_length=128)
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -49,19 +53,21 @@ class AdjustStockRequest(BaseModel):
     item_id: uuid.UUID
     location_id: uuid.UUID | None = None
     direction: str = Field(pattern=r"^(increase|decrease|defect_scrap)$")
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal = Field(gt=Decimal("0"), max_digits=14, decimal_places=4)
     reason: str = Field(min_length=3, max_length=500)
     offset_account_id: uuid.UUID | None = None
     scanned_barcode: str | None = Field(default=None, max_length=128)
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
 
 
 class TransferStockRequest(BaseModel):
     item_id: uuid.UUID
     source_location_id: uuid.UUID
     dest_location_id: uuid.UUID
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal = Field(gt=Decimal("0"), max_digits=14, decimal_places=4)
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -94,6 +100,8 @@ class StockMovementOut(BaseModel):
     performed_by: uuid.UUID
     performed_by_username: str
     created_at: datetime
+    # Only for items that track batches or expiry dates.
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class ReconciliationDiscrepancy(BaseModel):
@@ -106,20 +114,39 @@ class ReconciliationDiscrepancy(BaseModel):
     difference: Decimal
 
 
+class BatchDiscrepancy(BaseModel):
+    """``check``: balance (batches do not add up to on hand), entries (a batch is not the sum of
+    its entries) or movement (the batches of a movement do not add up to it)."""
+
+    check: str
+    item_id: uuid.UUID
+    item_sku: str
+    location_id: uuid.UUID
+    location_code: str
+    batch_no: str | None = None
+    movement_id: uuid.UUID | None = None
+    expected: Decimal
+    actual: Decimal
+
+
 class ReconciliationResponse(BaseModel):
     is_reconciled: bool
     checked_pairs: int
     discrepancies: list[ReconciliationDiscrepancy]
+    batch_discrepancies: list[BatchDiscrepancy] = Field(default_factory=list)
 
 
 class StockAdjustmentLineCreate(BaseModel):
     item_id: uuid.UUID
-    counted_qty: Decimal | None = Field(default=None, ge=Decimal("0"))
+    counted_qty: Decimal | None = Field(
+        default=None, ge=Decimal("0"), max_digits=14, decimal_places=4
+    )
     direction: str | None = Field(
         default=None, pattern=r"^(increase|decrease|defect_scrap)$"
     )
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
 
 
 class StockAdjustmentCreateRequest(BaseModel):
@@ -128,6 +155,16 @@ class StockAdjustmentCreateRequest(BaseModel):
     reason_notes: str = Field(min_length=5, max_length=500)
     offset_account_id: uuid.UUID | None = None
     lines: list[StockAdjustmentLineCreate] = Field(min_length=1, max_length=100)
+
+
+class StockAdjustmentReasonOut(BaseModel):
+    reason: StockAdjustmentReason
+    # The reason cannot be used to add stock.
+    decrease_only: bool
+    # Where it posts when nobody chooses another account.
+    account_id: uuid.UUID | None
+    account_code: str | None
+    account_name: str | None
 
 
 class StockAdjustmentApproveRequest(BaseModel):
@@ -154,9 +191,11 @@ class StockAdjustmentLineOut(BaseModel):
     counted_qty: Decimal | None
     direction: str
     quantity: Decimal
-    unit_cost_snapshot: Decimal
-    line_cost_impact: Decimal
+    unit_cost_snapshot: Decimal | None
+    line_cost_impact: Decimal | None
     serial_numbers: list[str]
+    tracks_batches: bool = False
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
     movement_id: uuid.UUID | None
 
 
@@ -170,7 +209,7 @@ class StockAdjustmentOut(BaseModel):
     reason_category: str
     reason_notes: str
     status: StockAdjustmentStatus | str
-    total_cost_impact: Decimal
+    total_cost_impact: Decimal | None
     requested_by: uuid.UUID
     requested_by_username: str
     requested_at: datetime
@@ -190,4 +229,10 @@ class StockAdjustmentOut(BaseModel):
     reversed_by_username: str | None = None
     reversed_at: datetime | None = None
     reversal_reason: str | None = None
+    # Empty in the list for the adjustment of a stock take; ``line_count`` is always right.
     lines: list[StockAdjustmentLineOut]
+    line_count: int = 0
+    # Value of the lines that lose stock.
+    loss_value: Decimal | None = None
+    stock_count_id: uuid.UUID | None = None
+    stock_count_number: str | None = None

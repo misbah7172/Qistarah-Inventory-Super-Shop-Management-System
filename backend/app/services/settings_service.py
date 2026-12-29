@@ -1,16 +1,29 @@
 """System settings and audit log service."""
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, ValidationDomainError
+from app.core.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ValidationDomainError,
+)
+from app.domain.enums import AccountType
+from app.domain.permissions import has_permission
+from app.models.accounting import Account
 from app.models.auth import User
-from app.models.catalogue import InventoryItem
+from app.models.barcode import Barcode
+from app.models.catalogue import InventoryItem, ItemUnit
 from app.models.settings import AuditLog, SystemSetting
-from app.schemas.settings import AuditLogOut, SystemSettingUpdateRequest
+from app.schemas.settings import AuditLogOut, ScaleBarcodeFormat, SystemSettingUpdateRequest
 from app.services.audit_service import record_audit
+from app.services.cost_redaction import redact_audit_details
+
+SECURITY_SETTING_FIELDS = ("idle_timeout_minutes", "single_active_session")
 
 
 def get_system_settings(db: Session) -> SystemSetting:
@@ -24,12 +37,90 @@ def get_system_settings(db: Session) -> SystemSetting:
     return settings
 
 
+def _set_scale_formats(
+    db: Session, formats: list[ScaleBarcodeFormat]
+) -> dict[str, object] | None:
+    """Replace the scale formats; returns the change for the audit log. The row lock keeps new
+    barcodes (which hold it shared) out of a prefix while it is being checked."""
+    settings = db.scalar(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert settings is not None
+    old = settings.scale_barcode_formats
+    new = [row.model_dump(mode="json") for row in formats]
+    if new == old:
+        return None
+    known = {row["prefix"] for row in old}
+    for prefix in (row.prefix for row in formats if row.prefix not in known):
+        used = db.execute(
+            select(Barcode.barcode_value, InventoryItem.sku)
+            .join(InventoryItem, InventoryItem.id == Barcode.item_id)
+            .where(
+                Barcode.is_active, Barcode.scan_key.regexp_match(f"^{prefix}[0-9]{{11}}$")
+            )
+            .order_by(Barcode.scan_key)
+            .limit(3)
+        ).all()
+        if used:
+            examples = ", ".join(f"{row.barcode_value} ({row.sku})" for row in used)
+            raise ConflictError(
+                f"Prefix {prefix} is already used by item barcodes: {examples}. "
+                "Use another prefix in the scale, or remove these barcodes"
+            )
+    settings.scale_barcode_formats = new
+    return {"from": old, "to": new}
+
+
+LATER_ACCOUNT_TYPES = {
+    "default_negative_stock_account_id": (AccountType.COGS.value, AccountType.EXPENSE.value),
+    "default_samples_account_id": (AccountType.EXPENSE.value,),
+}
+
+
+def _check_account(db: Session, account_id: uuid.UUID, types: tuple[str, ...]) -> None:
+    account = db.get(Account, account_id)
+    if account is None:
+        raise NotFoundError("Account not found")
+    if not account.is_active:
+        raise ConflictError(f"Account '{account.code} - {account.name}' is inactive")
+    if account.account_type not in types:
+        raise ValidationDomainError(
+            f"Account '{account.code} - {account.name}' must be of type {' or '.join(types)}"
+        )
+
+
 def update_system_settings(
-    db: Session, payload: SystemSettingUpdateRequest, *, actor_id: uuid.UUID
+    db: Session, payload: SystemSettingUpdateRequest, *, actor: User
 ) -> SystemSetting:
-    """Update system settings and log the change."""
+    """Update system settings and log the change.
+
+    The security settings (idle timeout, single active session) also need ``users:manage``.
+    """
+    security = {
+        field: getattr(payload, field)
+        for field in SECURITY_SETTING_FIELDS
+        if getattr(payload, field) is not None
+    }
+    if security and not has_permission(actor, "users:manage"):
+        raise ForbiddenError("Permission 'users:manage' required to change security settings")
+
     settings = get_system_settings(db)
     changes: dict[str, object] = {}
+
+    # First: it reads the settings row again.
+    if payload.scale_barcode_formats is not None:
+        scale_change = _set_scale_formats(db, payload.scale_barcode_formats)
+        if scale_change is not None:
+            changes["scale_barcode_formats"] = scale_change
+
+    for field, new_value in security.items():
+        old_value = getattr(settings, field)
+        if new_value != old_value:
+            setattr(settings, field, new_value)
+            changes[field] = {"from": old_value, "to": new_value}
 
     if payload.company_name is not None:
         settings.company_name = payload.company_name.strip()
@@ -83,7 +174,7 @@ def update_system_settings(
         settings.currency_code = payload.currency_code.strip().upper()
         changes["currency_code"] = settings.currency_code
     if payload.currency_symbol is not None:
-        settings.currency_symbol = payload.currency_symbol.strip() or "$"
+        settings.currency_symbol = payload.currency_symbol.strip() or "৳"
         changes["currency_symbol"] = settings.currency_symbol
     if payload.allowed_units is not None:
         settings.allowed_units = [u.strip().lower() for u in payload.allowed_units if u.strip()]
@@ -91,6 +182,9 @@ def update_system_settings(
     if payload.fiscal_year_start_month is not None:
         settings.fiscal_year_start_month = payload.fiscal_year_start_month
         changes["fiscal_year_start_month"] = settings.fiscal_year_start_month
+    if payload.near_expiry_days is not None:
+        settings.near_expiry_days = payload.near_expiry_days
+        changes["near_expiry_days"] = settings.near_expiry_days
     if "accounting_go_live_date" in payload.model_fields_set:
         settings.accounting_go_live_date = payload.accounting_go_live_date
         changes["accounting_go_live_date"] = (
@@ -114,15 +208,19 @@ def update_system_settings(
         "default_unbilled_clearing_account_id",
         "default_sni_account_id",
         "default_sales_returns_account_id",
+        "default_negative_stock_account_id",
+        "default_samples_account_id",
     ):
         if acc_field in payload.model_fields_set:
             val = getattr(payload, acc_field)
+            if val is not None and acc_field in LATER_ACCOUNT_TYPES:
+                _check_account(db, val, LATER_ACCOUNT_TYPES[acc_field])
             setattr(settings, acc_field, val)
             changes[acc_field] = str(val) if val else None
 
     record_audit(
         db,
-        actor_id=actor_id,
+        actor_id=actor.id,
         action="settings.update",
         entity_type="system_settings",
         entity_id="1",
@@ -131,6 +229,36 @@ def update_system_settings(
     db.commit()
     db.refresh(settings)
     return settings
+
+
+def allowed_units_of(settings: SystemSetting) -> list[str]:
+    return [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
+
+
+def append_allowed_units(db: Session, units: Iterable[str], *, actor_id: uuid.UUID) -> None:
+    """Add clean unit names that are not in the list yet, under the lock of the settings row.
+    The caller commits."""
+    settings = db.scalar(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert settings is not None
+    known = dict.fromkeys(allowed_units_of(settings))
+    added = [unit for unit in dict.fromkeys(units) if unit not in known]
+    if added:
+        settings.allowed_units = [*known, *added]
+    for unit in added:
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="settings.add_unit",
+            entity_type="system_settings",
+            entity_id="1",
+            details={"unit": unit},
+        )
+    db.flush()
 
 
 def add_allowed_unit(
@@ -142,17 +270,8 @@ def add_allowed_unit(
         raise ValidationDomainError("Unit of measure must be 1-24 valid characters")
 
     settings = get_system_settings(db)
-    existing = [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
-    if clean not in existing:
-        settings.allowed_units = [*existing, clean]
-        record_audit(
-            db,
-            actor_id=actor_id,
-            action="settings.add_unit",
-            entity_type="system_settings",
-            entity_id="1",
-            details={"unit": clean},
-        )
+    if clean not in allowed_units_of(settings):
+        append_allowed_units(db, [clean], actor_id=actor_id)
         db.commit()
         db.refresh(settings)
     return settings
@@ -176,6 +295,17 @@ def remove_allowed_unit(
             f"Unit '{clean}' is currently used by item '{in_use_sku}' and cannot be removed"
         )
 
+    pack_sku = db.scalar(
+        select(InventoryItem.sku)
+        .join(ItemUnit, ItemUnit.item_id == InventoryItem.id)
+        .where(ItemUnit.unit_code == clean)
+        .limit(1)
+    )
+    if pack_sku is not None:
+        raise ConflictError(
+            f"Unit '{clean}' is a pack unit of item '{pack_sku}' and cannot be removed"
+        )
+
     settings = get_system_settings(db)
     existing = [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
     settings.allowed_units = [u for u in existing if u != clean]
@@ -192,7 +322,7 @@ def remove_allowed_unit(
     return settings
 
 
-def list_audit_logs(db: Session, *, limit: int = 100) -> list[AuditLogOut]:
+def list_audit_logs(db: Session, *, user: User, limit: int = 100) -> list[AuditLogOut]:
     rows = db.execute(
         select(AuditLog, User.username)
         .outerjoin(User, AuditLog.actor_id == User.id)
@@ -207,7 +337,7 @@ def list_audit_logs(db: Session, *, limit: int = 100) -> list[AuditLogOut]:
             action=log.action,
             entity_type=log.entity_type,
             entity_id=log.entity_id,
-            details=log.details,
+            details=redact_audit_details(log.details, log.entity_type, user),
             created_at=log.created_at,
         )
         for log, username in rows

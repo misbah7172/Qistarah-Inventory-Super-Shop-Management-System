@@ -72,11 +72,6 @@ def report_loose_stock(db: Session, *, scope: BranchScope) -> list[dict[str, Any
     ]
 
 
-def report_low_stock(db: Session, *, scope: BranchScope) -> list[dict[str, Any]]:
-    all_rows = report_loose_stock(db, scope=scope)
-    return [r for r in all_rows if r["stock_status"] in {"low_stock", "out_of_stock"}]
-
-
 def report_total_accounted(db: Session) -> list[dict[str, Any]]:
     summary = get_component_accounting_summary(db)
     return [

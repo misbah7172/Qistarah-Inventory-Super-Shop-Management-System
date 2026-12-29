@@ -25,7 +25,7 @@ from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.catalogue import InventoryItem, Location
-from app.models.inventory import InventoryBalance
+from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.shipment import (
     Recipient,
@@ -77,6 +77,7 @@ from app.services.idempotency_service import (
 from app.services.inventory_service import (
     apply_stock_movement,
     get_warehouse_unit_cost,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
@@ -87,6 +88,7 @@ from app.services.settings_service import get_system_settings
 
 SHIPPABLE_ITEM_TYPES = frozenset(
     {
+        ItemType.GOODS.value,
         ItemType.CUSTOM_MODULE.value,
         ItemType.FINISHED_DEVICE.value,
         ItemType.SERVICE.value,
@@ -184,7 +186,8 @@ def _apply_draft_items(
             )
         validate_quantity_for_item(item, line.quantity)
 
-        unit_price = line.unit_price if line.unit_price is not None else item.selling_price
+        # 0 on the price list = no price.
+        unit_price = line.unit_price if line.unit_price is not None else item.selling_price or None
         s_item = ShipmentItem(
             shipment_id=shipment.id,
             item_id=item.id,
@@ -427,6 +430,7 @@ def confirm_shipment(
             lock_or_create_balance(
                 db, item_id=s_item.item_id, location_id=shipment.source_location_id
             )
+    lock_item_costs(db, (s_item.item_id for s_item in shipment.items))
 
     serials_by_item_line: dict[uuid.UUID, list[ShipmentSerial]] = {}
     for ss in shipment.serials:
@@ -441,6 +445,7 @@ def confirm_shipment(
             .where(SerialUnit.id.in_(serial_ids))
             .order_by(SerialUnit.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all():
             locked_serials[su.id] = su
 
@@ -479,8 +484,8 @@ def confirm_shipment(
             db, item=item, location_id=shipment.source_location_id
         )
         s_item.unit_cost = wh_unit_cost
-        if s_item.unit_price is None and item.selling_price is not None:
-            s_item.unit_price = item.selling_price
+        if s_item.unit_price is None:
+            s_item.unit_price = item.selling_price or None
         if item.item_type != ItemType.SERVICE.value:
             mv = apply_stock_movement(
                 db,
@@ -817,18 +822,24 @@ def cancel_shipment(
         default_inv_acc_id = acc_defaults["inventory"]
         rev_je_lines: list[JournalLineInput] = []
         rev_sni_total = Decimal("0")
-
-        for s_item in sorted(shipment.items, key=lambda x: str(x.item_id)):
-            if s_item.item.item_type == ItemType.SERVICE.value:
-                continue
+        restored: list[StockMovement] = []
+        stock_lines = [
+            s_item
+            for s_item in sorted(shipment.items, key=lambda x: str(x.item_id))
+            if s_item.item.item_type != ItemType.SERVICE.value
+        ]
+        for s_item in stock_lines:
             lock_or_create_balance(
                 db, item_id=s_item.item_id, location_id=shipment.source_location_id
             )
+        lock_item_costs(db, (s_item.item_id for s_item in stock_lines))
+
+        for s_item in stock_lines:
             eff_cogs = (
                 s_item.unit_cost if s_item.unit_cost is not None else s_item.item.unit_cost
             )
             line_cogs = quantize_money(s_item.quantity * eff_cogs)
-            apply_stock_movement(
+            movement = apply_stock_movement(
                 db,
                 item=s_item.item,
                 location_id=shipment.source_location_id,
@@ -842,6 +853,7 @@ def cancel_shipment(
                 reason=f"Cancelled prepared shipment {shipment.shipment_code}: {payload.reason}",
                 lock_already_held=True,
             )
+            restored.append(movement)
             inv_acc_id = (
                 s_item.item.inventory_account_id
                 or shipment.source_location.inventory_account_id
@@ -876,7 +888,7 @@ def cancel_shipment(
                     description=f"Reverse Shipped Not Invoiced ({shipment.shipment_code})",
                 )
             )
-            create_and_post_journal_entry(
+            rev_je = create_and_post_journal_entry(
                 db,
                 entry_date=date.today(),
                 memo=f"Reverse Shipment {shipment.shipment_code}: {payload.reason}",
@@ -889,6 +901,8 @@ def cancel_shipment(
                 branch_id=_journal_branch_id(db, shipment.journal_entry_id),
                 commit=False,
             )
+            for movement in restored:
+                movement.journal_entry_id = rev_je.id
             orig_je = db.get(JournalEntry, shipment.journal_entry_id)
             if orig_je is not None:
                 orig_je.status = JournalStatus.REVERSED.value
@@ -1279,30 +1293,48 @@ def release_returned_item(
 
 
 def scan_for_shipment(
-    db: Session, code: str, *, _depth: int = 0
+    db: Session, code: str, *, can_read_shipments: bool = True
 ) -> ShipmentScanResolveResponse:
-    """Resolve barcode for shipment preparation OR direct shipment barcode inspection."""
-    clean = code.strip()
-    bc = db.scalar(
-        select(Barcode).where(
-            func.lower(Barcode.barcode_value) == clean.lower(),
-            Barcode.is_active.is_(True),
-        )
+    """Resolve barcode for shipment preparation OR direct shipment barcode inspection. A shipment
+    the caller may not read is an unknown code."""
+    from app.services.barcode_service import extract_qr_lookup_candidates, find_scan
+
+    clean = code.replace("\x00", "").strip()
+    match = find_scan(db, clean)
+
+    unknown = ShipmentScanResolveResponse(
+        scan_kind="unknown",
+        barcode_value=clean,
+        eligible_for_shipment=False,
+        message=(
+            match.message
+            if match.status == "invalid" and match.message is not None
+            else f"Unknown barcode '{clean}'"
+        ),
     )
 
-    if bc is not None and bc.entity_type == "shipment" and bc.shipment_id is not None:
-        detail = get_shipment_detail(db, bc.shipment_id)
+    if match.shipment_id is not None:
+        if not can_read_shipments:
+            return unknown
+        detail = get_shipment_detail(db, match.shipment_id)
         return ShipmentScanResolveResponse(
             scan_kind="shipment",
-            barcode_value=bc.barcode_value,
+            barcode_value=match.code,
             eligible_for_shipment=False,
             message=f"Shipment {detail.shipment_code} ({detail.status})",
             shipment=detail,
         )
 
-    direct_shipment = db.scalar(
-        select(Shipment).where(func.lower(Shipment.shipment_code) == clean.lower())
-    )
+    # A shipment whose barcode was deleted is still found by its code, also inside a QR text.
+    direct_shipment = None
+    if match.item_id is None and can_read_shipments:
+        codes = {c.lower() for c in (clean, *extract_qr_lookup_candidates(clean))}
+        direct_shipment = db.scalar(
+            select(Shipment)
+            .where(func.lower(Shipment.shipment_code).in_(codes))
+            .order_by(Shipment.shipment_code)
+            .limit(1)
+        )
     if direct_shipment is not None:
         detail = get_shipment_detail(db, direct_shipment.id)
         return ShipmentScanResolveResponse(
@@ -1314,12 +1346,8 @@ def scan_for_shipment(
         )
 
     su: SerialUnit | None = None
-    if bc is not None and bc.entity_type == "serial_unit" and bc.serial_unit_id is not None:
-        su = db.get(SerialUnit, bc.serial_unit_id)
-    if su is None:
-        su = db.scalar(
-            select(SerialUnit).where(func.lower(SerialUnit.serial_number) == clean.lower())
-        )
+    if match.serial_unit_id is not None:
+        su = db.get(SerialUnit, match.serial_unit_id)
     if su is not None:
         item = db.get(InventoryItem, su.item_id)
         if item is None:
@@ -1345,15 +1373,12 @@ def scan_for_shipment(
             is_serialized=item.is_serialized,
             serial_number=su.serial_number,
             available_quantity=Decimal("1") if eligible else Decimal("0"),
+            quantity=Decimal("1"),
         )
 
     item_match: InventoryItem | None = None
-    if bc is not None and bc.entity_type == "item" and bc.item_id is not None:
-        item_match = db.get(InventoryItem, bc.item_id)
-    if item_match is None:
-        item_match = db.scalar(
-            select(InventoryItem).where(func.lower(InventoryItem.sku) == clean.lower())
-        )
+    if match.item_id is not None:
+        item_match = db.get(InventoryItem, match.item_id)
     if item_match is not None:
         avail_sum = db.scalar(
             select(
@@ -1374,7 +1399,7 @@ def scan_for_shipment(
             ("Service ready to add to order" if is_service else "Available for shipment")
             if eligible
             else (
-                "Only custom modules, finished devices, and services can be included"
+                "Only goods, custom modules, finished devices, and services can be included"
                 if item_match.item_type not in SHIPPABLE_ITEM_TYPES
                 else "No stock available"
             )
@@ -1390,22 +1415,10 @@ def scan_for_shipment(
             item_type=item_match.item_type,
             is_serialized=item_match.is_serialized,
             available_quantity=avail,
+            quantity=quantize_cost(match.quantity * match.unit_factor),
         )
 
-    if _depth == 0:
-        from app.services.barcode_service import extract_qr_lookup_candidates
-
-        for candidate in extract_qr_lookup_candidates(clean):
-            nested = scan_for_shipment(db, candidate, _depth=1)
-            if nested.scan_kind != "unknown":
-                return nested
-
-    return ShipmentScanResolveResponse(
-        scan_kind="unknown",
-        barcode_value=clean,
-        eligible_for_shipment=False,
-        message=f"Unknown barcode '{clean}'",
-    )
+    return unknown
 
 
 def list_shipments(

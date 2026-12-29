@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.enums import RoleDataScope
 from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.models.branch import Branch, UserBranch
@@ -16,6 +17,7 @@ from app.models.catalogue import Location
 from app.models.inventory import InventoryBalance
 from app.schemas.branches import BranchCreateRequest, BranchUpdateRequest
 from app.services.audit_service import record_audit
+from app.services.stock_count_guard import open_count_in_branch
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +68,21 @@ def default_branch_id(db: Session) -> uuid.UUID:
     return ho_id
 
 
+def _single_branch_role(user: User) -> bool:
+    return user.role.data_scope == RoleDataScope.SINGLE.value
+
+
+def _can_view_all(user: User) -> bool:
+    """``branches:all`` is the gate for all branches; a ``single`` data scope overrides it."""
+    return has_permission(user, BRANCHES_ALL_PERMISSION) and not _single_branch_role(user)
+
+
 def resolve_user_branch_access(db: Session, user: User) -> UserBranchAccess:
-    """Compute the user's allowed active branches and effective default branch."""
-    can_all = has_permission(user.role, BRANCHES_ALL_PERMISSION)
+    """Compute the user's allowed active branches and effective default branch.
+
+    Role data scope ``single`` narrows the allowed set to the effective default branch.
+    """
+    can_all = _can_view_all(user)
     assignments = db.execute(
         select(UserBranch, Branch)
         .join(Branch, Branch.id == UserBranch.branch_id)
@@ -89,12 +103,14 @@ def resolve_user_branch_access(db: Session, user: User) -> UserBranchAccess:
     if default_id is None and branches:
         # Fallback: head office when allowed (sorted first), else the first allowed branch.
         default_id = branches[0].id
+    if _single_branch_role(user):
+        branches = [b for b in branches if b.id == default_id]
     return UserBranchAccess(branches=branches, default_branch_id=default_id, can_view_all=can_all)
 
 
 def list_branches(db: Session, user: User, *, include_inactive: bool = False) -> list[Branch]:
     """Branches the user may see: all for ``branches:all`` holders, else their assignments."""
-    if has_permission(user.role, BRANCHES_ALL_PERMISSION):
+    if _can_view_all(user):
         stmt = select(Branch)
         if not include_inactive:
             stmt = stmt.where(Branch.is_active.is_(True))
@@ -333,6 +349,12 @@ def update_branch(
             raise ConflictError(
                 "Branch cannot be deactivated while its locations hold stock"
             )
+        open_count = open_count_in_branch(db, branch.id)
+        if open_count is not None:
+            raise ConflictError(
+                f"Branch cannot be deactivated while stock take {open_count} is open; finish or "
+                "cancel it first"
+            )
         if _branch_has_open_transfers(db, branch.id):
             raise ConflictError(
                 "Branch cannot be deactivated while it is the source or destination of a "
@@ -413,11 +435,21 @@ def set_user_branches(
     branch_ids: list[uuid.UUID],
     default_branch_id: uuid.UUID,
     actor_id: uuid.UUID,
+    actor: User | None = None,
 ) -> list[tuple[UserBranch, Branch]]:
-    """Replace a user's branch assignments; the default must be one of them."""
-    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    """Replace a user's branch assignments; the default must be one of them.
+
+    With ``actor`` given, the actor must outrank the user (``assert_can_manage_user``).
+    """
+    from app.services.role_service import assert_can_manage_user
+
+    user = db.scalar(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     if user is None:
         raise NotFoundError("User not found")
+    if actor is not None:
+        assert_can_manage_user(actor, user)
 
     unique_ids = list(dict.fromkeys(branch_ids))
     if not unique_ids:

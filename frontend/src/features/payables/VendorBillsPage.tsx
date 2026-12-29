@@ -22,6 +22,7 @@ import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { AccountQuickAddSelect, PartyQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,12 +51,24 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import {
+  baseQuantity,
+  entryUnit,
+  formatQuantity,
+  lineFields,
+  priceInUnit,
+  quantityInUnit,
+  quantityText,
+  typedPrice,
+  type LineUnit,
+} from "@/lib/units";
 import type {
   Account,
   PayablesReconciliationOut,
   PaymentMethod,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
+  UnitEntry,
   VendorBillDetail,
   VendorBillSummary,
   VendorPaymentOut,
@@ -66,12 +79,32 @@ interface BillDraftRow {
   key: string;
   po_receipt_line_id: string | null;
   po_item_id: string | null;
+  /** Item of a purchase order line; its pack units can be used. */
+  item_id: string | null;
+  base_unit: string;
   account_id: string;
   description: string;
+  /** Base units. */
   unbilled_max: number | null;
+  /** Per base unit. */
   expected_cost: string | null;
+  /** Quantity and price in `unit`. */
   quantity: string;
   unit_price: string;
+  unit: LineUnit;
+}
+
+/** Open quantity of an order or receipt line, in the unit it was typed in when that is exact. */
+function openQuantity(
+  base: string | number,
+  unitCost: string | null,
+  entry: UnitEntry | null
+): Pick<BillDraftRow, "quantity" | "unit_price" | "unit"> {
+  const unit = entryUnit(entry);
+  const quantity = quantityInUnit(base, unit);
+  return quantity !== null && unit
+    ? { quantity, unit_price: typedPrice(unitCost, entry) ?? "", unit }
+    : { quantity: quantityText(Number(base)), unit_price: unitCost ?? "", unit: null };
 }
 
 const CONTROL_SUBTYPES = new Set([
@@ -241,6 +274,11 @@ export function VendorBillsPage() {
     (a) => a.is_active && !CONTROL_SUBTYPES.has(a.account_subtype)
   );
 
+  const itemUnits = useItemUnits(
+    lines.flatMap((l) => (l.item_id ? [l.item_id] : [])),
+    createOpen
+  );
+
   const loadUnbilledPoReceipts = () => {
     const po = poDetailQuery.data;
     if (!po) return;
@@ -253,12 +291,14 @@ export function VendorBillsPage() {
             key: rl.id,
             po_receipt_line_id: rl.id,
             po_item_id: rl.po_item_id,
+            item_id: rl.item_id,
+            base_unit: po.items.find((pi) => pi.id === rl.po_item_id)?.unit_of_measure ?? "",
             account_id: "",
             description: `${rl.item_sku} — ${rl.item_name} (${rec.receipt_number})`,
             unbilled_max: unbilled,
-            expected_cost: rl.unit_cost,
-            quantity: rl.quantity_unbilled,
-            unit_price: rl.unit_cost,
+            // PO costs are null without costs:read: the user types the bill price.
+            expected_cost: rl.unit_cost ?? null,
+            ...openQuantity(rl.quantity_unbilled, rl.unit_cost, rl.entry),
           });
         }
       }
@@ -271,12 +311,13 @@ export function VendorBillsPage() {
             key: pi.id,
             po_receipt_line_id: null,
             po_item_id: pi.id,
+            item_id: pi.item_id,
+            base_unit: pi.unit_of_measure,
             account_id: "",
             description: `${pi.item_sku} — ${pi.item_name} (Unreceived PO line)`,
             unbilled_max: 0,
-            expected_cost: pi.unit_cost,
-            quantity: String(rem),
-            unit_price: pi.unit_cost,
+            expected_cost: pi.unit_cost ?? null,
+            ...openQuantity(rem, pi.unit_cost, pi.entry),
           });
         }
       }
@@ -302,12 +343,15 @@ export function VendorBillsPage() {
         key: `direct-${Date.now()}-${prev.length}`,
         po_receipt_line_id: null,
         po_item_id: null,
+        item_id: null,
+        base_unit: "",
         account_id: fallbackAcc,
         description: "",
         unbilled_max: null,
         expected_cost: null,
         quantity: "1",
         unit_price: "0.00",
+        unit: null,
       },
     ]);
   };
@@ -317,7 +361,7 @@ export function VendorBillsPage() {
   const postAdvanceAvailable = Number(postTargetPo?.advance_available ?? 0);
 
   const hasDraftQtyDisc = lines.some(
-    (l) => l.unbilled_max !== null && Number(l.quantity) > l.unbilled_max
+    (l) => l.unbilled_max !== null && baseQuantity(l.quantity, l.unit) > l.unbilled_max
   );
 
   const createBillMut = useMutation<VendorBillDetail, ApiError>({
@@ -339,8 +383,10 @@ export function VendorBillsPage() {
             po_item_id: l.po_item_id,
             account_id: l.po_receipt_line_id || l.po_item_id ? null : l.account_id,
             description: l.description.trim() || null,
-            quantity: l.quantity,
-            unit_price: l.unit_price,
+            ...lineFields(
+              { unit: l.unit, quantity: l.quantity, price: l.unit_price },
+              { quantity: "quantity", price: "unit_price" }
+            ),
           })),
         }),
       });
@@ -523,6 +569,18 @@ export function VendorBillsPage() {
             GRNI (2100): {formatCurrency(rec.grni_gl_balance, symbol)} vs Unbilled Receipts{" "}
             {formatCurrency(rec.unbilled_receipts_value, symbol)}
           </Badge>
+          {(Number(rec.clearing_gl_balance) !== 0 ||
+            Number(rec.billed_not_received_value) !== 0) && (
+            <Badge variant={rec.is_clearing_reconciled ? "success" : "destructive"} className="gap-1">
+              {rec.is_clearing_reconciled ? (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5" />
+              )}
+              Unbilled Clearing: {formatCurrency(rec.clearing_gl_balance, symbol)} vs Billed, Not
+              Received {formatCurrency(rec.billed_not_received_value, symbol)}
+            </Badge>
+          )}
           {(Number(rec.advances_gl_balance) !== 0 || Number(rec.open_advances_balance) !== 0) && (
             <Badge variant={rec.is_advances_reconciled ? "success" : "destructive"} className="gap-1">
               {rec.is_advances_reconciled ? (
@@ -894,13 +952,17 @@ export function VendorBillsPage() {
                         />
                         {ln.unbilled_max !== null && (
                           <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                            <span>Unbilled Recv: {formatNumber(ln.unbilled_max)}</span>
+                            <span>
+                              Unbilled Recv: {formatNumber(ln.unbilled_max)}
+                              {ln.unit && ` ${ln.base_unit}`}
+                            </span>
                             {ln.expected_cost && (
                               <span>
                                 Receipt Cost: {formatCurrency(ln.expected_cost, symbol)}
+                                {ln.unit && ` / ${ln.base_unit}`}
                               </span>
                             )}
-                            {Number(ln.quantity) > ln.unbilled_max && (
+                            {baseQuantity(ln.quantity, ln.unit) > ln.unbilled_max && (
                               <Badge variant="warning">Qty Discrepancy</Badge>
                             )}
                           </div>
@@ -945,6 +1007,27 @@ export function VendorBillsPage() {
                             )
                           }
                         />
+                        {ln.item_id && (
+                          <UnitPicker
+                            units={itemUnits.get(ln.item_id)}
+                            baseUnit={ln.base_unit}
+                            value={ln.unit}
+                            quantity={ln.quantity}
+                            onChange={(unit) =>
+                              setLines((prev) =>
+                                prev.map((x, idx) =>
+                                  idx === i
+                                    ? {
+                                        ...x,
+                                        unit,
+                                        unit_price: priceInUnit(x.unit_price, x.unit, unit),
+                                      }
+                                    : x
+                                )
+                              )
+                            }
+                          />
+                        )}
                       </TableCell>
                       <TableCell>
                         <Input
@@ -1312,10 +1395,10 @@ export function VendorBillsPage() {
                         </div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(ln.quantity)}
+                        {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatCurrency(ln.unit_price, symbol)}
+                        {formatCurrency(typedPrice(ln.unit_price, ln.entry), symbol)}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
                         {formatCurrency(ln.inventory_reval_amount, symbol)}

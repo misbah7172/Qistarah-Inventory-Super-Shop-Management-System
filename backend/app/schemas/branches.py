@@ -6,6 +6,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.prices import PriceConflictOut
+
 _CODE_RE = re.compile(r"^[A-Z0-9_-]+$")
 
 
@@ -123,6 +125,13 @@ class BranchOut(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class BranchUpdateOut(BranchOut):
+    """After switching the price lock off: prices of the branch below the head-office minimum."""
+
+    conflicts: list[PriceConflictOut] = Field(default_factory=list)
+    other_conflicts: int = 0
 
 
 class BranchSummaryOut(BaseModel):

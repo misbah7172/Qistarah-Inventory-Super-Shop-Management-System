@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Path, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -13,7 +14,10 @@ from app.api.deps import (
     head_office_write,
     require_permission,
 )
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
+from app.domain.barcodes import MAX_SCAN_LENGTH
+from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.schemas.barcode import BarcodeResolveRequest
 from app.schemas.shipment import (
@@ -48,29 +52,33 @@ from app.services.shipment_service import (
     update_shipment_status,
 )
 
-router = APIRouter(prefix="/shipments", tags=["shipments"])
+router = APIRouter(prefix="/shipments", tags=["shipments"], route_class=cost_redacting_route())
 
 
 @router.post("/scan", response_model=ShipmentScanResolveResponse)
 def scan_for_shipment_post_endpoint(
     payload: BarcodeResolveRequest,
-    _user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
+    user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
     _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentScanResolveResponse:
     """Resolve item/serial for shipment picking or retrieve a shipment by its barcode."""
-    return scan_for_shipment(db, payload.code)
+    return scan_for_shipment(
+        db, payload.code, can_read_shipments=has_permission(user, "shipments:read")
+    )
 
 
 @router.get("/scan/{barcode:path}", response_model=ShipmentScanResolveResponse)
 def scan_for_shipment_endpoint(
-    barcode: str,
-    _user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
+    barcode: Annotated[str, Path(max_length=MAX_SCAN_LENGTH)],
+    user: User = Depends(require_permission("barcodes:scan")),  # noqa: B008
     _ho: BranchScope = Depends(head_office_read),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ShipmentScanResolveResponse:
     """Resolve item/serial for shipment picking or retrieve a shipment by its barcode."""
-    return scan_for_shipment(db, barcode)
+    return scan_for_shipment(
+        db, barcode, can_read_shipments=has_permission(user, "shipments:read")
+    )
 
 
 @router.get("", response_model=list[ShipmentSummaryOut])

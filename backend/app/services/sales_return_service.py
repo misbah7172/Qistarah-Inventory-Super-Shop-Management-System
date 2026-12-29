@@ -1,6 +1,8 @@
 """Sales Returns service: good restock at historical COGS vs defective shrinkage + reversal."""
 
 import uuid
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -8,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
@@ -22,7 +25,8 @@ from app.domain.enums import (
 )
 from app.models.accounting import JournalEntry
 from app.models.auth import User
-from app.models.catalogue import Location
+from app.models.catalogue import InventoryItem, Location
+from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
     SalesInvoice,
@@ -31,12 +35,15 @@ from app.models.sales import (
     SalesReturnLine,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.sales import (
     SalesReturnCreateRequest,
+    SalesReturnLineInput,
     SalesReturnLineOut,
     SalesReturnOut,
     SalesReturnReverseRequest,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -57,14 +64,26 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import (
     apply_stock_movement,
+    arrived_below_zero,
+    lock_item_costs,
     lock_or_create_balance,
     quantize_cost,
     update_weighted_average_cost,
-    validate_quantity_for_item,
 )
-from app.services.sales_service import _resolve_customer
+from app.services.sales_service import _resolve_customer, returned_batches
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.unit_service import (
+    LineEntry,
+    ReturnedPart,
+    hold_items,
+    is_typed_credit,
+    price_out,
+    resolve_quantity,
+    return_credit,
+    snapshot_of,
+    with_price,
+)
 
 
 def _assert_return_in_scope(
@@ -76,7 +95,10 @@ def _assert_return_in_scope(
 
 
 def _to_sales_return_out(
-    ret: SalesReturn, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+    ret: SalesReturn,
+    users: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
+    batches: dict[uuid.UUID, list[BatchQuantityOut]],
 ) -> SalesReturnOut:
     return SalesReturnOut(
         id=ret.id,
@@ -114,15 +136,26 @@ def _to_sales_return_out(
                 sales_invoice_line_id=ln.sales_invoice_line_id,
                 stock_movement_id=ln.stock_movement_id,
                 condition=ln.condition,
+                unit_of_measure=ln.item.unit_of_measure,
                 quantity=ln.quantity,
                 return_unit_price=ln.return_unit_price,
                 line_total=ln.line_total,
+                entry=price_out(ln),
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
+                batches=batches.get(ln.id, []),
             )
             for ln in ret.lines
         ],
+    )
+
+
+def _batches_of(
+    db: Session, returns: Iterable[SalesReturn]
+) -> dict[uuid.UUID, list[BatchQuantityOut]]:
+    return batch_service.describe(
+        db, {ln.id: batch_service.from_json(ln.batches) for ret in returns for ln in ret.lines}
     )
 
 
@@ -145,7 +178,7 @@ def get_sales_return(
     if ret is None:
         raise NotFoundError("Sales return not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_sales_return_out(ret, users, branch_codes(db))
+    return _to_sales_return_out(ret, users, branch_codes(db), _batches_of(db, [ret]))
 
 
 def list_sales_returns(
@@ -167,7 +200,62 @@ def list_sales_returns(
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     codes = branch_codes(db)
-    return [_to_sales_return_out(r, users, codes) for r in rows]
+    batches = _batches_of(db, rows)
+    return [_to_sales_return_out(r, users, codes, batches) for r in rows]
+
+
+def _earlier_returns(
+    db: Session, inv_line: SalesInvoiceLine, pending: list[SalesReturnLine]
+) -> list[ReturnedPart]:
+    """Posted returns of an invoice line, and the lines of the return being made."""
+    posted = db.execute(
+        select(SalesReturnLine.quantity, SalesReturnLine.line_total, SalesReturnLine.price_typed)
+        .join(SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id)
+        .where(
+            SalesReturnLine.sales_invoice_line_id == inv_line.id,
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+        )
+    ).tuples()
+    return [ReturnedPart(*row) for row in posted] + [
+        ReturnedPart(ln.quantity, ln.line_total, ln.price_typed)
+        for ln in pending
+        if ln.sales_invoice_line_id == inv_line.id
+    ]
+
+
+def _returned_batches(
+    db: Session,
+    item: InventoryItem,
+    inv_line: SalesInvoiceLine,
+    ln_in: SalesReturnLineInput,
+    entered: LineEntry,
+    pending: list[SalesReturnLine],
+    *,
+    actor_id: uuid.UUID,
+) -> list[Part] | None:
+    """Batches of the goods that come back; None for an item that does not track them."""
+    chosen = batch_service.chosen_parts(db, item, ln_in.batches, entered)
+    if not item.tracks_batches:
+        return None
+    movement_id = inv_line.stock_movement_id
+    sold = batch_service.parts_of_movements(db, [movement_id]).get(movement_id or uuid.UUID(int=0))
+    if sold is None:
+        # Sold before the item tracked batches: nobody knows which one, unless the user does.
+        if chosen is not None:
+            return chosen
+        older = batch_service.placeholder(db, item, actor_id=actor_id)
+        return [Part(older.id, entered.quantity)]
+    back = returned_batches(db, [inv_line.id]).get(inv_line.id, [])
+    for ln in pending:
+        if ln.sales_invoice_line_id == inv_line.id:
+            back.extend(batch_service.from_json(ln.batches) or [])
+    left = remaining(sold, back)
+    if chosen is None and sum(left.values(), Decimal("0")) < entered.quantity:
+        # An earlier return was made while tracking was off and names no batch.
+        left = remaining(sold, [])
+    return batch_service.pick_from_line(
+        db, item, left, entered.quantity, chosen, what="can still come back from this sale"
+    )
 
 
 def create_sales_return(
@@ -238,6 +326,14 @@ def create_sales_return(
 
     inv_lines_by_id = {ln.id: ln for ln in inv.lines}
 
+    hold_items(
+        db,
+        (
+            inv_lines_by_id[ln_in.sales_invoice_line_id].item_id
+            for ln_in in payload.lines
+            if ln_in.sales_invoice_line_id in inv_lines_by_id
+        ),
+    )
     # Lock inventory balances deterministically for good returns
     good_item_ids = sorted(
         {
@@ -253,6 +349,7 @@ def create_sales_return(
     )
     for iid in good_item_ids:
         lock_or_create_balance(db, item_id=iid, location_id=loc.id)
+    lock_item_costs(db, good_item_ids)
 
     sys_settings = get_system_settings(db)
     return_number = next_sequence_codes(db, prefix=sys_settings.sales_return_prefix, count=1)[0]
@@ -260,6 +357,8 @@ def create_sales_return(
     ret_date = payload.return_date or date.today()
 
     je_lines: list[JournalLineInput] = []
+    # Cost differences of goods that arrive for stock below zero; posted in the same journal.
+    settlement_lines: list[JournalLineInput] = []
     ret_lines: list[SalesReturnLine] = []
     created_movements = []
     total_credit = Decimal("0")
@@ -274,36 +373,62 @@ def create_sales_return(
                 f"not in {inv.invoice_number}"
             )
         item = inv_line.item
-        validate_quantity_for_item(item, ln_in.quantity)
+        source = snapshot_of(inv_line)
+        entered = resolve_quantity(
+            db, item, quantity=ln_in.quantity, entry=ln_in.entry, sources=(source,)
+        )
+        quantity = entered.quantity
         returnable = max(Decimal("0"), inv_line.quantity - inv_line.quantity_returned)
-        if ln_in.quantity > returnable:
+        if quantity > returnable:
             raise ConflictError(
-                f"Cannot return {ln_in.quantity} of '{item.sku}': "
+                f"Cannot return {quantity} of '{item.sku}': "
                 f"only {returnable} remaining on {inv.invoice_number}"
             )
 
-        eff_price = (
-            quantize_cost(ln_in.return_unit_price)
-            if ln_in.return_unit_price is not None
-            else quantize_cost(inv_line.line_total / inv_line.quantity)
-        )
-        line_credit = quantize_money(ln_in.quantity * eff_price)
+        typed_price = ln_in.entry.price if ln_in.entry is not None else ln_in.return_unit_price
+        if typed_price is not None:
+            priced = with_price(entered, typed_price, default_base_price=Decimal("0"))
+            line_credit = priced.gross
+        else:
+            # The returned share of the net line total, so returns of the whole line credit
+            # exactly what was invoiced.
+            line_credit = return_credit(
+                total=inv_line.line_total,
+                quantity=inv_line.quantity,
+                returned_before=inv_line.quantity_returned,
+                returning=quantity,
+                earlier=_earlier_returns(db, inv_line, ret_lines),
+            )
+            # Prices for display, after discount: the credit is what counts.
+            priced = replace(
+                entered,
+                unit_price=quantize_cost(inv_line.line_total / inv_line.quantity),
+                gross=line_credit,
+                entered_price=(
+                    quantize_cost(line_credit / entered.entered_quantity)
+                    if entered.entered_quantity is not None
+                    else None
+                ),
+            )
         cogs_unit_cost = quantize_cost(inv_line.cogs_unit_cost)
-        line_cogs = quantize_money(ln_in.quantity * cogs_unit_cost)
+        line_cogs = quantize_money(quantity * cogs_unit_cost)
         total_credit += line_credit
 
         mv_id: uuid.UUID | None = None
         picked_serials: list[str] = []
+        batches: list[Part] | None = None
+        if item.item_type == ItemType.SERVICE.value and ln_in.batches:
+            raise ValidationDomainError(f"Service item '{item.sku}' cannot accept batches")
 
         if item.item_type != ItemType.SERVICE.value:
             # Handle serial validation / state transition
             inv_serials = set(inv_line.serial_numbers or [])
             req_serials = [s.strip() for s in ln_in.serial_numbers if s.strip()]
             if item.is_serialized:
-                if Decimal(len(req_serials)) != ln_in.quantity:
+                if Decimal(len(req_serials)) != quantity:
                     raise ValidationDomainError(
                         f"Serialized return '{item.sku}' requires "
-                        f"{int(ln_in.quantity)} serial numbers"
+                        f"{int(quantity)} serial numbers"
                     )
                 if inv_serials and not set(req_serials).issubset(inv_serials):
                     raise ValidationDomainError(
@@ -334,12 +459,15 @@ def create_sales_return(
                         su.notes = f"Returned damaged/defective via {return_number}"
                 picked_serials = [su.serial_number for su in sus]
 
+            batches = _returned_batches(
+                db, item, inv_line, ln_in, entered, ret_lines, actor_id=actor_id
+            )
             if ln_in.condition == ReturnCondition.GOOD_CONDITION:
                 # Rule 5.a: Good condition restores warehouse stock at invoice COGS cost
                 update_weighted_average_cost(
                     db,
                     item=item,
-                    added_qty=ln_in.quantity,
+                    added_qty=quantity,
                     incoming_unit_cost=cogs_unit_cost,
                     location_id=loc.id,
                 )
@@ -347,7 +475,7 @@ def create_sales_return(
                     db,
                     item=item,
                     location_id=loc.id,
-                    quantity_delta=ln_in.quantity,
+                    quantity_delta=quantity,
                     movement_type=MovementType.RETURN_TO_STOCK,
                     performed_by=actor_id,
                     dest_location_id=loc.id,
@@ -357,6 +485,8 @@ def create_sales_return(
                     total_cost=quantize_cost(line_cogs),
                     reason=f"Sales Return {return_number} (Good): {payload.reason.strip()}",
                     lock_already_held=True,
+                    settlement_lines=settlement_lines,
+                    batches=batches,
                 )
                 db.flush()
                 mv_id = mv.id
@@ -443,7 +573,7 @@ def create_sales_return(
                 )
             )
 
-        inv_line.quantity_returned += ln_in.quantity
+        inv_line.quantity_returned += quantity
         ret_lines.append(
             SalesReturnLine(
                 line_no=idx,
@@ -451,12 +581,21 @@ def create_sales_return(
                 sales_invoice_line_id=inv_line.id,
                 stock_movement_id=mv_id,
                 condition=ln_in.condition.value,
-                quantity=ln_in.quantity,
-                return_unit_price=eff_price,
+                quantity=quantity,
+                return_unit_price=priced.unit_price,
+                **priced.columns("entered_unit_price"),
                 line_total=line_credit,
+                price_typed=typed_price is not None
+                and is_typed_credit(
+                    line_credit,
+                    total=inv_line.line_total,
+                    quantity=inv_line.quantity,
+                    returning=quantity,
+                ),
                 cogs_unit_cost=cogs_unit_cost,
                 cogs_total=line_cogs,
                 serial_numbers=picked_serials,
+                batches=batch_service.to_json(batches),
             )
         )
 
@@ -469,6 +608,7 @@ def create_sales_return(
             inv.status = SalesInvoiceStatus.PAID.value
 
     je_id: uuid.UUID | None = None
+    je_lines.extend(settlement_lines)
     if je_lines:
         je = create_and_post_journal_entry(
             db,
@@ -561,6 +701,12 @@ def reverse_sales_return(
         select(SalesInvoice).where(SalesInvoice.id == ret.sales_invoice_id).with_for_update()
     )
     assert inv is not None
+    # Read the lines again under the invoice lock: another return may have changed them.
+    db.scalars(
+        select(SalesInvoiceLine)
+        .where(SalesInvoiceLine.invoice_id == inv.id)
+        .execution_options(populate_existing=True)
+    ).all()
     loc = db.get(Location, ret.location_id)
     assert loc is not None
 
@@ -573,7 +719,24 @@ def reverse_sales_return(
     inv_default_id = acc_defaults["inventory"]
     assert ar_acc_id and sales_ret_acc_id and cogs_acc_id and inv_adj_acc_id and inv_default_id
 
+    # Balances first, in item order, as every document does (see ``lock_item_costs``).
+    stock_items = sorted(
+        {
+            ln.item_id
+            for ln in ret.lines
+            if ln.item.item_type != ItemType.SERVICE.value
+            and ln.condition == ReturnCondition.GOOD_CONDITION.value
+        },
+        key=str,
+    )
+    for item_id in stock_items:
+        lock_or_create_balance(db, item_id=item_id, location_id=loc.id)
+    lock_item_costs(db, stock_items)
+
     rev_lines: list[JournalLineInput] = []
+    # Undoing goods that came in while stock was below zero may leave a cost difference.
+    settlement_lines: list[JournalLineInput] = []
+    taken_out: list[StockMovement] = []
 
     for ln in ret.lines:
         item = ln.item
@@ -635,8 +798,10 @@ def reverse_sales_return(
                     su.notes = f"Reverted return {ret.return_number}"
 
             if ln.condition == ReturnCondition.GOOD_CONDITION.value:
-                lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
-                apply_stock_movement(
+                original = (
+                    db.get(StockMovement, ln.stock_movement_id) if ln.stock_movement_id else None
+                )
+                movement = apply_stock_movement(
                     db,
                     item=item,
                     location_id=loc.id,
@@ -651,7 +816,13 @@ def reverse_sales_return(
                     total_cost=quantize_cost(-ln.cogs_total),
                     reason=f"Reverse Sales Return {ret.return_number}: {payload.reason.strip()}",
                     lock_already_held=True,
+                    settlement_lines=(
+                        settlement_lines
+                        if original is not None and arrived_below_zero(db, original)
+                        else None
+                    ),
                 )
+                taken_out.append(movement)
                 if ln.cogs_total > Decimal("0"):
                     line_inv_acc = (
                         item.inventory_account_id or loc.inventory_account_id or inv_default_id
@@ -717,7 +888,9 @@ def reverse_sales_return(
         else:
             inv.status = SalesInvoiceStatus.POSTED.value
 
-    if ret.journal_entry_id is not None and rev_lines:
+    rev_lines.extend(settlement_lines)
+    # Without a return journal (no price, no cost) only a cost difference is posted.
+    if rev_lines and (ret.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
             entry_date=payload.reversal_date or date.today(),
@@ -731,10 +904,12 @@ def reverse_sales_return(
             branch_id=ret.branch_id,
             commit=False,
         )
-        orig_je = db.get(JournalEntry, ret.journal_entry_id)
+        orig_je = db.get(JournalEntry, ret.journal_entry_id) if ret.journal_entry_id else None
         if orig_je is not None:
             orig_je.status = JournalStatus.REVERSED.value
         ret.reversal_journal_entry_id = rev_je.id
+        for movement in taken_out:
+            movement.journal_entry_id = rev_je.id
 
     ret.status = SalesReturnStatus.REVERSED.value
     ret.reversed_by = actor_id

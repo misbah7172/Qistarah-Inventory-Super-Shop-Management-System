@@ -145,11 +145,9 @@ def _bank_account(db: Session, account_id: uuid.UUID | None) -> Account:
 
 def _po_total(db: Session, po_id: uuid.UUID) -> Decimal:
     raw = db.scalar(
-        select(
-            func.coalesce(
-                func.sum(PurchaseOrderItem.quantity_ordered * PurchaseOrderItem.unit_cost), 0
-            )
-        ).where(PurchaseOrderItem.purchase_order_id == po_id)
+        select(func.coalesce(func.sum(PurchaseOrderItem.line_total), 0)).where(
+            PurchaseOrderItem.purchase_order_id == po_id
+        )
     )
     return quantize_money(Decimal(raw or 0))
 
@@ -834,6 +832,7 @@ def reverse_application(
         select(VendorAdvanceApplication)
         .where(VendorAdvanceApplication.id == application_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     assert bill is not None and adv is not None and row is not None
     if row.is_reversed:

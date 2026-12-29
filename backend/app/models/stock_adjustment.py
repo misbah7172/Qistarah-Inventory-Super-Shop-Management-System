@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -133,6 +134,11 @@ class StockAdjustmentLine(Base):
         Numeric(14, 4), nullable=False, default=Decimal("0")
     )
     serial_numbers: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    # Decrease: [{"batch_id", "quantity"}]. Increase: the same, or a new batch with "batch_no",
+    # "mfg_date" and "expiry_date" that is created on approval. NULL = not tracked.
+    batches: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     movement_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("stock_movements.id", ondelete="SET NULL"), nullable=True
     )

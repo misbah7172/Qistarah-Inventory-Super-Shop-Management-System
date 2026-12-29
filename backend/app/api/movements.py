@@ -7,13 +7,14 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.inventory import ReverseMovementRequest, StockMovementOut
 from app.services.inventory_service import delete_movement, list_movements, reverse_movement
 
-router = APIRouter(prefix="/movements", tags=["movements"])
+router = APIRouter(prefix="/movements", tags=["movements"], route_class=cost_redacting_route())
 
 
 @router.get("", response_model=PaginatedResponse[StockMovementOut])
@@ -23,6 +24,7 @@ def list_movements_endpoint(
     movement_type: str | None = None,
     performed_by: uuid.UUID | None = None,
     reference_id: str | None = None,
+    batch_id: uuid.UUID | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = Query(default=1, ge=1),
@@ -38,6 +40,7 @@ def list_movements_endpoint(
         movement_type=movement_type,
         performed_by=performed_by,
         reference_id=reference_id,
+        batch_id=batch_id,
         date_from=date_from,
         date_to=date_to,
         page=page,

@@ -16,7 +16,8 @@ import { useSearchParams } from "react-router-dom";
 
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentsPanel } from "@/components/common/Attachments";
-import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
+import { formatCurrency } from "@/components/common/StockStatusBadge";
+import { BatchSummary } from "@/components/common/BatchPicker";
 import {
   AccountQuickAddSelect,
   LocationQuickAddSelect,
@@ -49,9 +50,22 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
-import { SalesLineEditor, type SalesDraftLine } from "@/features/sales/SalesLineEditor";
+import { COSTS_PERMISSION } from "@/lib/costs";
+import {
+  SalesLineEditor,
+  hasBatchProblem,
+  hasMissingPrice,
+  newSalesLine,
+  salesLineBody,
+  withListPrices,
+  type SalesDraftLine,
+} from "@/features/sales/SalesLineEditor";
+import { SaleError } from "@/features/sales/SaleError";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
+import { businessToday, minPriceOverride, useListPrices } from "@/lib/prices";
+import { formatQuantity } from "@/lib/units";
 import type {
   Account,
   CustomerPaymentOut,
@@ -92,9 +106,11 @@ export function SalesInvoicesPage() {
   const canWrite = hasPermission("sales:write");
   const canPost = hasPermission("sales:post");
   const canOverride = hasPermission("sales:override_credit_limit");
+  const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [statusFilter, setStatusFilter] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
   const [fromShipOpen, setFromShipOpen] = useState(false);
   const [detailInvId, setDetailInvId] = useState<string | null>(null);
   const [postTarget, setPostTarget] = useState<SalesInvoiceSummary | null>(null);
@@ -111,7 +127,7 @@ export function SalesInvoicesPage() {
   // Create Invoice state
   const [customerId, setCustomerId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [invoiceDate, setInvoiceDate] = useState(businessToday);
   const [notes, setNotes] = useState("");
   const [postImmediately, setPostImmediately] = useState(false);
   const [allowOverride, setAllowOverride] = useState(false);
@@ -128,9 +144,15 @@ export function SalesInvoicesPage() {
   const [payCustId, setPayCustId] = useState("");
   const [payAccountId, setPayAccountId] = useState("");
   const [payMethod, setPayMethod] = useState<PaymentMethod>("bank_transfer");
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(businessToday);
   const [payRef, setPayRef] = useState("");
   const [allocMap, setAllocMap] = useState<Record<string, string>>({});
+
+  const prices = useListPrices(
+    lines.map((l) => l.item_id),
+    { customerId, onDate: invoiceDate, enabled: createOpen }
+  );
+  const pricedLines = withListPrices(lines, prices);
 
   const invoicesQuery = useQuery({
     queryKey: ["sales", "invoices", statusFilter],
@@ -190,25 +212,15 @@ export function SalesInvoicesPage() {
   );
 
   const openCreate = (presetCustomerId = "") => {
-    const first = allItems[0];
+    createInvMut.reset();
     setCustomerId(presetCustomerId);
     setLocationId(locationsQuery.data?.[0]?.id ?? "");
-    setInvoiceDate(new Date().toISOString().slice(0, 10));
+    setInvoiceDate(businessToday());
     setNotes("");
     setPostImmediately(canPost);
     setAllowOverride(false);
     setOverrideReason("");
-    setLines([
-      {
-        key: `inv-${Date.now()}`,
-        item_id: first?.id ?? "",
-        description: first ? `${first.sku} - ${first.name}` : "",
-        quantity: "1",
-        unit_price: first?.selling_price ?? first?.unit_cost ?? "0.00",
-        discount_percent: "0",
-        serials_csv: "",
-      },
-    ]);
+    setLines([newSalesLine(`inv-${Date.now()}`, undefined)]);
     setCreateOpen(true);
   };
 
@@ -241,8 +253,8 @@ export function SalesInvoicesPage() {
     queryClient.invalidateQueries({ queryKey: ["serials"] });
   };
 
-  const createInvMut = useMutation<SalesInvoiceDetail, ApiError>({
-    mutationFn: () =>
+  const createInvMut = useMutation<SalesInvoiceDetail, ApiError, string | undefined>({
+    mutationFn: (reason) =>
       apiRequest<SalesInvoiceDetail>("/sales/invoices", {
         method: "POST",
         body: JSON.stringify({
@@ -253,16 +265,14 @@ export function SalesInvoicesPage() {
           post_immediately: postImmediately,
           allow_credit_limit_override: allowOverride,
           credit_limit_override_reason: allowOverride ? overrideReason.trim() || null : null,
-          lines: lines.map((l) => ({
-            item_id: l.item_id,
-            description: l.description.trim() || null,
-            quantity: l.quantity,
-            unit_price: l.unit_price,
-            discount_percent: l.discount_percent || "0",
+          ...minPriceOverride(reason),
+          lines: pricedLines.map((l) => ({
+            ...salesLineBody(l),
             serial_numbers: l.serials_csv
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean),
+            batches: chosenBody(l.batches),
           })),
         }),
       }),
@@ -272,14 +282,15 @@ export function SalesInvoicesPage() {
     },
   });
 
-  const fromShipMut = useMutation<SalesInvoiceDetail, ApiError>({
-    mutationFn: () =>
+  const fromShipMut = useMutation<SalesInvoiceDetail, ApiError, string | undefined>({
+    mutationFn: (reason) =>
       apiRequest<SalesInvoiceDetail>("/sales/invoices/from-shipment", {
         method: "POST",
         body: JSON.stringify({
           shipment_id: shipId,
           customer_id: shipCustId || null,
           post_immediately: canPost && shipPostNow,
+          ...minPriceOverride(reason),
         }),
       }),
     onSuccess: () => {
@@ -288,13 +299,14 @@ export function SalesInvoicesPage() {
     },
   });
 
-  const postDraftMut = useMutation<SalesInvoiceDetail, ApiError>({
-    mutationFn: () =>
+  const postDraftMut = useMutation<SalesInvoiceDetail, ApiError, string | undefined>({
+    mutationFn: (reason) =>
       apiRequest<SalesInvoiceDetail>(`/sales/invoices/${postTarget?.id}/post`, {
         method: "POST",
         body: JSON.stringify({
           allow_credit_limit_override: postOverride,
           credit_limit_override_reason: postOverride ? postOverrideReason.trim() || null : null,
+          ...minPriceOverride(reason),
         }),
       }),
     onSuccess: () => {
@@ -468,7 +480,9 @@ export function SalesInvoicesPage() {
                     <TableHead>Dates</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Total</TableHead>
-                    <TableHead className="text-right">COGS</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">COGS</TableHead>
+                    )}
                     <TableHead className="text-right">Balance Due</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -476,7 +490,7 @@ export function SalesInvoicesPage() {
                 <TableBody>
                   {invoices.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                      <TableCell colSpan={canSeeCosts ? 8 : 7} className="py-8 text-center text-muted-foreground">
                         No sales invoices created yet.
                       </TableCell>
                     </TableRow>
@@ -503,13 +517,20 @@ export function SalesInvoicesPage() {
                           <Badge variant={invStatusVariant(inv.status)} className="capitalize">
                             {inv.status.replace(/_/g, " ")}
                           </Badge>
+                          {inv.below_min_price && (
+                            <Badge variant="destructive" className="ml-1">
+                              Below minimum price
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell className="text-right font-mono">
                           {formatCurrency(inv.total, symbol)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                          {formatCurrency(inv.total_cogs, symbol)}
-                        </TableCell>
+                        {canSeeCosts && (
+                          <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                            {formatCurrency(inv.total_cogs, symbol)}
+                          </TableCell>
+                        )}
                         <TableCell className="text-right font-mono font-semibold">
                           {formatCurrency(inv.balance_due, symbol)}
                         </TableCell>
@@ -685,7 +706,11 @@ export function SalesInvoicesPage() {
               deducts warehouse stock and posts AR, Sales, and COGS entries.
             </DialogDescription>
           </DialogHeader>
-          {createInvMut.isError && <Alert variant="destructive">{createInvMut.error.message}</Alert>}
+          <SaleError
+            error={createInvMut.error}
+            pending={createInvMut.isPending || scanBusy}
+            onApprove={createInvMut.mutate}
+          />
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1">
@@ -701,7 +726,14 @@ export function SalesInvoicesPage() {
               </div>
               <div className="space-y-1">
                 <Label>Dispatch Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                <LocationQuickAddSelect
+                  value={locationId}
+                  onChange={(v) => {
+                    setLocationId(v);
+                    // Chosen batches belong to the stock of the old location.
+                    setLines((all) => all.map((l) => ({ ...l, batches: null })));
+                  }}
+                >
                   {(locationsQuery.data ?? []).map((loc) => (
                     <option key={loc.id} value={loc.id}>
                       {loc.code} — {loc.name}
@@ -719,7 +751,16 @@ export function SalesInvoicesPage() {
               </div>
             </div>
 
-            <SalesLineEditor showSerials lines={lines} items={allItems} onChange={setLines} />
+            <SalesLineEditor
+              showSerials
+              stockLocationId={locationId}
+              lines={lines}
+              prices={prices}
+              items={allItems}
+              onChange={setLines}
+              onBusyChange={setScanBusy}
+              saving={createInvMut.isPending}
+            />
 
             {canPost && (
               <div className="space-y-2 rounded-md border p-3 text-xs">
@@ -766,9 +807,13 @@ export function SalesInvoicesPage() {
               disabled={
                 !customerId ||
                 lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
+                prices.pending ||
+                hasMissingPrice(pricedLines) ||
+                hasBatchProblem(lines) ||
+                scanBusy ||
                 createInvMut.isPending
               }
-              onClick={() => createInvMut.mutate()}
+              onClick={() => createInvMut.mutate(undefined)}
             >
               {createInvMut.isPending
                 ? "Saving..."
@@ -789,7 +834,11 @@ export function SalesInvoicesPage() {
               Reuses the Shipment&apos;s stock movements and COGS so inventory is never deducted twice.
             </DialogDescription>
           </DialogHeader>
-          {fromShipMut.isError && <Alert variant="destructive">{fromShipMut.error.message}</Alert>}
+          <SaleError
+            error={fromShipMut.error}
+            pending={fromShipMut.isPending}
+            onApprove={fromShipMut.mutate}
+          />
           <div className="space-y-3">
             <div className="space-y-1">
               <Label>Uninvoiced Confirmed Shipment *</Label>
@@ -838,7 +887,7 @@ export function SalesInvoicesPage() {
             </Button>
             <Button
               disabled={!shipId || !shipCustId || fromShipMut.isPending}
-              onClick={() => fromShipMut.mutate()}
+              onClick={() => fromShipMut.mutate(undefined)}
             >
               {fromShipMut.isPending ? "Creating..." : "Create Invoice"}
             </Button>
@@ -855,7 +904,11 @@ export function SalesInvoicesPage() {
               Posts AR Revenue + deducts warehouse stock &amp; recognizes COGS.
             </DialogDescription>
           </DialogHeader>
-          {postDraftMut.isError && <Alert variant="destructive">{postDraftMut.error.message}</Alert>}
+          <SaleError
+            error={postDraftMut.error}
+            pending={postDraftMut.isPending}
+            onApprove={postDraftMut.mutate}
+          />
           {canOverride && (
             <div className="space-y-2 text-xs">
               <label className="flex cursor-pointer items-center gap-2 font-medium">
@@ -879,7 +932,7 @@ export function SalesInvoicesPage() {
             <Button variant="outline" onClick={() => setPostTarget(null)}>
               Cancel
             </Button>
-            <Button disabled={postDraftMut.isPending} onClick={() => postDraftMut.mutate()}>
+            <Button disabled={postDraftMut.isPending} onClick={() => postDraftMut.mutate(undefined)}>
               {postDraftMut.isPending ? "Posting..." : "Post Invoice"}
             </Button>
           </DialogFooter>
@@ -1037,9 +1090,11 @@ export function SalesInvoicesPage() {
                   </strong>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">COGS / Balance:</span>{" "}
+                  <span className="text-muted-foreground">
+                    {canSeeCosts ? "COGS / Balance:" : "Balance:"}
+                  </span>{" "}
                   <strong className="font-mono">
-                    {formatCurrency(detailQuery.data.total_cogs, symbol)} /{" "}
+                    {canSeeCosts && <>{formatCurrency(detailQuery.data.total_cogs, symbol)} / </>}
                     {formatCurrency(detailQuery.data.balance_due, symbol)}
                   </strong>
                 </div>
@@ -1050,7 +1105,9 @@ export function SalesInvoicesPage() {
                     <TableHead>Item &amp; Serials</TableHead>
                     <TableHead className="text-right">Qty</TableHead>
                     <TableHead className="text-right">Net Total</TableHead>
-                    <TableHead className="text-right">COGS</TableHead>
+                    {canSeeCosts && (
+                      <TableHead className="text-right">COGS</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1058,21 +1115,34 @@ export function SalesInvoicesPage() {
                     <TableRow key={ln.id}>
                       <TableCell className="text-xs">
                         <div className="font-medium">{ln.description}</div>
+                        {ln.below_min_price && (
+                          <div className="text-xs text-destructive">Below minimum price</div>
+                        )}
+                        {ln.min_price_overridden && (
+                          <div className="text-xs text-amber-700">
+                            Sold below minimum price
+                            {ln.min_price_override_reason && `: ${ln.min_price_override_reason}`}
+                          </div>
+                        )}
                         {ln.serial_numbers.length > 0 && (
                           <div className="font-mono text-muted-foreground">
                             Serials: {ln.serial_numbers.join(", ")}
                           </div>
                         )}
+                        <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(ln.quantity)}
+                        {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)}
+                        {ln.entry && ` × ${formatCurrency(ln.entry.unit_price, symbol)}`}
                       </TableCell>
                       <TableCell className="text-right font-mono font-medium">
                         {formatCurrency(ln.line_total, symbol)}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                        {formatCurrency(ln.cogs_total, symbol)}
-                      </TableCell>
+                      {canSeeCosts && (
+                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                          {formatCurrency(ln.cogs_total, symbol)}
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>

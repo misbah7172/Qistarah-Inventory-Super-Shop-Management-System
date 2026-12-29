@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 
@@ -9,6 +10,14 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -21,48 +30,55 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAuth } from "@/features/auth/useAuth";
+import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
+import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
+import { NegativeStockCard } from "@/features/inventory/NegativeStockSettings";
+import { ScaleFormatsCard } from "@/features/users/ScaleFormatsCard";
 import { ApiError, apiRequest } from "@/lib/api";
 import type {
   Account,
   AuditLog,
-  Category,
   Location,
   LocationType,
+  Role,
   SystemSetting,
   User,
-  UserRole,
 } from "@/types/api";
 
 export function SettingsPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user: currentUser } = useAuth();
   const queryClient = useQueryClient();
 
   const canManageUsers = hasPermission("users:manage");
   const canManageSettings = hasPermission("settings:manage");
   const canWriteLocations = hasPermission("locations:write");
-  const canWriteCategories = hasPermission("categories:write");
   const canReadAudit = hasPermission("audit:read");
 
   // Forms state
   const [locCode, setLocCode] = useState("");
   const [locName, setLocName] = useState("");
-  const [locType, setLocType] = useState<LocationType>("rack");
-
-  const [catName, setCatName] = useState("");
+  const [locType, setLocType] = useState<LocationType>("warehouse");
 
   const [newUsername, setNewUsername] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newFullName, setNewFullName] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [newRole, setNewRole] = useState<UserRole>("operator");
+  const [newRoleId, setNewRoleId] = useState("");
+
+  const [resetTarget, setResetTarget] = useState<User | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+
+  const [idleMinutes, setIdleMinutes] = useState("30");
+  const [singleSession, setSingleSession] = useState(false);
 
   const [companyName, setCompanyName] = useState("");
   const [cmPrefix, setCmPrefix] = useState("");
   const [fdPrefix, setFdPrefix] = useState("");
-  const [currencyCode, setCurrencyCode] = useState("USD");
-  const [currencySymbol, setCurrencySymbol] = useState("$");
+  const [currencyCode, setCurrencyCode] = useState("BDT");
+  const [currencySymbol, setCurrencySymbol] = useState("৳");
   const [fiscalStartMonth, setFiscalStartMonth] = useState("1");
+  const [nearExpiryDays, setNearExpiryDays] = useState("30");
+  const nearExpiryValid = /^\d{1,3}$/.test(nearExpiryDays) && Number(nearExpiryDays) <= 365;
   const [goLiveDate, setGoLiveDate] = useState("");
   const [newUnit, setNewUnit] = useState("");
   const [unitError, setUnitError] = useState<string | null>(null);
@@ -71,18 +87,10 @@ export function SettingsPage() {
   const [deleteLocTarget, setDeleteLocTarget] = useState<Location | null>(null);
   const [deleteLocErr, setDeleteLocErr] = useState<string | null>(null);
   const [deleteLocCanDeactivate, setDeleteLocCanDeactivate] = useState(false);
-  const [deleteCatTarget, setDeleteCatTarget] = useState<Category | null>(null);
-  const [deleteCatErr, setDeleteCatErr] = useState<string | null>(null);
-  const [deleteCatCanDeactivate, setDeleteCatCanDeactivate] = useState(false);
 
   const locationsQuery = useQuery({
     queryKey: ["locations", "all"],
     queryFn: () => apiRequest<Location[]>("/locations?include_inactive=true"),
-  });
-
-  const categoriesQuery = useQuery({
-    queryKey: ["categories", "all"],
-    queryFn: () => apiRequest<Category[]>("/categories?include_inactive=true"),
   });
 
   const usersQuery = useQuery({
@@ -91,6 +99,16 @@ export function SettingsPage() {
     enabled: canManageUsers,
   });
 
+  // Role picker: GET /roles is allowed for users:manage as well as roles:manage.
+  const rolesQuery = useQuery({
+    queryKey: ["roles"],
+    queryFn: () => apiRequest<Role[]>("/roles"),
+    enabled: canManageUsers,
+  });
+  const activeRoles = (rolesQuery.data ?? []).filter((r) => r.is_active);
+  const defaultRoleId = activeRoles.find((r) => r.code === "cashier")?.id ?? activeRoles[0]?.id ?? "";
+  const selectedNewRoleId = newRoleId || defaultRoleId;
+
   const settingsQuery = useQuery({
     queryKey: ["settings"],
     queryFn: async () => {
@@ -98,10 +116,13 @@ export function SettingsPage() {
       setCompanyName(s.company_name);
       setCmPrefix(s.serial_prefix_custom_module);
       setFdPrefix(s.serial_prefix_finished_device);
-      setCurrencyCode(s.currency_code || "USD");
-      setCurrencySymbol(s.currency_symbol || "$");
+      setCurrencyCode(s.currency_code || "BDT");
+      setCurrencySymbol(s.currency_symbol || "৳");
       setFiscalStartMonth(String(s.fiscal_year_start_month || 1));
+      setNearExpiryDays(String(s.near_expiry_days));
       setGoLiveDate(s.accounting_go_live_date || "");
+      setIdleMinutes(String(s.idle_timeout_minutes));
+      setSingleSession(s.single_active_session);
       return s;
     },
   });
@@ -168,47 +189,6 @@ export function SettingsPage() {
     },
   });
 
-  const createCategoryMut = useMutation<Category, ApiError>({
-    mutationFn: () =>
-      apiRequest<Category>("/categories", {
-        method: "POST",
-        body: JSON.stringify({ name: catName.trim() }),
-      }),
-    onSuccess: () => {
-      setCatName("");
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-  });
-
-  const toggleCategoryMut = useMutation<Category, ApiError, { id: string; is_active: boolean }>({
-    mutationFn: ({ id, is_active }) =>
-      apiRequest<Category>(`/categories/${id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_active }),
-      }),
-    onSuccess: () => {
-      setDeleteCatTarget(null);
-      setDeleteCatErr(null);
-      setDeleteCatCanDeactivate(false);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-    onError: (err) => setDeleteCatErr(err.message),
-  });
-
-  const deleteCategoryMut = useMutation<void, ApiError, string>({
-    mutationFn: (id) => apiRequest(`/categories/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      setDeleteCatTarget(null);
-      setDeleteCatErr(null);
-      setDeleteCatCanDeactivate(false);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-    },
-    onError: (err) => {
-      setDeleteCatErr(err.message);
-      if (err.status === 409) setDeleteCatCanDeactivate(true);
-    },
-  });
-
   const createUserMut = useMutation<User, ApiError>({
     mutationFn: () =>
       apiRequest<User>("/users", {
@@ -218,7 +198,7 @@ export function SettingsPage() {
           email: newEmail.trim(),
           full_name: newFullName.trim(),
           password: newPassword,
-          role: newRole,
+          role_id: selectedNewRoleId,
         }),
       }),
     onSuccess: () => {
@@ -230,7 +210,7 @@ export function SettingsPage() {
     },
   });
 
-  const updateUserMut = useMutation<User, ApiError, { id: string; is_active?: boolean; role?: UserRole }>({
+  const updateUserMut = useMutation<User, ApiError, { id: string; is_active?: boolean; role_id?: string }>({
     mutationFn: ({ id, ...body }) =>
       apiRequest<User>(`/users/${id}`, {
         method: "PATCH",
@@ -238,6 +218,40 @@ export function SettingsPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
+      queryClient.invalidateQueries({ queryKey: ["roles"] });
+    },
+  });
+
+  const resetPasswordMut = useMutation<User, ApiError, { id: string; password: string }>({
+    mutationFn: ({ id, password }) =>
+      apiRequest<User>(`/users/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ password }),
+      }),
+    onSuccess: () => {
+      setResetTarget(null);
+      setResetPassword("");
+    },
+  });
+
+  const canManageSecurity = canManageSettings && canManageUsers;
+  const idleMinutesValue = Number(idleMinutes);
+  const idleMinutesValid =
+    Number.isInteger(idleMinutesValue) && idleMinutesValue >= 5 && idleMinutesValue <= 1440;
+
+  const updateSecurityMut = useMutation<SystemSetting, ApiError>({
+    mutationFn: () =>
+      apiRequest<SystemSetting>("/settings", {
+        method: "PATCH",
+        body: JSON.stringify({
+          idle_timeout_minutes: idleMinutesValue,
+          single_active_session: singleSession,
+        }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      // The new inactivity limit applies to this tab right away.
+      queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY });
     },
   });
 
@@ -250,13 +264,15 @@ export function SettingsPage() {
           serial_prefix_custom_module: cmPrefix.trim(),
           serial_prefix_finished_device: fdPrefix.trim(),
           currency_code: currencyCode.trim().toUpperCase(),
-          currency_symbol: currencySymbol.trim() || "$",
+          currency_symbol: currencySymbol.trim() || "৳",
           fiscal_year_start_month: Number(fiscalStartMonth) || 1,
+          near_expiry_days: Number(nearExpiryDays),
           accounting_go_live_date: goLiveDate.trim() || null,
         }),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
+      queryClient.invalidateQueries({ queryKey: ["items", "batches"] });
     },
   });
 
@@ -296,8 +312,9 @@ export function SettingsPage() {
         <TabsList>
           <TabsTrigger value="locations">Locations</TabsTrigger>
           <TabsTrigger value="categories">Categories</TabsTrigger>
+          <TabsTrigger value="brands">Brands</TabsTrigger>
           {canManageUsers && <TabsTrigger value="users">Users &amp; Roles</TabsTrigger>}
-          <TabsTrigger value="system">System Prefixes</TabsTrigger>
+          <TabsTrigger value="system">System &amp; Scale</TabsTrigger>
           {canReadAudit && <TabsTrigger value="audit">Audit Log</TabsTrigger>}
         </TabsList>
 
@@ -313,7 +330,7 @@ export function SettingsPage() {
                 )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                   <Input
-                    placeholder="Location code (e.g. LOC-A1)"
+                    placeholder="Location code (e.g. WH-2)"
                     value={locCode}
                     onChange={(e) => setLocCode(e.target.value)}
                   />
@@ -323,12 +340,11 @@ export function SettingsPage() {
                     onChange={(e) => setLocName(e.target.value)}
                   />
                   <Select
+                    aria-label="Location type"
                     value={locType}
                     onChange={(e) => setLocType(e.target.value as LocationType)}
                   >
                     <option value="warehouse">Warehouse</option>
-                    <option value="rack">Rack</option>
-                    <option value="shelf">Shelf</option>
                     <option value="box">Box</option>
                   </Select>
                   <Button
@@ -414,6 +430,7 @@ export function SettingsPage() {
                                   setDeleteLocTarget(loc);
                                 }}
                                 title="Delete unused location"
+                                aria-label={`Delete location ${loc.code}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -429,91 +446,12 @@ export function SettingsPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="categories" className="space-y-4">
-          {canWriteCategories && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Add Category</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {createCategoryMut.isError && (
-                  <Alert variant="destructive">{createCategoryMut.error.message}</Alert>
-                )}
-                <div className="flex max-w-md gap-2">
-                  <Input
-                    placeholder="Enter category name"
-                    value={catName}
-                    onChange={(e) => setCatName(e.target.value)}
-                  />
-                  <Button
-                    disabled={!catName.trim() || createCategoryMut.isPending}
-                    onClick={() => createCategoryMut.mutate()}
-                  >
-                    Add
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+        <TabsContent value="categories">
+          <CategoriesTab />
+        </TabsContent>
 
-          <Card>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Slug</TableHead>
-                    <TableHead>Status</TableHead>
-                    {canWriteCategories && <TableHead className="text-right">Actions</TableHead>}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(categoriesQuery.data ?? []).map((cat) => (
-                    <TableRow key={cat.id}>
-                      <TableCell className="font-medium">{cat.name}</TableCell>
-                      <TableCell className="font-mono text-xs">{cat.slug}</TableCell>
-                      <TableCell>
-                        <Badge variant={cat.is_active ? "success" : "secondary"}>
-                          {cat.is_active ? "Active" : "Inactive"}
-                        </Badge>
-                      </TableCell>
-                      {canWriteCategories && (
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() =>
-                                toggleCategoryMut.mutate({
-                                  id: cat.id,
-                                  is_active: !cat.is_active,
-                                })
-                              }
-                            >
-                              {cat.is_active ? "Deactivate" : "Activate"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="text-destructive hover:text-destructive"
-                              onClick={() => {
-                                setDeleteCatErr(null);
-                                setDeleteCatCanDeactivate(false);
-                                setDeleteCatTarget(cat);
-                              }}
-                              title="Delete unused category"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+        <TabsContent value="brands">
+          <BrandsTab />
         </TabsContent>
 
         {canManageUsers && (
@@ -550,16 +488,19 @@ export function SettingsPage() {
                   />
                   <div className="flex gap-2">
                     <Select
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value as UserRole)}
+                      aria-label="Role"
+                      value={selectedNewRoleId}
+                      onChange={(e) => setNewRoleId(e.target.value)}
                     >
-                      <option value="admin">Admin</option>
-                      <option value="inventory_manager">Inventory Manager</option>
-                      <option value="operator">Operator</option>
-                      <option value="viewer">Viewer</option>
+                      {activeRoles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
                     </Select>
                     <Button
                       disabled={
+                        !selectedNewRoleId ||
                         !newUsername.trim() ||
                         !newEmail.trim() ||
                         newPassword.length < 8 ||
@@ -571,9 +512,15 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  The user must choose their own password when they first sign in.
+                </p>
               </CardContent>
             </Card>
 
+            {updateUserMut.isError && (
+              <Alert variant="destructive">{updateUserMut.error.message}</Alert>
+            )}
             <Card>
               <CardContent className="p-0">
                 <Table>
@@ -595,18 +542,21 @@ export function SettingsPage() {
                         <TableCell className="text-muted-foreground">{u.email}</TableCell>
                         <TableCell>
                           <Select
-                            value={u.role}
+                            aria-label={`Role of ${u.username}`}
+                            value={u.role.id}
                             onChange={(e) =>
-                              updateUserMut.mutate({
-                                id: u.id,
-                                role: e.target.value as UserRole,
-                              })
+                              updateUserMut.mutate({ id: u.id, role_id: e.target.value })
                             }
                           >
-                            <option value="admin">Admin</option>
-                            <option value="inventory_manager">Inventory Manager</option>
-                            <option value="operator">Operator</option>
-                            <option value="viewer">Viewer</option>
+                            {/* Keep the current role selectable even if it is now inactive. */}
+                            {!activeRoles.some((r) => r.id === u.role.id) && (
+                              <option value={u.role.id}>{u.role.name}</option>
+                            )}
+                            {activeRoles.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
                           </Select>
                         </TableCell>
                         <TableCell>
@@ -615,15 +565,34 @@ export function SettingsPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              updateUserMut.mutate({ id: u.id, is_active: !u.is_active })
-                            }
-                          >
-                            {u.is_active ? "Disable" : "Enable"}
-                          </Button>
+                          <div className="inline-flex items-center gap-1">
+                            {u.id === currentUser?.id ? (
+                              <Button variant="outline" size="sm" asChild>
+                                <Link to={CHANGE_PASSWORD_PATH}>Change password</Link>
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  resetPasswordMut.reset();
+                                  setResetPassword("");
+                                  setResetTarget(u);
+                                }}
+                              >
+                                Reset password
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                updateUserMut.mutate({ id: u.id, is_active: !u.is_active })
+                              }
+                            >
+                              {u.is_active ? "Disable" : "Enable"}
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -634,7 +603,16 @@ export function SettingsPage() {
           </TabsContent>
         )}
 
-        <TabsContent value="system">
+        <TabsContent value="system" className="space-y-4">
+          {settingsQuery.data && (
+            <ScaleFormatsCard
+              saved={settingsQuery.data.scale_barcode_formats}
+              canEdit={canManageSettings}
+            />
+          )}
+          {settingsQuery.data && (
+            <NegativeStockCard allowed={settingsQuery.data.allow_negative_stock} />
+          )}
           <Card>
             <CardHeader>
               <CardTitle>Company &amp; Serial Prefixes</CardTitle>
@@ -681,7 +659,7 @@ export function SettingsPage() {
                   <Label htmlFor="currency_code">Currency Code</Label>
                   <Input
                     id="currency_code"
-                    placeholder="USD / BDT / EUR"
+                    placeholder="BDT / USD / EUR"
                     disabled={!canManageSettings}
                     value={currencyCode}
                     onChange={(e) => setCurrencyCode(e.target.value)}
@@ -712,6 +690,21 @@ export function SettingsPage() {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="near_expiry_days">Warn this many days before expiry</Label>
+                  <Input
+                    id="near_expiry_days"
+                    type="number"
+                    min={0}
+                    max={365}
+                    disabled={!canManageSettings}
+                    value={nearExpiryDays}
+                    onChange={(e) => setNearExpiryDays(e.target.value)}
+                  />
+                  {!nearExpiryValid && (
+                    <p className="text-xs text-destructive">Enter 0 to 365 days</p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
                   <Label htmlFor="go_live_date">Accounting Go-Live Date</Label>
                   <Input
                     id="go_live_date"
@@ -724,7 +717,7 @@ export function SettingsPage() {
               </div>
               {canManageSettings && (
                 <Button
-                  disabled={updateSettingsMut.isPending}
+                  disabled={updateSettingsMut.isPending || !nearExpiryValid}
                   onClick={() => updateSettingsMut.mutate()}
                 >
                   Save Settings
@@ -774,6 +767,70 @@ export function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Sign-in Security</CardTitle>
+              {!canManageSecurity && (
+                <CardDescription>
+                  Changing these needs both the settings and the user management permission.
+                </CardDescription>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {updateSecurityMut.isError && (
+                <Alert variant="destructive">{updateSecurityMut.error.message}</Alert>
+              )}
+              {updateSecurityMut.isSuccess && (
+                <Alert variant="success">Sign-in security saved.</Alert>
+              )}
+              <div className="max-w-xs space-y-1.5">
+                <Label htmlFor="idle_timeout_minutes">
+                  Sign out after inactivity (minutes)
+                </Label>
+                <Input
+                  id="idle_timeout_minutes"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  step={1}
+                  disabled={!canManageSecurity}
+                  value={idleMinutes}
+                  onChange={(e) => setIdleMinutes(e.target.value)}
+                />
+                <p
+                  className={
+                    idleMinutesValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"
+                  }
+                >
+                  From 5 to 1440 minutes (24 hours).
+                </p>
+              </div>
+              <div className="space-y-1 text-sm">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!canManageSecurity}
+                    checked={singleSession}
+                    onChange={(e) => setSingleSession(e.target.checked)}
+                  />
+                  Allow only one signed-in device per user
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  Signing in on a new device signs the user out everywhere else, from their next
+                  sign-in. To do this for some roles only, use the Roles page.
+                </p>
+              </div>
+              {canManageSecurity && (
+                <Button
+                  disabled={!idleMinutesValid || updateSecurityMut.isPending}
+                  onClick={() => updateSecurityMut.mutate()}
+                >
+                  Save Security Settings
+                </Button>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {canReadAudit && (
@@ -814,6 +871,45 @@ export function SettingsPage() {
         )}
       </Tabs>
 
+      <Dialog open={resetTarget !== null} onOpenChange={(open) => !open && setResetTarget(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Reset password: {resetTarget?.username}</DialogTitle>
+            <DialogDescription>
+              The user is signed out everywhere and must choose their own password at the next
+              sign-in.
+            </DialogDescription>
+          </DialogHeader>
+          {resetPasswordMut.isError && (
+            <Alert variant="destructive">{resetPasswordMut.error.message}</Alert>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="reset_password">Temporary password (min 8)</Label>
+            <Input
+              id="reset_password"
+              type="password"
+              autoComplete="new-password"
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setResetTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={resetPassword.length < 8 || resetPasswordMut.isPending}
+              onClick={() =>
+                resetTarget &&
+                resetPasswordMut.mutate({ id: resetTarget.id, password: resetPassword })
+              }
+            >
+              {resetPasswordMut.isPending ? "Saving..." : "Reset password"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDeleteDialog
         open={Boolean(deleteLocTarget)}
         onOpenChange={(o) => !o && setDeleteLocTarget(null)}
@@ -829,26 +925,6 @@ export function SettingsPage() {
                 isPending: toggleLocationMut.isPending,
                 onClick: () =>
                   toggleLocationMut.mutate({ id: deleteLocTarget.id, is_active: false }),
-              }
-            : undefined
-        }
-      />
-
-      <ConfirmDeleteDialog
-        open={Boolean(deleteCatTarget)}
-        onOpenChange={(o) => !o && setDeleteCatTarget(null)}
-        title={`Delete Category — ${deleteCatTarget?.name ?? ""}`}
-        description="Delete this category permanently? Categories referenced by items must be deactivated instead."
-        error={deleteCatErr}
-        isDeleting={deleteCategoryMut.isPending}
-        onConfirm={() => deleteCatTarget && deleteCategoryMut.mutate(deleteCatTarget.id)}
-        fallbackAction={
-          deleteCatCanDeactivate && deleteCatTarget
-            ? {
-                label: "Deactivate Instead",
-                isPending: toggleCategoryMut.isPending,
-                onClick: () =>
-                  toggleCategoryMut.mutate({ id: deleteCatTarget.id, is_active: false }),
               }
             : undefined
         }

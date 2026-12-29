@@ -29,7 +29,7 @@ Source of truth: `D:/Qistarah_Cox/docs/SRS_Features_and_Functionality.md` (SRS d
 - Columns: `id uuid`, `code varchar(16) unique`, `name varchar(128)`, `name_bn varchar(128)`, `address text`, `phone varchar(48)`, `logo_attachment_id` (FK `document_attachments`, nullable), `invoice_prefix varchar(16) unique`, `vat_bin varchar(32)`, `opening_hours jsonb`, `price_lock bool default false`, `is_head_office bool`, `is_active`, `created_at`, `updated_at`.
 - Partial unique index: at most one `is_head_office`.
 
-**Locations and warehouses.** The existing `locations` tree (`LocationType` warehouse/rack/shelf/box, `models/catalogue.py`) stays the physical model.
+**Locations and warehouses.** The existing `locations` tree (`LocationType` warehouse/rack/shelf/box, `models/catalogue.py`) stays the physical model. **Owner decision (2026-12-26): no bin, rack or shelf location per product. Do not build it, in goods receiving, item forms, picking lists or reports.**
 - Add `locations.branch_id uuid NOT NULL FK branches`. The service enforces that a child's branch equals its parent's. The column is denormalized onto every level so filters need one join.
 - Add warehouse-only fields:
   - `warehouse_kind varchar(24)`: `central | branch_store | sales_floor | transit | quarantine`
@@ -138,17 +138,17 @@ Downgrade drops the columns. Test on a copy of the demo seed (`app/seed_demo.py`
 
 ### 1.3 Units of measure and conversion
 
-- New table `item_units`:
-  - `id`, `item_id`, `unit_code varchar(24)` (from `system_settings.allowed_units`, extended with dozen/carton/set/kg)
-  - `factor_to_base numeric(14,6) > 0`, `is_base bool`
-  - `is_purchase_default`, `is_sale_default`, `is_active`
-  - Unique `(item_id, unit_code)`. Exactly one base unit per item, with factor 1, enforced in `catalogue_service`.
-- `inventory_items.unit_of_measure` stays as the base unit. Backfill one base `item_units` row per item.
-- **The stock ledger is always in base units.** Every document line (PO, GRN, bill, invoice, quotation, return, transfer, count) gets `unit_code`, `unit_factor numeric(14,6)` (snapshotted), `quantity` (as entered) and `base_quantity numeric(14,4)`.
-- Services convert before calling `apply_stock_movement`. Unit price is per entered unit, and unit cost is stored per base unit.
-- Rounding: `base_quantity` is quantized to 4 dp. Reject fractional base quantities for items marked `is_integer_qty`.
+Built in phase 33 (migrations `b6f1d8a3c724`, `c7e2a4b9d835`). It differs from the first plan in two ways: base columns are kept, and there is no base row.
+
+- `item_units` holds **packs only**: `item_id`, `unit_code varchar(24)`, `factor_to_base numeric(14,6)` (> 0, not 1), `is_purchase_default`, `is_sale_default`, `is_active`. Unique `(item_id, unit_code)`. The base unit is `inventory_items.unit_of_measure` (factor 1). In later tables `item_unit_id NULL` means the base unit.
+- **Every existing quantity, price and cost column stays per base unit**, so stock, WAC, matching and reports did not change meaning. Document lines gain nullable `entered_unit_code`, `unit_factor`, `entered_quantity` and `entered_unit_price` / `entered_unit_cost`; NULL means typed in the base unit. A CHECK ties them to the base quantity.
+- Line money is typed quantity x typed price, rounded once and stored. It is never rebuilt from base quantity x base price. Rounding between bill and stock value goes to Purchase Price Variance.
+- `inventory_items.whole_units_only` replaces the "unit is pcs" tests.
+- Still base unit only: stock adjustments and counts, direct receive/transfer on the item page, opening import, BOM, manufacturing, shipments, subscriptions.
 
 ### 1.4 Price tiers
+
+Built in phase 34 (migrations `f3a9c5d7e214`, `a8c2e6f4b917`). It differs from the first plan: `inventory_items.selling_price` was moved into `item_prices` and the column dropped, so there is one source of prices; the unit is `item_unit_id NULL` for the base unit; a pack without its own price costs piece price x factor. Prices include VAT.
 
 - `price_tiers(id, code unique: retail|wholesale|dealer|corporate, name, name_bn, is_system)`.
 - `item_prices`:
@@ -158,19 +158,19 @@ Downgrade drops the columns. Test on a copy of the demo seed (`app/seed_demo.py`
   - Partial unique index on `(item_id, item_unit_id, tier_id, coalesce(branch_id, ...), effective_from)`
 - `inventory_items.price_locked bool` blocks branch overrides. `branches.price_lock` blocks all overrides for that branch.
 - `recipients.price_tier_id` (customer default tier). Walk-in customers use `retail`.
-- `inventory_items.selling_price` stays as the legacy fallback and is migrated into retail/base-unit `item_prices`.
-- New `services/pricing_service.py` resolves prices in this order: branch override (if not locked), then central tier price, then retail. It is the single source for POS, wholesale and quotations.
+- `inventory_items.selling_price` was migrated into retail/base-unit `item_prices` and dropped; reading it gives today's head-office retail price.
+- New `services/pricing_service.py` resolves prices in this order: branch price (if not locked), then head-office price, for the customer's tier and then for retail. It is the single source for POS, wholesale and quotations.
 
 ### 1.5 Batch and expiry
 
-- Item flags: `inventory_items.track_batch bool`, `track_expiry bool`, `shelf_life_days int NULL`. Existing `is_serialized` remains for warranty serials.
-- New table `item_batches`: `id`, `item_id`, `batch_no varchar(64)`, `mfg_date`, `expiry_date`, `created_at`, unique `(item_id, batch_no)`.
-- `stock_movements.batch_id NULL` and `inventory_balances.batch_id NULL`.
-- **Change the unique constraint** `uq_inventory_balances_item_location` to `(item_id, location_id, batch_id) NULLS NOT DISTINCT` (PG16 supports this).
-- `lock_or_create_balance` and `apply_stock_movement` get a `batch_id` keyword argument.
-- **WAC stays per warehouse across batches.** Batches track quantity and expiry only, so costing stays unchanged and simple.
-- FEFO: a new `inventory_service.allocate_fefo(db, item, location_id, base_qty)` returns batch splits, ordered by expiry then received date, and skips expired batches. Sales services call it when the item is `track_expiry`.
-- Quarantine uses a `quarantine`-kind child location per warehouse and a `QUARANTINE_MOVE` movement type. The unused or rarely used `quantity_quarantined` column is kept but not extended (`catalogue_service.py:451` only reads it).
+Built in phase 37 (migration `a4e7c1d9b536`). It differs from the first plan, which put `batch_id` into `inventory_balances` and its unique key: several balance rows per item and location would have broken the average cost, the below-zero checks and the row lock every document takes.
+
+- Item flags `track_batch` and `track_expiry`, only for goods without serial numbers. `shelf_life_days` is not built; add it when somebody needs it.
+- `item_batches` (company-wide): `id`, `item_id`, `batch_no`, `batch_key`, `mfg_date`, `expiry_date`, `is_placeholder`, unique `(item_id, batch_key)`.
+- `batch_balances` (quantity per batch and location) and `stock_batch_entries` (append-only) below the one balance row. One document line stays one stock movement with one or more batch entries.
+- **WAC stays per warehouse across batches.** Batches track quantity and expiry only; there is no new accounting.
+- Order at sale (`batch_service.plan_out`): older stock without a date, then the earliest expiry. Expired batches are skipped. A batch can be chosen by hand.
+- Quarantine is still open (Phase 6): a `quarantine`-kind location per warehouse; moving goods there becomes a transfer of a chosen batch. `quantity_quarantined` is kept but not extended.
 
 ### 1.6 Counters and cash drawer sessions
 
@@ -207,7 +207,7 @@ Downgrade drops the columns. Test on a copy of the demo seed (`app/seed_demo.py`
 ### 1.8 Internationalization (Bangla)
 
 - Frontend: `react-i18next` with `frontend/src/locales/{en,bn}/<namespace>.json`.
-  - `users.locale varchar(8) default 'en'`, with a toggle in the header.
+  - `users.locale varchar(8) default 'en'`, with a toggle in the header. (Moved here from Phase 1 item 3: nothing used it yet, so the column is added with the Bangla / i18n work.)
   - Bundle the Noto Sans Bengali font (UI and print).
   - Money uses lakh grouping in `lib/currency.ts`: `Intl.NumberFormat('en-IN' | 'bn-BD', {currency:'BDT'})`.
 - Backend:
@@ -279,10 +279,10 @@ General rules for every work item:
    - `has_permission` reads from the DB.
    - Cost redaction (`costs:read`) in item, stock, invoice and report outputs.
    - Frontend: `RolesPage.tsx`, and a branch multi-select plus role picker in `features/users`.
-3. **Security controls.**
-   - `users.must_change_password bool`, `password_changed_at`, `locale`.
+3. **Security controls.** Done (phases 30 and 31, migrations `c9f1a4d7e362` and `d4b8e2c6f173`).
+   - `users.must_change_password bool`, `password_changed_at`. (`locale` was left out: it moves to the Bangla / i18n work.)
    - `user_sessions.last_seen_at`, with idle timeout from `system_settings.idle_timeout_minutes` (default 30). The sliding update is throttled to once per minute.
-   - `system_settings.single_active_session bool`: login revokes other sessions.
+   - `system_settings.single_active_session bool`: login revokes other sessions. Also per role (`roles.single_active_session`, on for `cashier` as question 16 recommends).
    - Audit login success/failure (`login_attempts` exists, plus an `audit_logs` entry).
    - Forced password change: every route except `/api/auth/me`, `/api/auth/change-password` and `/api/auth/logout` returns 403 `code=password_change_required`.
    - Counter/device binding is deferred to Phase 3 (needs `counters`).
@@ -311,38 +311,35 @@ General rules for every work item:
 
 **Goal:** a retail-grade product master and stock control (SRS 2).
 
-1. **Product master.**
+1. **Product master.** Done (phase 32, migration `e5c7a9d2b418`; photos use `item_images`, not `image_attachment_id`).
    - Item columns: `name_bn`, `sub_category` (via the existing `categories.parent_id`), `hs_code varchar(16)`, `vat_rate numeric(7,4) default 0`, `image_attachment_id`, `status`.
    - `brand` is promoted to a `brands` table, backfilled from the existing text column (Q11 if they want free text).
    - Update `catalogue_service` and the items page `features/items`.
-2. **Variants.**
+2. **Variants.** Done (same migration).
    - `item_variant_groups(id, name, name_bn, attributes jsonb)`, plus `inventory_items.variant_group_id` and `variant_attributes jsonb` (size/colour/material).
    - Each variant is its own SKU/item, so the stock ledger is unchanged.
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.
-3. **Units** (1.3): `item_units`, line columns on all document lines, and conversion in services. Units are editable on the item page.
-4. **Price tiers** (1.4): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
-5. **Per-branch reorder.**
+3. **Units** (1.3). Done (phase 33, migration `b6f1d8a3c724`). Units are edited in the item form.
+4. **Price tiers** (1.4). Done (phase 34, migration `f3a9c5d7e214`): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
+5. **Per-branch reorder.** Done (phase 36, migration `d8b5f2c4e917`): `reorder_service`, levels edited on the item page or as a grid under Purchase Orders. Export and import of levels as CSV: done with item 11.
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.
    - Low-stock report and dashboard count per branch.
-   - Purchase suggestions are computed: `reorder_qty` when `on_hand + open PO ≤ reorder_level`.
-6. **Barcodes** (`models/barcode.py`, `barcode_service.py`).
-   - Add `barcodes.item_unit_id NULL` (a carton barcode sells `factor` pieces), `barcode_kind` (`manufacturer|internal|carton|legacy`) and `is_primary`.
-   - Duplicate rejection names the owner: 409 "Barcode 8901234567890 already belongs to SKU KW-PAN-24 (Non-stick pan 24cm)". The unique index already exists on `barcode_value`.
-   - "Scan to set primary" in the item form.
-   - Weight-embedded barcodes: `system_settings.scale_barcode_prefixes jsonb` (e.g. `["20","21"]`), item code digits, weight/price digits and divisor. Parsing happens in `barcode_service.resolve_scan(value)`, which returns item, unit and quantity, and the result is used by POS.
-   - Label printing reuses `lib/printHtml.ts`.
-7. **Batch/expiry** (1.5): migration `phase2x_batches` including the balance unique-key change, FEFO allocator, batch and expiry report.
-8. **Negative stock.** `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
-9. **Adjustment reasons.** Extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
-10. **Stock take.**
-    - `stock_counts`:
-      - `id`, `number` (prefix `QSH-CNT`), `branch_id`, `location_id`
-      - `status`: `draft | counting | submitted | approved | posted | cancelled`
-      - `is_blind bool`, `snapshot_at`, `created_by`, `approved_by`, `stock_adjustment_id`
-    - `stock_count_lines`:
-      - `count_id`, `item_id`, `batch_id`, `item_unit_id`
-      - `system_qty_at_snapshot`, `counted_base_qty`, `variance_qty`, `unit_cost`, `variance_value`
-      - `counted_by`, `counted_at`
+   - Purchase suggestions are computed when available + open PO + incoming transfers ≤ reorder level, rounded up to the purchase pack; draft orders are shown, not counted.
+6. **Barcodes.** Done (phase 35, migrations `b9d4f7a1c286` and `c3e8a1f5d702`). Differences from the first plan:
+   - `barcode_kind` is `manufacturer|internal|legacy`. Carton is not a kind: it means `barcodes.item_unit_id` is set.
+   - Scale labels: one list `system_settings.scale_barcode_formats` (prefix, digits, weight or price, divisor) and `inventory_items.scale_code`, instead of `scale_barcode_prefixes`.
+   - `barcode_service.find_scan` is the light lookup for POS; `resolve_barcode` adds the details for screens.
+   - Owner decision: cashiers scan and print, but do not add, change or delete product barcodes.
+   - Barcode CSV import and export moved to item 11 (opening stock import).
+7. **Batch/expiry** (1.5). Done (phases 37 and 38): batch numbers and expiry dates on receipts, sales, returns, transfers, adjustments and the opening import; "Expiry Dates" page, dashboard tile, report and warning days. Available stock no longer includes expired goods.
+8. **Negative stock.** Done (phase 36): only sales can cross zero; goods sold before arrival settle their cost difference in account 5050. First plan: `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
+9. **Adjustment reasons.** Done (phase 36): `sample` posts to 6300, `expiry` and `loss` to 5100, with a report by reason. First plan: extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
+10. **Stock take.** Done (phase 39). Differences from the first plan:
+    - No snapshot of the stock at the start. The expected quantity is calculated per item from the movements: stock now − what moved after the item was counted. Selling goes on during the count, and an item that moved while it was being counted is counted again. The approval posts the difference, it does not set the stock to the counted number.
+    - Tables `stock_counts`, `stock_count_lines` (one per item) and `stock_count_entries` (who counted what, when, in which unit and batch; entries are taken back, never changed).
+    - States `counting → submitted → posted`, or `cancelled`. Approving and posting are one step.
+    - Items that track batches are counted per batch. A shortage in one batch and a surplus in another become a move between batches, without a journal; the rest goes into the adjustment. This is also how batch quantities that drifted are put right.
+    - Items that were not counted keep their stock; items with serial numbers are left out.
     - Variance = counted − snapshot. At posting, the variance is applied as a delta, so sales after the snapshot are not double-counted.
     - Posting creates **one** stock adjustment through `stock_adjustment_service` (reuses GL and approvals).
     - Blind mode hides `system_qty` from users without `stock:count_approve`.
@@ -353,7 +350,14 @@ General rules for every work item:
       - `POST .../approve` (`stock:count_approve`, idempotent)
       - `POST .../cancel`
     - UI `features/stock-counts/` (count sheet print, scan-to-count, variance report).
-11. **Opening stock import.** Extend `opening_import_service` with branch, batch, expiry and unit columns, and a row-level validation report (CSV download of errors).
+11. **Opening stock import.** Done (phase 40, migration `f5c1a8e3d746`): products, packs and barcodes (also as export), opening stock, account balances and reorder levels, each with a check that lists every problem by row and a download of that list; undo of an opening stock import. Differences from the first plan:
+    - No branch column in the stock file: the warehouse says the branch, and an empty warehouse means the main place of the active branch. The stock file has a unit column (pack or base unit).
+    - Files are CSV only; Excel workbooks are refused with a hint. Texts and numbers that Excel damaged are refused, never guessed.
+    - The page has no box to paste text any more.
+    - New categories and brands of the product file need `categories:write`; products need `items:write`; packs and barcodes need `barcodes:write`, `items:write` and `items:read`.
+    - Undo is also refused when a supplier bill changed the cost since. It gives a product without other stock its earlier cost back. Goods that are expired by then need `stock:batch_correct`.
+    - Account balances are not undone on the page: their journal is reversed with the same date.
+    - Limits: 5 million characters and 20,000 rows (stock 10,000); at most 20,000 serial numbers made by the system in one file.
 
 **Postings**
 - Count shortage of 3 pcs @ WAC 450 = 1,350: Dr Inventory Adjustment (shrinkage) 1,350 / Cr Inventory 1,350.
@@ -364,7 +368,7 @@ General rules for every work item:
 - Unit conversion: buy 2 cartons × 12 gives +24 base, and WAC per base piece is correct.
 - A carton barcode sells 12.
 - A duplicate barcode message contains the SKU.
-- Weight barcode `2012345012508` resolves to 1.250 kg.
+- Weight barcode `2012345012509` resolves to 1.250 kg.
 - FEFO picks the earliest expiry, splits across batches and skips expired stock.
 - Stock count with a concurrent sale between snapshot and post gives a correct final balance.
 - Blind count hides `system_qty`.
@@ -472,7 +476,7 @@ General rules for every work item:
    - Approval threshold `system_settings.po_approval_threshold`.
    - Last-3-rates panel: `GET /api/purchase-orders/rate-history?item_id&vendor_id` (`purchasing:read`, `costs:read`).
 3. **GRN.**
-   - Extend `purchase_order_receipt_lines` with batch/expiry/unit, `short_qty`, `excess_qty`, `damaged_qty`, `variance_reason`, and bin location.
+   - Extend `purchase_order_receipt_lines` with batch/expiry/unit, `short_qty`, `excess_qty`, `damaged_qty`, and `variance_reason`.
    - Damaged quantity goes to quarantine.
    - Rate/quantity variance beyond tolerance (`system_settings.grn_variance_pct`) puts the GRN in `pending_variance_approval`. `over_received_approved_by` exists and is generalized.
 4. **Landed cost.**
@@ -578,7 +582,7 @@ General rules for every work item:
 1. **Branch requisition → transfer.**
    - `stock_requests` (request → approve → issue) creates a `stock_transfers` row (existing draft → in_transit → received in `transfer_service`).
    - Challan print and receipt acknowledgement.
-   - Picking list sorted by bin (`locations` tree).
+   - Picking list sorted by category, then item name (no bin/rack/shelf locations, see 1.1).
    - Inter-branch reconciliation report extends `reconcile_transfers`.
 2. **Inter-branch GL.** Transfer lines carry source/destination branch on `journal_lines.branch_id`: Dr In-Transit (dest) / Cr Inventory (src), then on receipt Dr Inventory (dest) / Cr In-Transit (dest). Branch balance sheets are out of v1 (Q7).
 3. **Quarantine:** move damaged/expired batches to the quarantine location, with release or write-off through an adjustment.
@@ -644,8 +648,8 @@ General rules for every work item:
    - Mitigation: `BranchScope` is a required keyword argument (mypy enforces it).
    - Mitigation: a test that enumerates every GET list route in `app.main` and asserts that a B1 user never sees B2 fixtures.
    - Mitigation: grep-audit of `select(` in services/reports.
-2. **The `inventory_balances` unique-key change for batches.** It must keep `lock_or_create_balance` row locking correct, and WAC stays per warehouse, not per batch.
-   - Mitigation: run `reconcile_balances` before and after the migration on a demo DB copy.
+2. **Batches below the balance row** (the unique key was not changed, see 1.5). A path that brings stock in without batches is refused (422), so it fails loudly instead of losing the batch. The box sold can differ from the box the system took: totals stay right, batch quantities drift until "Move between batches" or a stock take per batch.
+   - Mitigation: `reconcile_balances` compares batches, entries and movements.
 3. **Replacing `users.role` with DB roles** risks locking everyone out.
    - Mitigation: migration seeds and maps roles before dropping the column.
    - Mitigation: last-super-admin guard.
@@ -659,7 +663,7 @@ General rules for every work item:
 **Invariants** (from `CLAUDE.md`, all stay in force)
 - Balanced journals, posted only into open periods.
 - Posted documents immutable. Cancellation = reversal, including for Super Admin (D2).
-- Stock balance = sum of movements, now per (item, location, batch).
+- Stock balance = sum of movements per (item, location), and = sum of its batches for items that track them.
 - Exact Decimal.
 - Every route authenticated and permission-gated, with CSRF.
 - Idempotency on checkout, payments, cheque transitions, counts, GRN, imports and offline sync.

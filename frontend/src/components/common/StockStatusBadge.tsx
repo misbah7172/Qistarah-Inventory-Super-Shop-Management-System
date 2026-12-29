@@ -23,6 +23,14 @@ export function StockStatusBadge({ status }: StockStatusBadgeProps) {
       </Badge>
     );
   }
+  if (status === "below_zero") {
+    return (
+      <Badge variant="destructive">
+        <XCircle className="h-3 w-3" />
+        Below Zero
+      </Badge>
+    );
+  }
   if (status === "service") {
     return <Badge variant="outline">Service</Badge>;
   }
@@ -44,6 +52,8 @@ export function StockStatusBadge({ status }: StockStatusBadgeProps) {
 
 export function formatItemType(itemType: string): string {
   switch (itemType) {
+    case "goods":
+      return "Goods";
     case "component":
       return "Component";
     case "factory_module":
@@ -67,7 +77,7 @@ export function formatNumber(value: string | number): string {
 
 export function formatCurrency(
   value: string | number | null | undefined,
-  symbol = "$"
+  symbol = "৳"
 ): string {
   if (value === null || value === undefined || value === "") return "—";
   const num = typeof value === "number" ? value : Number(value);

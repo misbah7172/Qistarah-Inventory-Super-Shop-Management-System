@@ -267,7 +267,14 @@ class OpeningImportBatch(Base):
     """Audit record for one-time CSV setup imports (products, opening stock, GL balances)."""
 
     __tablename__ = "opening_import_batches"
-    __table_args__ = (Index("ix_opening_import_batches_type", "import_type"),)
+    __table_args__ = (
+        Index("ix_opening_import_batches_type", "import_type"),
+        CheckConstraint(
+            "(undone_at IS NULL) = (undone_by IS NULL) AND (undone_at IS NULL) = "
+            "(undo_reason IS NULL) AND (undo_journal_entry_id IS NULL OR undone_at IS NOT NULL)",
+            name="undone_together",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -280,6 +287,10 @@ class OpeningImportBatch(Base):
     total_value: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
+    # NULL: the whole company (products, barcodes), or stock of several branches.
+    branch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"), nullable=True
+    )
     journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
     )
@@ -290,5 +301,17 @@ class OpeningImportBatch(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    undo_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL also when the import had no value and so no journal.
+    undo_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
 
-    journal_entry: Mapped[JournalEntry | None] = relationship()
+    journal_entry: Mapped[JournalEntry | None] = relationship(foreign_keys=[journal_entry_id])
+    undo_journal_entry: Mapped[JournalEntry | None] = relationship(
+        foreign_keys=[undo_journal_entry_id]
+    )
