@@ -7,9 +7,6 @@ seen when it came first), then a share lock on the branches (their price lock). 
 wait for a price edit.
 """
 
-import csv
-import io
-import itertools
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,6 +54,7 @@ from app.schemas.units import clean_unit_code
 from app.services.audit_service import record_audit
 from app.services.branch_guard import can_access_branch
 from app.services.cost_redaction import can_see_costs, redact_costs
+from app.services.csv_files import TOO_MANY_CELLS, csv_number, csv_text, read_csv
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -75,7 +73,7 @@ from app.services.pricing_service import (
     plain_number,
     round_up,
 )
-from app.services.unit_service import COLUMN_LIMIT, hold_items, lock_item
+from app.services.unit_service import hold_items, lock_item
 
 PRICES_WRITE = "prices:write"
 PRICES_MANAGE = "prices:manage"
@@ -976,61 +974,20 @@ def price_export_rows(
     return redact_costs(rows, user)
 
 
-def _read_csv(content: str) -> tuple[list[tuple[int, dict[str, str]]], set[str]]:
+def _read_csv(content: str) -> tuple[list[tuple[int, dict[str, str]]], frozenset[str]]:
     if len(content.encode("utf-8", errors="surrogatepass")) > MAX_IMPORT_BYTES:
         raise ValidationDomainError(
             f"The file is too large (at most {MAX_IMPORT_BYTES // 1_000_000} MB)"
         )
-    reader = csv.reader(io.StringIO(content.removeprefix("\ufeff"), newline=""))
-    rows: list[tuple[int, dict[str, str]]] = []
-    header: list[str] | None = None
-    try:
-        for cells in reader:
-            values = [cell.strip() for cell in cells]
-            if not any(values):
-                continue
-            if header is None:
-                header = [value.lower().replace(" ", "_") for value in values]
-                missing = [name for name in CSV_REQUIRED if name not in header]
-                if missing:
-                    raise ValidationDomainError(f"Column missing: {', '.join(missing)}")
-                doubles = sorted({n for n in header if n and header.count(n) > 1})
-                if doubles:
-                    raise ValidationDomainError(f"Column twice: {', '.join(doubles)}")
-                continue
-            if len(rows) == MAX_IMPORT_ROWS:
-                raise ValidationDomainError(f"Too many rows (at most {MAX_IMPORT_ROWS:,})")
-            # A short row has empty cells at the end.
-            row = dict(itertools.zip_longest(header, values[: len(header)], fillvalue=""))
-            if any(values[len(header) :]):
-                row["_extra"] = "yes"
-            rows.append((reader.line_num, row))
-    except csv.Error as exc:
-        raise ValidationDomainError(f"The CSV file cannot be read: {exc}") from exc
-    if not rows or header is None:
-        raise ValidationDomainError("The CSV file has no data rows")
-    return rows, set(header)
-
-
-def _csv_money(raw: str, column: str) -> Decimal | None:
-    if not raw:
-        return None
-    try:
-        value = Decimal(raw)
-    except InvalidOperation:
-        value = Decimal("NaN")
-    if not value.is_finite():
-        raise ValidationDomainError(f"'{column}' is not a number (write it like 1250.00)")
-    if value < 0:
-        raise ValidationDomainError(f"'{column}' cannot be negative")
-    if value >= COLUMN_LIMIT or quantize_cost(value) >= COLUMN_LIMIT:
-        raise ValidationDomainError(f"'{column}' is too large")
-    return quantize_cost(value)
-
-
-def _csv_text(raw: str) -> str:
-    """Exports put an apostrophe before texts a spreadsheet would run as a formula."""
-    return raw[1:] if raw[:1] == "'" and raw[1:2] in ("=", "+", "-", "@") else raw
+    # Other columns are left out without a word, as an export of another program has them.
+    file = read_csv(
+        content, columns=CSV_COLUMNS, required=CSV_REQUIRED, max_rows=MAX_IMPORT_ROWS, strict=False
+    )
+    rows = [
+        (row.line, row.cells | ({"_extra": "yes"} if row.has_extra_cells else {}))
+        for row in file.rows
+    ]
+    return rows, file.columns
 
 
 class _Import:
@@ -1050,7 +1007,7 @@ class _Import:
         self.errors: list[PriceImportError] = []
         if lock:
             lock_price_list(db)
-        skus = {_csv_text(row["sku"]).lower() for _line, row in rows if "\x00" not in row["sku"]}
+        skus = {csv_text(row["sku"]).lower() for _line, row in rows}
         self.items = {
             sku.lower(): item_id
             for item_id, sku in db.execute(
@@ -1069,7 +1026,7 @@ class _Import:
         self.skus: dict[int, str] = {}
         parsed: list[PriceChange] = []
         for line, row in rows:
-            self.skus[line] = _csv_text(row["sku"])
+            self.skus[line] = csv_text(row["sku"])
             try:
                 parsed.append(self._change(line, row, has_minimum="min_price" in header))
             except AppError as exc:
@@ -1089,17 +1046,15 @@ class _Import:
 
     def _change(self, line: int, row: dict[str, str], *, has_minimum: bool) -> PriceChange:
         if "_extra" in row:
-            raise ValidationDomainError(
-                "More cells than columns; a price like 1,250.00 must be written 1250.00"
-            )
-        sku = _csv_text(row["sku"])
+            raise ValidationDomainError(TOO_MANY_CELLS)
+        sku = csv_text(row["sku"])
         if not sku:
             raise ValidationDomainError("'sku' is empty")
         item_id = self.items.get(sku.lower())
         if item_id is None:
             raise NotFoundError("Item not found")
         unit_code: str | None = None
-        if raw_unit := _csv_text(row.get("unit", "")):
+        if raw_unit := csv_text(row.get("unit", "")):
             try:
                 unit_code = clean_unit_code(raw_unit)
             except ValueError as exc:
@@ -1108,7 +1063,7 @@ class _Import:
         if tier_id is None:
             raise NotFoundError(f"Price group '{row['tier'][:40]}' not found")
         branch_id: uuid.UUID | None = None
-        if raw_branch := _csv_text(row.get("branch_code", "")):
+        if raw_branch := csv_text(row.get("branch_code", "")):
             branch_id = self.branches.get(raw_branch.lower())
             if branch_id is None:
                 raise NotFoundError(f"Branch '{raw_branch[:40]}' not found")
@@ -1126,8 +1081,8 @@ class _Import:
                 size = Decimal("NaN")
             if not size.is_finite():
                 raise ValidationDomainError("'unit_factor' is not a number")
-        price = _csv_money(row.get("price", ""), "price")
-        min_price = _csv_money(row.get("min_price", ""), "min_price")
+        price = csv_number(row.get("price", ""), "price")
+        min_price = csv_number(row.get("min_price", ""), "min_price")
         return PriceChange(
             row=line, item_id=item_id, unit_code=unit_code, tier_id=tier_id, branch_id=branch_id,
             price=price, min_price=min_price, effective_from=start,

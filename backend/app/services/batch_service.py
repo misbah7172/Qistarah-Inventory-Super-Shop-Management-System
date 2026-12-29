@@ -165,14 +165,21 @@ def chosen_parts(
     return [Part(batch_id, q) for batch_id, q in zip(ids, quantities, strict=True)]
 
 
-def find_or_check_batch(
-    db: Session, item: InventoryItem, typed: BatchFields
-) -> tuple[ItemBatch | None, str]:
-    """The batch these fields mean, or None and the number of the new batch. The item row must
-    be locked before a new batch is made from the answer."""
-    if typed.batch_id is not None:
-        known_batch = _batches_of_item(db, item, [typed.batch_id])[typed.batch_id]
-        return known_batch, known_batch.batch_no
+@dataclass(frozen=True)
+class KnownBatch:
+    """What a batch says on its label: stored, or typed earlier in the same file."""
+
+    batch_no: str
+    mfg_date: date | None
+    expiry_date: date | None
+
+    @classmethod
+    def of(cls, batch: ItemBatch) -> "KnownBatch":
+        return cls(batch.batch_no, batch.mfg_date, batch.expiry_date)
+
+
+def typed_batch_no(item: InventoryItem, typed: BatchFields) -> str:
+    """Number of the batch that a typed number and dates mean, after the rules of the item."""
     if item.track_expiry and typed.expiry_date is None:
         raise ValidationDomainError(f"Enter the expiry date of '{item.sku}'")
     if item.track_batch:
@@ -190,13 +197,11 @@ def find_or_check_batch(
         raise ValidationDomainError(
             f"The manufacturing date of '{item.sku}' ({typed.mfg_date}) is in the future"
         )
-    batch = db.scalar(
-        select(ItemBatch)
-        .where(ItemBatch.item_id == item.id, ItemBatch.batch_key == batch_key(number))
-        .execution_options(populate_existing=True)
-    )
-    if batch is None:
-        return None, number
+    return number
+
+
+def check_same_dates(item: InventoryItem, typed: BatchFields, batch: KnownBatch) -> None:
+    """409 when the typed dates are not the dates the batch is known with."""
     for label, new, known in (
         ("expiry", typed.expiry_date, batch.expiry_date),
         ("manufacturing", typed.mfg_date, batch.mfg_date),
@@ -208,6 +213,38 @@ def find_or_check_batch(
                 f"{known or '(none)'}, not {new}. Check the label, or have the batch corrected",
                 code="batch_date_differs",
             )
+
+
+def check_mfg_fits(typed: BatchFields, batch: KnownBatch) -> None:
+    """A typed manufacturing date fills an empty one, if it fits the expiry date."""
+    if (
+        typed.mfg_date is not None
+        and batch.mfg_date is None
+        and batch.expiry_date is not None
+        and typed.mfg_date > batch.expiry_date
+    ):
+        raise ValidationDomainError(
+            f"The manufacturing date of batch {batch.batch_no} is after its expiry date"
+        )
+
+
+def find_or_check_batch(
+    db: Session, item: InventoryItem, typed: BatchFields
+) -> tuple[ItemBatch | None, str]:
+    """The batch these fields mean, or None and the number of the new batch. The item row must
+    be locked before a new batch is made from the answer."""
+    if typed.batch_id is not None:
+        known_batch = _batches_of_item(db, item, [typed.batch_id])[typed.batch_id]
+        return known_batch, known_batch.batch_no
+    number = typed_batch_no(item, typed)
+    batch = db.scalar(
+        select(ItemBatch)
+        .where(ItemBatch.item_id == item.id, ItemBatch.batch_key == batch_key(number))
+        .execution_options(populate_existing=True)
+    )
+    if batch is None:
+        return None, number
+    check_same_dates(item, typed, KnownBatch.of(batch))
     return batch, batch.batch_no
 
 
@@ -222,7 +259,7 @@ def get_or_create_batch(
 ) -> ItemBatch:
     batch, number = find_or_check_batch(db, item, typed)
     if batch is not None and not allow_placeholder:
-        _refuse_placeholder(item, batch)
+        refuse_placeholder(item, batch)
     expiry = batch.expiry_date if batch is not None else typed.expiry_date
     if not allow_expired and is_expired(expiry, business_today()):
         raise ValidationDomainError(
@@ -239,10 +276,7 @@ def get_or_create_batch(
         )
         db.add(batch)
     elif typed.mfg_date is not None and batch.mfg_date is None:
-        if batch.expiry_date is not None and typed.mfg_date > batch.expiry_date:
-            raise ValidationDomainError(
-                f"The manufacturing date of batch {number} is after its expiry date"
-            )
+        check_mfg_fits(typed, KnownBatch.of(batch))
         batch.mfg_date = typed.mfg_date
         record_audit(
             db,
@@ -261,6 +295,20 @@ def get_or_create_batch(
     return batch
 
 
+def arriving_quantities(
+    item: InventoryItem, batches: Sequence[BatchIn] | None, line: EnteredLine
+) -> list[Decimal] | None:
+    """Base quantity of every typed batch of goods that come in; None when the item has no
+    batches. Refuses missing and unwanted batches."""
+    if not item.tracks_batches:
+        if batches:
+            _refuse_untracked(item)
+        return None
+    if not batches:
+        raise _batches_needed(item)
+    return _base_quantities(item, batches, line)
+
+
 def arrivals(
     db: Session,
     item: InventoryItem,
@@ -273,13 +321,9 @@ def arrivals(
 ) -> list[Part] | None:
     """Batches typed for goods that come in; new ones are created. Call it after the item row is
     locked, so that two receipts of the same new number find one batch."""
-    if not item.tracks_batches:
-        if batches:
-            _refuse_untracked(item)
+    quantities = arriving_quantities(item, batches, line)
+    if quantities is None or batches is None:
         return None
-    if not batches:
-        raise _batches_needed(item)
-    quantities = _base_quantities(item, batches, line)
     parts: list[Part] = []
     for typed, quantity in zip(batches, quantities, strict=True):
         batch = get_or_create_batch(
@@ -578,7 +622,7 @@ def planned_arrivals(
     for typed, quantity in zip(batches, _base_quantities(item, batches, line), strict=True):
         batch, number = find_or_check_batch(db, item, typed)
         if batch is not None:
-            _refuse_placeholder(item, batch)
+            refuse_placeholder(item, batch)
             entry = {"batch_id": str(batch.id)}
         else:
             entry = {
@@ -611,7 +655,7 @@ def approved_arrivals(
     return [Part(batch_id, quantity) for batch_id, quantity in quantities.items()]
 
 
-def _refuse_placeholder(item: InventoryItem, batch: ItemBatch) -> None:
+def refuse_placeholder(item: InventoryItem, batch: ItemBatch) -> None:
     if batch.is_placeholder:
         raise ValidationDomainError(
             f"Enter the real batch of '{item.sku}'; '{PLACEHOLDER_NO}' is only for stock from "

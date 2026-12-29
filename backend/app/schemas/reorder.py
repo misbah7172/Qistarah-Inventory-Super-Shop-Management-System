@@ -89,3 +89,9 @@ class ReorderSettingsRequest(BaseModel):
 
 class ReorderSettingsSavedOut(BaseModel):
     changed: int
+
+
+class ReorderImportOut(BaseModel):
+    # Rows of the file; settings that are different now.
+    rows: int
+    changed: int

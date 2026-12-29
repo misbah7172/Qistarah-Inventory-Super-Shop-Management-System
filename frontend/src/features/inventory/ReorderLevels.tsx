@@ -1,13 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { Search, Upload } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import { CsvImport, DownloadButton } from "@/components/common/CsvImport";
 import { formatNumber } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -21,7 +29,7 @@ import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
 import { cn } from "@/lib/utils";
-import type { PaginatedResponse, ReorderSetting } from "@/types/api";
+import type { PaginatedResponse, ReorderImportResult, ReorderSetting } from "@/types/api";
 
 type Field = "reorder_level" | "reorder_qty" | "max_level";
 type Draft = Record<Field, string>;
@@ -271,11 +279,70 @@ function ItemLevels({ itemId, writeBranchId }: { itemId: string; writeBranchId: 
 
 const PAGE_SIZE = 50;
 
+/** Export and import of the levels: of the active branch, or of all branches together. */
+function LevelFiles({ unsaved = false }: { unsaved?: boolean }) {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {hasPermission("items:read") && (
+        <DownloadButton path="/inventory/reorder-settings/export" fileName="reorder-levels.csv">
+          Export
+        </DownloadButton>
+      )}
+      {hasPermission("items:write") && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={unsaved}
+          title={unsaved ? "Save or undo your changes first" : undefined}
+          onClick={() => setOpen(true)}
+        >
+          <Upload className="h-3.5 w-3.5" />
+          Import
+        </Button>
+      )}
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Import reorder levels</DialogTitle>
+            <DialogDescription>
+              Export the list, change the numbers and choose the file here. A row without any number
+              stays as it is. A row with a number replaces all three levels. All rows are saved, or
+              none.
+            </DialogDescription>
+          </DialogHeader>
+          <CsvImport<ReorderImportResult>
+            path="/inventory/reorder-settings/import"
+            onImported={() => {
+              void queryClient.invalidateQueries({ queryKey: ["items"] });
+              void queryClient.invalidateQueries({ queryKey: ["item"] });
+              void queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
+            }}
+            renderResult={(result) =>
+              `Saved. ${result.changed} of ${result.rows} rows had new levels.`
+            }
+          />
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 /** Every stock item in the active branch, saved together. */
 export function ReorderLevelsGrid() {
   const branchId = useBranchKey();
   if (!branchId) {
-    return <Alert>Select one branch at the top to see and change its reorder levels.</Alert>;
+    return (
+      <div className="space-y-3">
+        <Alert>
+          Select one branch at the top to see and change its reorder levels. With a file you can
+          change the levels of all branches together.
+        </Alert>
+        <LevelFiles />
+      </div>
+    );
   }
   return <BranchLevels key={branchId} branchId={branchId} />;
 }
@@ -307,7 +374,10 @@ function BranchLevels({ branchId }: { branchId: string }) {
   return (
     <Card>
       <CardHeader className="space-y-2">
-        <CardTitle>Reorder Levels{rows[0] ? ` — ${rows[0].branch_name}` : ""}</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>Reorder Levels{rows[0] ? ` — ${rows[0].branch_name}` : ""}</CardTitle>
+          <LevelFiles unsaved={levels.count > 0} />
+        </div>
         <p className="text-xs text-muted-foreground">{HELP}</p>
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-full max-w-sm">

@@ -1,6 +1,7 @@
 """System settings and audit log service."""
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -230,6 +231,36 @@ def update_system_settings(
     return settings
 
 
+def allowed_units_of(settings: SystemSetting) -> list[str]:
+    return [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
+
+
+def append_allowed_units(db: Session, units: Iterable[str], *, actor_id: uuid.UUID) -> None:
+    """Add clean unit names that are not in the list yet, under the lock of the settings row.
+    The caller commits."""
+    settings = db.scalar(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert settings is not None
+    known = dict.fromkeys(allowed_units_of(settings))
+    added = [unit for unit in dict.fromkeys(units) if unit not in known]
+    if added:
+        settings.allowed_units = [*known, *added]
+    for unit in added:
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="settings.add_unit",
+            entity_type="system_settings",
+            entity_id="1",
+            details={"unit": unit},
+        )
+    db.flush()
+
+
 def add_allowed_unit(
     db: Session, *, unit: str, actor_id: uuid.UUID
 ) -> SystemSetting:
@@ -239,17 +270,8 @@ def add_allowed_unit(
         raise ValidationDomainError("Unit of measure must be 1-24 valid characters")
 
     settings = get_system_settings(db)
-    existing = [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
-    if clean not in existing:
-        settings.allowed_units = [*existing, clean]
-        record_audit(
-            db,
-            actor_id=actor_id,
-            action="settings.add_unit",
-            entity_type="system_settings",
-            entity_id="1",
-            details={"unit": clean},
-        )
+    if clean not in allowed_units_of(settings):
+        append_allowed_units(db, [clean], actor_id=actor_id)
         db.commit()
         db.refresh(settings)
     return settings

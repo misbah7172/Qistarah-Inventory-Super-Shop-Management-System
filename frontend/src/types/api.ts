@@ -604,7 +604,7 @@ export interface GlReconciliation {
 export interface OpeningImportBatch {
   id: string;
   batch_code: string;
-  import_type: "products" | "opening_stock" | "opening_accounts";
+  import_type: "products" | "barcodes" | "opening_stock" | "opening_accounts";
   file_name: string | null;
   as_of_date: string | null;
   row_count: number;
@@ -615,6 +615,42 @@ export interface OpeningImportBatch {
   imported_by: string;
   imported_by_username: string;
   created_at: string;
+  /** Null: products and barcodes (all branches), or stock of several branches. */
+  branch_id: string | null;
+  undone_at: string | null;
+  undone_by_username: string | null;
+  undo_reason: string | null;
+  undo_journal_entry_id: string | null;
+  undo_journal_entry_number: string | null;
+}
+
+export interface ImportProblem {
+  /** Row number in the spreadsheet; null = the whole file. */
+  row: number | null;
+  column: string | null;
+  /** Product, or account code. */
+  sku: string | null;
+  value: string | null;
+  message: string;
+}
+
+/** What an import would do. Nothing was saved. */
+export interface ImportCheck {
+  rows: number;
+  problem_count: number;
+  /** The first 1,000 of each. */
+  problems: ImportProblem[];
+  warning_count: number;
+  warnings: ImportProblem[];
+  notes: string[];
+  needs_date_order: boolean;
+  total_value: string | null;
+  warehouses: { warehouse_code: string; branch_code: string; rows: number; value: string }[];
+}
+
+export interface ReorderImportResult {
+  rows: number;
+  changed: number;
 }
 
 export interface AuditLog {

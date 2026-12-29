@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.sql import in_array
 from app.domain.barcodes import (
     MAX_SCAN_LENGTH,
     UNITS_PER_KG,
@@ -295,7 +296,15 @@ def _serial_in_read_scope(db: Session, scope: BranchScope | None, su: SerialUnit
 # ------------------------------------------------------------------------------ writing
 
 
-def _in_use_message(
+def owned_by_item(
+    value: str, *, sku: str, name: str, unit_code: str | None, is_archived: bool
+) -> str:
+    unit = f", {unit_code}" if unit_code is not None else ""
+    archived = " (archived)" if is_archived else ""
+    return f"Barcode {value} already belongs to SKU {sku} ({name}){unit}{archived}"
+
+
+def in_use_message(
     db: Session, value: str, *, scope: BranchScope | None, can_read_items: bool
 ) -> str:
     """Whose code it is, as far as the caller may know: a serial of another branch and a shipment
@@ -315,11 +324,12 @@ def _in_use_message(
     if owner is None or not can_read_items:
         return generic
     if owner.item is not None:
-        unit = f", {owner.item_unit.unit_code}" if owner.item_unit is not None else ""
-        archived = " (archived)" if owner.item.is_archived else ""
-        return (
-            f"Barcode {value} already belongs to SKU {owner.item.sku} "
-            f"({owner.item.name}){unit}{archived}"
+        return owned_by_item(
+            value,
+            sku=owner.item.sku,
+            name=owner.item.name,
+            unit_code=owner.item_unit.unit_code if owner.item_unit is not None else None,
+            is_archived=owner.item.is_archived,
         )
     serial = owner.serial_unit
     if serial is not None and _serial_in_read_scope(db, scope, serial):
@@ -336,7 +346,7 @@ def _insert(db: Session, **values: Any) -> Barcode | None:
     return None if new_id is None else db.get(Barcode, new_id)
 
 
-def _clean_new_code(raw: str) -> str:
+def clean_new_code(raw: str) -> str:
     value = clean_scan(raw)
     if len(value) < 2:
         raise ValidationDomainError("A barcode has at least 2 characters")
@@ -436,29 +446,32 @@ def _store_item_code(
     return bc
 
 
-def _assert_code_allowed(
-    db: Session, item: InventoryItem, value: str, kind: BarcodeKind | None
-) -> None:
+def check_number(value: str, kind: BarcodeKind | None) -> None:
+    """A wrong check digit is a typing error, unless the user says it is an old number."""
     if looks_like_gtin(value) and not is_gtin(value) and kind is not BarcodeKind.LEGACY:
         raise ValidationDomainError(
             f"The check digit of {value} is wrong. Scan it again, or mark it as an old number"
         )
-    _assert_not_scale_or_sku(db, value, item.id)
 
 
-def _assert_not_scale_or_sku(db: Session, value: str, item_id: uuid.UUID) -> None:
-    # Shared lock: the formats cannot change until this code is stored.
-    stored = db.scalar(
-        select(SystemSetting.scale_barcode_formats)
-        .where(SystemSetting.id == 1)
-        .with_for_update(read=True)
-    )
-    scale = scale_format_of(scan_key(value), scale_formats(stored))
+def check_not_scale_label(value: str, formats: Sequence[ScaleFormat]) -> None:
+    scale = scale_format_of(scan_key(value), formats)
     if scale is not None:
         raise ValidationDomainError(
             f"{value} is a label of the weighing scale (starts with {scale.prefix}). "
             "Set the scale code of the item instead"
         )
+
+
+def _assert_code_allowed(
+    db: Session, item: InventoryItem, value: str, kind: BarcodeKind | None
+) -> None:
+    check_number(value, kind)
+    _assert_not_scale_or_sku(db, value, item.id)
+
+
+def _assert_not_scale_or_sku(db: Session, value: str, item_id: uuid.UUID) -> None:
+    check_not_scale_label(value, stored_scale_formats(db, hold=True))
     other = db.scalar(
         select(InventoryItem.sku)
         .where(func.lower(InventoryItem.sku) == value.lower(), InventoryItem.id != item_id)
@@ -466,6 +479,84 @@ def _assert_not_scale_or_sku(db: Session, value: str, item_id: uuid.UUID) -> Non
     )
     if other is not None:
         raise ConflictError(f"{value} is the SKU of another item")
+
+
+def stored_scale_formats(db: Session, *, hold: bool) -> list[ScaleFormat]:
+    """``hold``: with a shared lock, so that the formats cannot change until a new code is
+    stored."""
+    stmt = select(SystemSetting.scale_barcode_formats).where(SystemSetting.id == 1)
+    return scale_formats(db.scalar(stmt.with_for_update(read=True) if hold else stmt))
+
+
+@dataclass(frozen=True)
+class NewCode:
+    """A checked code of a locked item (``unit_id`` None = base unit)."""
+
+    item: InventoryItem
+    unit_id: uuid.UUID | None
+    unit_code: str
+    value: str
+    kind: BarcodeKind
+    is_primary: bool
+
+
+def add_item_codes(db: Session, codes: Sequence[NewCode], *, actor_id: uuid.UUID) -> None:
+    """Insert and audit many codes at once (import). A primary code replaces the old primary one
+    of its unit. 409 when somebody added one of them meanwhile. The caller commits."""
+    if not codes:
+        return
+    primary = {(c.item.id, c.unit_id) for c in codes if c.is_primary}
+    previous: dict[tuple[uuid.UUID, uuid.UUID | None], str] = {}
+    for old in db.scalars(
+        select(Barcode)
+        .where(in_array(Barcode.item_id, {i for i, _unit in primary}), Barcode.is_primary)
+        .execution_options(populate_existing=True)
+    ):
+        if old.item_id is not None and (key := (old.item_id, old.item_unit_id)) in primary:
+            old.is_primary = False
+            previous[key] = old.barcode_value
+    db.flush()  # one primary per unit: the old ones first
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "barcode_value": c.value,
+            "symbology": symbology_for(c.value),
+            "entity_type": "item",
+            "item_id": c.item.id,
+            "item_unit_id": c.unit_id,
+            "barcode_kind": c.kind.value,
+            "is_primary": c.is_primary,
+            "is_active": True,
+            "created_by": actor_id,
+        }
+        for c in codes
+    ]
+    stored = set(
+        db.scalars(
+            pg_insert(Barcode).on_conflict_do_nothing().returning(Barcode.id), rows
+        )
+    )
+    for code, row in zip(codes, rows, strict=True):
+        if row["id"] not in stored:
+            raise ConflictError(f"Barcode {code.value} was just added by somebody else")
+        details = {
+            "barcode_value": code.value,
+            "target_type": "item",
+            "sku": code.item.sku,
+            "unit": code.unit_code,
+            "kind": code.kind.value,
+            "is_primary": code.is_primary,
+        }
+        if code.is_primary and (code.item.id, code.unit_id) in previous:
+            details["previous_primary"] = previous[(code.item.id, code.unit_id)]
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="barcode.create",
+            entity_type="barcode",
+            entity_id=str(row["id"]),
+            details=details,
+        )
 
 
 def create_barcode(
@@ -476,7 +567,7 @@ def create_barcode(
     scope: BranchScope | None = None,
     can_read_items: bool = True,
 ) -> BarcodeOut:
-    value = _clean_new_code(payload.barcode_value)
+    value = clean_new_code(payload.barcode_value)
     symbology = payload.symbology or symbology_for(value)
     if payload.entity_type == "item":
         if payload.item_id is None or payload.serial_unit_id is not None:
@@ -523,7 +614,7 @@ def create_barcode(
                 details={"barcode_value": value, "target_type": "serial_unit"},
             )
     if bc is None:
-        message = _in_use_message(db, value, scope=scope, can_read_items=can_read_items)
+        message = in_use_message(db, value, scope=scope, can_read_items=can_read_items)
         db.rollback()  # also puts the old primary code back
         raise ConflictError(message)
     db.commit()

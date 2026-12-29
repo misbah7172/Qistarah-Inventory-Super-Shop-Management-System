@@ -1096,12 +1096,12 @@ def test_import_locks_and_unusable_values(
 
     for bad in (
         f"L-1,{'x' * 161},,,", "L-1,Pan\x07,,,", "L-1,Pan\x00,,,", f"L-1,Pan,{'c' * 97},,",
-        "L-1,Pan,,1e40,", "L-1,Pan,,,NaN", "L-1,Pan,,,9999999999.99995",
+        "L-1,Pan,,1e40,", "L-1,Pan,,,NaN", "L-1,Pan,,,9999999999.99995", "L-1,Pan,,1.23455,",
     ):
         assert load(bad).status_code == 422, bad
     assert _count(db_session, InventoryItem) == 0
     taken.clear()
-    _ok(load("L-1,Pan  big,Pots,1.23455,2"), 201)
+    _ok(load("L-1,Pan  big,Pots,1.2346,2"), 201)
     assert taken == ["lock_skus", "lock_categories", "lock_brands"]
     item = _ok(admin.get("/api/items"))["items"][0]
     assert item["name"] == "Pan big" and Decimal(item["unit_cost"]) == Decimal("1.2346")

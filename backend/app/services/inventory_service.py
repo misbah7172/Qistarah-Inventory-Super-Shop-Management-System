@@ -1,11 +1,15 @@
 """Transactional inventory ledger, balance projection, and reconciliation service."""
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, bindparam, column, delete, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -16,7 +20,9 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.core.sql import in_array
 from app.domain.barcodes import (
+    ScaleFormat,
     clean_scan,
     is_gtin,
     same_code_texts,
@@ -112,6 +118,8 @@ DELETE_BLOCKED_MOVEMENT_TYPES = frozenset(
 
 
 ROUNDING_STEP = Decimal("0.0001")
+# Numbers of opening stock imports, also the reference of their movements.
+OPENING_STOCK_PREFIX = "OPEN-STK"
 
 
 def quantize_cost(value: Decimal) -> Decimal:
@@ -136,20 +144,29 @@ def get_warehouse_unit_cost(
 
 def sync_item_blended_unit_cost(db: Session, item: InventoryItem) -> Decimal:
     """Keep item.unit_cost aligned as blended WAC across warehouses with stock > 0."""
-    if item.item_type == ItemType.SERVICE.value:
-        return item.unit_cost
-    rows = db.execute(
-        select(InventoryBalance.quantity_on_hand, InventoryBalance.unit_cost).where(
-            InventoryBalance.item_id == item.id,
+    sync_blended_unit_costs(db, [item])
+    return item.unit_cost
+
+
+def sync_blended_unit_costs(db: Session, items: Collection[InventoryItem]) -> None:
+    """``sync_item_blended_unit_cost`` for many items in one query."""
+    stocked = [i for i in items if i.item_type != ItemType.SERVICE.value]
+    if not stocked:
+        return
+    rows: dict[uuid.UUID, list[tuple[Decimal, Decimal]]] = {}
+    for item_id, quantity, cost in db.execute(
+        select(
+            InventoryBalance.item_id, InventoryBalance.quantity_on_hand, InventoryBalance.unit_cost
+        ).where(
+            in_array(InventoryBalance.item_id, [i.id for i in stocked]),
             InventoryBalance.quantity_on_hand > 0,
         )
-    ).all()
-    total_qty = sum((Decimal(r[0]) for r in rows), Decimal("0"))
-    if total_qty <= Decimal("0"):
-        return item.unit_cost
-    total_val = sum((Decimal(r[0]) * Decimal(r[1]) for r in rows), Decimal("0"))
-    item.unit_cost = quantize_cost(total_val / total_qty)
-    return item.unit_cost
+    ):
+        rows.setdefault(item_id, []).append((quantity, cost))
+    for item in stocked:
+        if found := rows.get(item.id):
+            total_val = sum((q * c for q, c in found), Decimal("0"))
+            item.unit_cost = quantize_cost(total_val / sum((q for q, _ in found), Decimal("0")))
 
 
 def get_total_item_on_hand(db: Session, item_id: uuid.UUID) -> Decimal:
@@ -367,6 +384,20 @@ def validate_received_serials(
     actor_id: uuid.UUID,
 ) -> list[str]:
     """Validate incoming serial numbers without mutating balances or sequence counters."""
+    cleaned = typed_serials(item, quantity, serial_numbers)
+    if cleaned:
+        assert_serials_free(
+            cleaned,
+            find_taken_serials(db, cleaned),
+            may_be_product_number=has_permission(db.get(User, actor_id), "barcodes:write"),
+        )
+    return cleaned
+
+
+def typed_serials(
+    item: InventoryItem, quantity: Decimal, serial_numbers: list[str]
+) -> list[str]:
+    """Clean serial numbers of a line, as many as it has units; empty when none were typed."""
     cleaned = normalize_serial_list(serial_numbers)
     if not item.is_serialized:
         if cleaned:
@@ -390,56 +421,84 @@ def validate_received_serials(
 
     keys = [scan_key(s) for s in cleaned]
     if len(set(keys)) != len(keys):
-        double = next(s for s, key in zip(cleaned, keys, strict=True) if keys.count(key) > 1)
+        times = Counter(keys)
+        double = next(s for s, key in zip(cleaned, keys, strict=True) if times[key] > 1)
         raise ValidationDomainError(f"Duplicate serial number '{double}' in submission")
-    lower_values = [s.lower() for s in cleaned]
-    existing_su = db.scalar(
-        select(SerialUnit.serial_number)
-        .where(func.lower(SerialUnit.serial_number).in_(lower_values))
-        .limit(1)
-    )
-    if existing_su is not None:
-        raise ConflictError(f"Serial number '{existing_su}' is already registered")
-    existing_bc = db.scalar(
-        select(Barcode.barcode_value)
-        .where(
-            or_(
-                and_(Barcode.scan_key.in_(keys), Barcode.is_active),
-                Barcode.barcode_value.in_(cleaned),
-            )
-        )
-        .limit(1)
-    )
-    if existing_bc is not None:
-        raise ConflictError(f"Barcode / serial '{existing_bc}' is already registered")
-    _assert_not_product_codes(db, cleaned, actor_id=actor_id)
     return cleaned
 
 
-def _assert_not_product_codes(
-    db: Session, serials: list[str], *, actor_id: uuid.UUID
-) -> None:
-    """A received serial may not take over a code that means a product: scanning the product
-    would then find the serial. Real serials can look like a product number, so those are left to
-    users who may add barcodes."""
-    owner_of = {text: s for s in serials for text in same_code_texts(s)}
-    sku = db.scalar(
-        select(func.lower(InventoryItem.sku))
-        .where(func.lower(InventoryItem.sku).in_(owner_of))
-        .limit(1)
+@dataclass(frozen=True)
+class TakenSerials:
+    """Codes in the database that typed serial numbers could collide with."""
+
+    serials: dict[str, str]  # lower case -> stored
+    active_codes: dict[str, str]  # scan key -> stored
+    code_values: frozenset[str]  # barcodes switched off keep their exact text
+    skus: frozenset[str]  # lower case
+    formats: list[ScaleFormat]
+
+
+def find_taken_serials(db: Session, serials: Collection[str]) -> TakenSerials:
+    """One set of queries for all serial numbers of a line, or of a file."""
+    lower = {s.lower() for s in serials}
+    codes = db.execute(
+        select(Barcode.scan_key, Barcode.barcode_value, Barcode.is_active).where(
+            or_(
+                and_(in_array(Barcode.scan_key, {scan_key(s) for s in serials}), Barcode.is_active),
+                in_array(Barcode.barcode_value, set(serials)),
+            )
+        )
+    ).all()
+    texts = {text for s in serials for text in same_code_texts(s)}
+    return TakenSerials(
+        serials={
+            s.lower(): s
+            for s in db.scalars(
+                select(SerialUnit.serial_number).where(
+                    in_array(func.lower(SerialUnit.serial_number), lower)
+                )
+            )
+        },
+        active_codes={c.scan_key: c.barcode_value for c in codes if c.is_active},
+        code_values=frozenset(c.barcode_value for c in codes),
+        skus=frozenset(
+            db.scalars(
+                select(func.lower(InventoryItem.sku)).where(
+                    in_array(func.lower(InventoryItem.sku), texts)
+                )
+            )
+        ),
+        formats=scale_formats(get_system_settings(db).scale_barcode_formats),
     )
-    if sku is not None:
-        raise ConflictError(f"Serial number '{owner_of[sku]}' is the SKU of an item")
-    formats = scale_formats(get_system_settings(db).scale_barcode_formats)
+
+
+def assert_serials_free(
+    serials: list[str], taken: TakenSerials, *, may_be_product_number: bool
+) -> None:
+    """A received serial may not be known already, nor take over a code that means a product:
+    scanning the product would then find the serial. Real serials can look like a product number,
+    so those are left to users who may add barcodes."""
+    for serial in serials:
+        if (known := taken.serials.get(serial.lower())) is not None:
+            raise ConflictError(f"Serial number '{known}' is already registered")
+    for serial in serials:
+        code = taken.active_codes.get(scan_key(serial))
+        if code is None and serial in taken.code_values:
+            code = serial
+        if code is not None:
+            raise ConflictError(f"Barcode / serial '{code}' is already registered")
+    for serial in serials:
+        if not taken.skus.isdisjoint(same_code_texts(serial)):
+            raise ConflictError(f"Serial number '{serial}' is the SKU of an item")
     numbers = []
     for serial in serials:
-        if scale_format_of(scan_key(serial), formats) is not None:
+        if scale_format_of(scan_key(serial), taken.formats) is not None:
             raise ValidationDomainError(
                 f"Serial number '{serial}' is a label of the weighing scale"
             )
         if is_gtin(clean_scan(serial)):
             numbers.append(serial)
-    if numbers and not has_permission(db.get(User, actor_id), "barcodes:write"):
+    if numbers and not may_be_product_number:
         raise ForbiddenError(
             f"Serial number '{numbers[0]}' is also a valid product barcode number. Check that you "
             "scanned the serial number; if it is right, ask a user who may add barcodes to "
@@ -461,19 +520,36 @@ def create_received_serial_units(
     cleaned = validate_received_serials(
         db, item=item, quantity=quantity, serial_numbers=serial_numbers, actor_id=actor_id
     )
+    return add_serial_units(
+        db,
+        item=item,
+        location=location,
+        quantity=quantity,
+        serials=cleaned,
+        source_movement_id=source_movement_id,
+        actor_id=actor_id,
+    )
+
+
+def add_serial_units(
+    db: Session,
+    *,
+    item: InventoryItem,
+    location: Location,
+    quantity: Decimal,
+    serials: list[str],
+    source_movement_id: uuid.UUID,
+    actor_id: uuid.UUID,
+) -> list[SerialUnit]:
+    """``create_received_serial_units`` for serial numbers that were checked already."""
     if not item.is_serialized:
         return []
 
-    expected_count = int(quantity)
-    final_serials = (
-        cleaned
-        if cleaned
-        else next_sequence_codes(db, prefix=_serial_prefix_for_item(db, item), count=expected_count)
+    final_serials = serials or next_sequence_codes(
+        db, prefix=_serial_prefix_for_item(db, item), count=int(quantity)
     )
-
-    created: list[SerialUnit] = []
-    for sn in final_serials:
-        su = SerialUnit(
+    created = [
+        SerialUnit(
             serial_number=sn,
             item_id=item.id,
             batch_id=None,
@@ -481,19 +557,21 @@ def create_received_serial_units(
             current_location_id=location.id,
             status=SerialStatus.IN_STOCK.value,
         )
-        db.add(su)
-        db.flush()
-        created.append(su)
-        db.add(
-            Barcode(
-                barcode_value=sn,
-                symbology="CODE128",
-                entity_type="serial_unit",
-                serial_unit_id=su.id,
-                is_active=True,
-                created_by=actor_id,
-            )
+        for sn in final_serials
+    ]
+    db.add_all(created)
+    db.flush()
+    db.add_all(
+        Barcode(
+            barcode_value=su.serial_number,
+            symbology="CODE128",
+            entity_type="serial_unit",
+            serial_unit_id=su.id,
+            is_active=True,
+            created_by=actor_id,
         )
+        for su in created
+    )
     try:
         db.flush()
     except IntegrityError as exc:
@@ -604,6 +682,76 @@ def lock_or_create_balance(
     return balance
 
 
+def lock_balances(
+    db: Session, pairs: Collection[tuple[uuid.UUID, uuid.UUID]]
+) -> dict[tuple[uuid.UUID, uuid.UUID], InventoryBalance]:
+    """``lock_or_create_balance`` for many (item, location) pairs in two statements, in item and
+    then location order. Keep the answer: the session forgets rows that nobody holds."""
+    if not pairs:
+        return {}
+    db.flush()
+    ordered = sorted(pairs, key=lambda p: (str(p[0]), str(p[1])))
+    id_array = ARRAY(PG_UUID(as_uuid=True))
+    wanted = (
+        func.unnest(
+            bindparam("item_ids", [p[0] for p in ordered], type_=id_array),
+            bindparam("location_ids", [p[1] for p in ordered], type_=id_array),
+        )
+        .table_valued(
+            column("item_id", PG_UUID(as_uuid=True)), column("location_id", PG_UUID(as_uuid=True))
+        )
+        .render_derived(name="wanted")
+    )
+    zero = literal(Decimal("0"))
+    db.execute(
+        pg_insert(InventoryBalance)
+        .from_select(
+            ["id", "item_id", "location_id", "quantity_on_hand", "quantity_reserved",
+             "quantity_quarantined"],
+            select(
+                func.gen_random_uuid(), wanted.c.item_id, wanted.c.location_id, zero, zero, zero
+            ).order_by(wanted.c.item_id, wanted.c.location_id),
+            include_defaults=False,
+        )
+        .on_conflict_do_nothing(constraint="uq_inventory_balances_item_location")
+    )
+    return {
+        (b.item_id, b.location_id): b
+        for b in db.scalars(
+            select(InventoryBalance)
+            .join(
+                wanted,
+                and_(
+                    wanted.c.item_id == InventoryBalance.item_id,
+                    wanted.c.location_id == InventoryBalance.location_id,
+                ),
+            )
+            .order_by(InventoryBalance.item_id, InventoryBalance.location_id)
+            .with_for_update(of=InventoryBalance)
+            .execution_options(populate_existing=True)
+        )
+    }
+
+
+def average_in(balance: InventoryBalance, *, quantity: Decimal, unit_cost: Decimal) -> Decimal:
+    """Set the cost of a locked balance for goods that come in next (never below zero stock).
+    Returns by how much the stock value will rise, not rounded: the average has four decimals, so
+    with stock already there it is not exactly quantity x cost."""
+    before = balance.quantity_on_hand * balance.unit_cost
+    after = balance.quantity_on_hand + quantity
+    balance.unit_cost = quantize_cost((before + quantity * unit_cost) / after)
+    return after * balance.unit_cost - before
+
+
+def average_out(balance: InventoryBalance, *, quantity: Decimal, value: Decimal) -> None:
+    """Set the cost of a locked balance before goods with this value are taken out again."""
+    rest = balance.quantity_on_hand - quantity
+    left = balance.quantity_on_hand * balance.unit_cost - value
+    balance.unit_cost = (
+        quantize_cost(max(left, Decimal("0")) / rest) if rest > Decimal("0") else Decimal("0")
+    )
+
+
 def lock_item_costs(db: Session, item_ids: Iterable[uuid.UUID]) -> None:
     """Lock the item rows of a document in item order, and read them again.
 
@@ -669,12 +817,17 @@ def apply_stock_movement(
     total_cost: Decimal | None = None,
     journal_entry_id: uuid.UUID | None = None,
     lock_already_held: bool = False,
+    locked: InventoryBalance | None = None,
     allow_negative: bool = False,
     settlement_lines: list[JournalLineInput] | None = None,
     settlement_in_journal: Decimal = Decimal("0"),
     batches: Sequence[Part] | None = None,
 ) -> StockMovement:
     """Append a ledger movement and update balance within the caller's DB transaction.
+
+    ``locked``: the balance, for imports with thousands of rows. The caller read it under
+    ``lock_balances`` and the item under ``lock_item_costs`` in this transaction, so neither is
+    read again, and calls ``sync_blended_unit_costs`` after the last row.
 
     ``allow_negative``: the movement may take stock below zero when the settings allow it. Only
     posting a sale passes it. The goods then leave at the held cost of the balance, which stays
@@ -697,19 +850,17 @@ def apply_stock_movement(
     if quantity_delta == Decimal("0"):
         raise ValidationDomainError("Movement delta cannot be zero")
 
-    balance = (
-        db.scalar(
+    balance = locked
+    if balance is None and lock_already_held:
+        balance = db.scalar(
             select(InventoryBalance).where(
                 InventoryBalance.item_id == item.id,
                 InventoryBalance.location_id == location_id,
             )
         )
-        if lock_already_held
-        else lock_or_create_balance(db, item_id=item.id, location_id=location_id)
-    )
     if balance is None:
         balance = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
-    if item.item_type == ItemType.GOODS.value:
+    if locked is None and item.item_type == ItemType.GOODS.value:
         # The flags as they are now: tracking may have been switched on since the item was read.
         lock_item_costs(db, [item.id])
 
@@ -842,7 +993,8 @@ def apply_stock_movement(
                 db, item=item, movement=movement, quantity=settled, amount=to_post
             )
         )
-    sync_item_blended_unit_cost(db, item)
+    if locked is None:
+        sync_item_blended_unit_cost(db, item)
     return movement
 
 
@@ -940,6 +1092,15 @@ def receive_stock(
     if payload.movement_type not in allowed_receive_types:
         raise ValidationDomainError(
             f"Movement type '{payload.movement_type.value}' is not valid for stock receiving"
+        )
+
+    if (
+        payload.movement_type == MovementType.OPENING_BALANCE
+        and (payload.reference_id or "").strip().upper().startswith(OPENING_STOCK_PREFIX)
+    ):
+        raise ValidationDomainError(
+            f"References that start with '{OPENING_STOCK_PREFIX}' belong to the opening stock "
+            "import; use another reference"
         )
 
     item, location = _resolve_active_item_and_location(
@@ -1651,6 +1812,27 @@ def reverse_movement(
     return _load_movement_out(db, reversal.id)
 
 
+def serials_have_history(db: Session, serial_ids: Collection[uuid.UUID]) -> bool:
+    """Is one of the serial units used by an assembly, disassembly or shipment?"""
+    from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
+    from app.models.manufacturing import AssemblyConsumption, SerialGenealogy
+    from app.models.shipment import ShipmentReturnItem, ShipmentSerial
+
+    return any(
+        db.scalar(select(col.class_.id).where(in_array(col, serial_ids)).limit(1))
+        is not None
+        for col in (
+            AssemblyConsumption.consumed_serial_id,
+            SerialGenealogy.parent_serial_id,
+            SerialGenealogy.child_serial_id,
+            DisassemblyRecord.source_serial_id,
+            DisassemblyRecovery.recovered_serial_id,
+            ShipmentSerial.serial_unit_id,
+            ShipmentReturnItem.serial_unit_id,
+        )
+    )
+
+
 def delete_movement(
     db: Session, movement_id: uuid.UUID, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> None:
@@ -1744,47 +1926,8 @@ def delete_movement(
             )
 
     if linked_serials:
-        from app.models.disassembly import DisassemblyRecord, DisassemblyRecovery
-        from app.models.manufacturing import AssemblyConsumption, SerialGenealogy
-        from app.models.shipment import ShipmentReturnItem, ShipmentSerial
-
         linked_su_ids = [su.id for su in linked_serials]
-        has_history = (
-            db.scalar(
-                select(AssemblyConsumption.id)
-                .where(AssemblyConsumption.consumed_serial_id.in_(linked_su_ids))
-                .limit(1)
-            )
-            or db.scalar(
-                select(SerialGenealogy.id)
-                .where(
-                    (SerialGenealogy.parent_serial_id.in_(linked_su_ids))
-                    | (SerialGenealogy.child_serial_id.in_(linked_su_ids))
-                )
-                .limit(1)
-            )
-            or db.scalar(
-                select(DisassemblyRecord.id)
-                .where(DisassemblyRecord.source_serial_id.in_(linked_su_ids))
-                .limit(1)
-            )
-            or db.scalar(
-                select(DisassemblyRecovery.id)
-                .where(DisassemblyRecovery.recovered_serial_id.in_(linked_su_ids))
-                .limit(1)
-            )
-            or db.scalar(
-                select(ShipmentSerial.id)
-                .where(ShipmentSerial.serial_unit_id.in_(linked_su_ids))
-                .limit(1)
-            )
-            or db.scalar(
-                select(ShipmentReturnItem.id)
-                .where(ShipmentReturnItem.serial_unit_id.in_(linked_su_ids))
-                .limit(1)
-            )
-        )
-        if has_history is not None:
+        if serials_have_history(db, linked_su_ids):
             raise ConflictError(
                 "Cannot delete receipt movement because its serial numbers are referenced "
                 "by assembly, disassembly, or shipment history; use Reverse instead."

@@ -15,6 +15,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.core.sql import in_array
 from app.domain.barcodes import UNITS_PER_KG, scan_key
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
@@ -91,29 +92,39 @@ def lock_skus(db: Session) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_item_skus'))"))
 
 
-def assert_skus_not_barcodes(db: Session, skus: Collection[str]) -> None:
-    """A new SKU may not be another item's barcode, nor a serial number: a scan would not find
-    the new item."""
+def skus_taken_by_codes(db: Session, skus: Collection[str]) -> dict[str, str]:
+    """New SKUs that are another item's barcode, or a serial number: a scan would not find the
+    new item. SKU -> message, barcodes of items first."""
     from app.models.manufacturing import SerialUnit
 
     keys = {scan_key(sku): sku for sku in skus}
-    taken = db.execute(
+    taken: dict[str, str] = {}
+    for key, item_id in db.execute(
         select(Barcode.scan_key, Barcode.item_id)
-        .where(Barcode.scan_key.in_(keys), Barcode.is_active)
+        .where(in_array(Barcode.scan_key, keys), Barcode.is_active)
         .order_by(Barcode.item_id.is_(None), Barcode.scan_key)
-        .limit(1)
-    ).first()
-    if taken is not None and taken.item_id is not None:
-        raise ConflictError(f"'{keys[taken.scan_key]}' is already the barcode of another item")
-    used = None if taken is None else keys[taken.scan_key]
-    if used is None:
-        used = db.scalar(
-            select(SerialUnit.serial_number)
-            .where(func.lower(SerialUnit.serial_number).in_({sku.lower() for sku in skus}))
-            .limit(1)
+    ).tuples():
+        taken[keys[key]] = (
+            f"'{keys[key]}' is already a serial number or another barcode"
+            if item_id is None
+            else f"'{keys[key]}' is already the barcode of another item"
         )
-    if used is not None:
-        raise ConflictError(f"'{used}' is already a serial number or another barcode")
+    lower = {sku.lower(): sku for sku in skus}
+    for serial in db.scalars(
+        select(SerialUnit.serial_number).where(
+            in_array(func.lower(SerialUnit.serial_number), lower)
+        )
+    ):
+        taken.setdefault(
+            lower.get(serial.lower(), serial),
+            f"'{serial}' is already a serial number or another barcode"
+        )
+    return taken
+
+
+def assert_skus_not_barcodes(db: Session, skus: Collection[str]) -> None:
+    for message in skus_taken_by_codes(db, skus).values():
+        raise ConflictError(message)
 
 
 def _assert_scale_code(db: Session, item: InventoryItem) -> None:

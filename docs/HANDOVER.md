@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-26.
+Last updated: 2026-12-29.
 
 ## Where things stand
 
@@ -240,7 +240,26 @@ Last updated: 2026-12-26.
     - Audit: entries taken back, entries of other people that were replaced, expected and counted quantity of items sent back, and the loss and gain of a submitted count that is cancelled. Such a count can still be read. Replaced entries are in the review.
     - A receipt entered by hand and undone between counting on paper and typing means "count again". New balance rows are made in item order (two sessions could deadlock). The account of a count is always the one of *Cycle count*.
   - Tests: `test_stock_count_rules.py`, `test_stock_counts.py`, `test_stock_count_access.py`, `test_concurrent_stock_counts.py` (two sessions), `test_stock_counts_migration.py`; driver `tests/stock_take.py`.
-- Alembic head `e2b7d4f1a693` (phase 39, stock take; previous `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 11 (opening import, step 2g) is built** on branch `phase-2/opening-import`. The findings of the accounting and security reviews are fixed (`test_opening_review_fixes.py`). Checked in the browser on 2026-12-29 with files saved by Excel: all four tabs, problem list, dates, undo, lost connection, reorder levels, price import, change of branch, user rights, phone and tablet width, keyboard on the tabs. **Not checked: a screen reader and a real product list of the shop.**
+  - Migration `f5c1a8e3d746` (phase 40): branch and undo columns of `opening_import_batches`, import type `barcodes`.
+  - Opening Setup has four tabs (products, packs and barcodes, opening stock, account balances) and the history with Undo. Purchase Orders → Edit Levels has Export and Import. All use `components/common/CsvImport.tsx`: the file is checked at once, nothing is saved, and Import is possible only for the file, date and branch that were just checked.
+  - Differences from the plan are in `ROADMAP.md`, Phase 2, item 11.
+  - Fixed after the reviews:
+    - Undo is refused when a bill changed the cost, also when only goods of the import are left; when the movements do not match the import; and for goods that are expired today without `stock:batch_correct`. Products without other stock get their earlier cost back, also when several imports are undone in any order, but not when they were bought, sold or moved since.
+    - The same key and file after an undo answer 409 instead of the old success. References starting with `OPEN-STK` cannot be typed in Receive Stock.
+    - An account with an opening balance typed as a journal cannot get a second one by import.
+    - Files made to be slow (very long numbers, thousands of columns) are refused at once; at most 100 columns, and 20,000 serial numbers made by the system in one file.
+    - Products also need `items:write`; packs and barcodes (import, check, export) also `items:read`. The stock check does not show what is on hand.
+  - Measured on the development PC: 20,000 packs with barcode and defaults 20 s (check 3 s); 10,000 rows of stock 34-37 s (check 2-3 s), undoing them about 40 s. Sales wait meanwhile, so import when the shop is closed.
+  - Known limits:
+    - Imports from before phase 40 can often not be undone because of rounding; the message says so. Use a stock adjustment.
+    - The stock check still tells whether a product with an earlier opening import has any stock left (refused) or none (warning), because the import itself behaves differently.
+    - Two imports of the same product with fractions of a unit can round the average cost differently by 0.0001.
+    - Undo keeps the batch records with their dates. A wrong date is corrected on the page of the product.
+    - A user without `accounting:read` does not see the history, and so cannot undo on the page.
+    - *Receive Stock → Opening Balance* still adds goods without a journal (older behaviour); the user guide says not to use it for the start.
+  - Tests: `test_csv_files.py`, `test_opening_products_barcodes.py`, `test_opening_stock.py`, `test_opening_undo_accounts.py`, `test_opening_review_fixes.py`, `test_reorder_import.py`, `test_opening_import_migration.py`, `test_phase2_exit.py`; driver `tests/opening_setup.py`.
+- Alembic head `f5c1a8e3d746` (phase 40, opening import; previous `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -267,7 +286,7 @@ Last updated: 2026-12-26.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 9 are done and part 10, stock take, is built and reviewed; next is part 11 (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 10 are done and part 11, opening import, is built, reviewed and checked in the browser. Next: Phase 3 (POS counter). Merge the Phase 2 branches when the owner asks for it.
 
 From Phase 1:
 
@@ -285,13 +304,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-29, Phase 2 parts 1-10)
+## Verification baseline (2026-12-29, Phase 2 parts 1-11)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 182 source files |
-| `uv run python tests/run_parallel.py` | 849 passed, collected = executed = 849 (2026-12-29) |
+| `uv run mypy app` | Success, 190 source files |
+| `uv run python tests/run_parallel.py` | 1,011 passed, collected = executed = 1,011 (2026-12-29) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

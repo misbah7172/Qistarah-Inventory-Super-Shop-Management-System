@@ -200,6 +200,15 @@ def quantity_out(line: Any) -> UnitQuantityOut | None:
     )
 
 
+def usable_factor(item: InventoryItem, unit_code: str, unit: ItemUnit | None) -> Decimal:
+    """Factor of a pack for a new line; ``unit``: the pack of the item with that code, if any."""
+    if unit is None:
+        raise ValidationDomainError(f"Item '{item.sku}' has no unit '{unit_code}'")
+    if not unit.is_active:
+        raise ValidationDomainError(f"Unit '{unit_code}' of '{item.sku}' is switched off")
+    return unit.factor_to_base
+
+
 def _factor(
     db: Session, item: InventoryItem, entry: UnitQuantityIn, sources: Sequence[Snapshot | None]
 ) -> Decimal:
@@ -214,13 +223,7 @@ def _factor(
                 ItemUnit.item_id == item.id, ItemUnit.unit_code == entry.unit_code
             )
         )
-        if unit is None:
-            raise ValidationDomainError(f"Item '{item.sku}' has no unit '{entry.unit_code}'")
-        if not unit.is_active:
-            raise ValidationDomainError(
-                f"Unit '{entry.unit_code}' of '{item.sku}' is switched off"
-            )
-        factor = unit.factor_to_base
+        factor = usable_factor(item, entry.unit_code, unit)
     if entry.unit_factor is not None and entry.unit_factor != factor:
         raise ConflictError(
             f"{entry.unit_code.capitalize()} is now {_plain(factor)} {item.unit_of_measure} "
@@ -285,19 +288,32 @@ def resolve_quantity(
     """Base quantity of a line without a price (transfers), or of one whose price needs the
     quantity first (returns). Checks the quantity against the item."""
     hold_item(db, item)
+    is_pack = entry is not None and entry.unit_code != item.unit_of_measure.lower()
+    factor = _factor(db, item, entry, sources) if entry is not None and is_pack else None
+    return entered_line(item, quantity=quantity, entry=entry, factor=factor)
+
+
+def entered_line(
+    item: InventoryItem,
+    *,
+    quantity: Decimal | None,
+    entry: UnitQuantityIn | None,
+    factor: Decimal | None,
+) -> LineEntry:
+    """``resolve_quantity`` without the database: the caller holds the item and looked up the
+    ``factor`` of the typed pack (None = the base unit)."""
     if entry is None:
         if quantity is None:
             raise ValidationDomainError("Quantity is required")
         assert_fits(quantity, what=f"The quantity of '{item.sku}'")
         validate_quantity_for_item(item, quantity)
         return LineEntry(quantity, Decimal("0"), Decimal("0"))
-    if entry.unit_code == item.unit_of_measure.lower():
+    if factor is None:
         if entry.unit_factor not in (None, Decimal("1")):
             raise ConflictError(f"'{entry.unit_code}' is the base unit of '{item.sku}'")
         validate_quantity_for_item(item, entry.quantity)
         return LineEntry(entry.quantity, Decimal("0"), Decimal("0"))
 
-    factor = _factor(db, item, entry, sources)
     base = entry.quantity * factor
     typed = f"{_plain(entry.quantity)} {entry.unit_code}"
     if base != quantize_cost(base):
@@ -373,8 +389,8 @@ def _loses_price(price: Decimal, factor: Decimal) -> bool:
     return abs(quantize_cost(price / factor) * factor - price) > price / 100
 
 
-def _assert_cost_survives(
-    item: InventoryItem, line: LineEntry, sources: Sequence[Snapshot | None]
+def assert_cost_survives(
+    item: InventoryItem, line: LineEntry, sources: Sequence[Snapshot | None] = ()
 ) -> None:
     """Refuse a pack price whose cost per base unit is lost in rounding: 1,000 pcs for 0.04
     would come into stock at 0.
@@ -415,7 +431,7 @@ def resolve_entry(
         line, typed_price, default_base_price=default_base_price, sources=sources
     )
     if is_purchase and typed_price is not None:
-        _assert_cost_survives(item, priced, sources)
+        assert_cost_survives(item, priced, sources)
     return priced
 
 
@@ -542,6 +558,35 @@ def _clear_other_defaults(
         if sale:
             other.is_sale_default = False
     db.flush()
+
+
+def add_item_units(
+    db: Session,
+    units: Sequence[tuple[InventoryItem, ItemUnitCreateRequest]],
+    *,
+    actor_id: uuid.UUID,
+) -> list[ItemUnit]:
+    """Insert and audit checked packs of locked items (import). The caller made sure that no
+    other pack of the item has the same code or default, and commits."""
+    added = [
+        ItemUnit(
+            id=uuid.uuid4(), item_id=item.id, created_by=actor_id, is_active=True,
+            **payload.model_dump(),
+        )
+        for item, payload in units
+    ]
+    db.add_all(added)
+    db.flush()
+    for (item, _payload), unit in zip(units, added, strict=True):
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="item_unit.create",
+            entity_type="inventory_item",
+            entity_id=str(item.id),
+            details=_unit_details(item, unit),
+        )
+    return added
 
 
 def create_item_unit(

@@ -29,16 +29,29 @@ def _find_by_name(db: Session, name: str) -> Brand | None:
     return db.scalar(select(Brand).where(Brand.name_key == match_key(name)))
 
 
-def _clean_name(raw: str) -> str:
+def unknown_brand(name: str) -> ForbiddenError:
+    return ForbiddenError(
+        f"Brand '{name}' does not exist. Permission 'categories:write' is required to add a brand"
+    )
+
+
+def inactive_brand(brand: Brand) -> ValidationDomainError:
+    return ValidationDomainError(
+        f"Brand '{brand.name}' is inactive; choose another brand or activate it first"
+    )
+
+
+def clean_brand_name(raw: str) -> str:
     try:
         return clean_name(raw, max_length=BRAND_NAME_MAX)
     except ValueError as exc:
         raise ValidationDomainError(f"Brand name: {exc}") from exc
 
 
-def _insert_brand(
+def add_brand(
     db: Session, name: str, *, actor_id: uuid.UUID, details: dict[str, Any] | None = None
 ) -> Brand:
+    """Insert and audit a new brand. The caller cleaned the name and holds ``lock_brands``."""
     brand = Brand(name=name, name_key=match_key(name), is_active=True)
     db.add(brand)
     db.flush()
@@ -84,11 +97,11 @@ def list_brands(db: Session, *, include_inactive: bool = False) -> list[BrandOut
 
 def create_brand(db: Session, payload: BrandCreateRequest, *, actor_id: uuid.UUID) -> BrandOut:
     lock_brands(db)
-    name = _clean_name(payload.name)
+    name = clean_brand_name(payload.name)
     existing = _find_by_name(db, name)
     if existing is not None:
         raise ConflictError(f"Brand '{existing.name}' already exists")
-    brand = _insert_brand(db, name, actor_id=actor_id)
+    brand = add_brand(db, name, actor_id=actor_id)
     db.commit()
     return _to_out(brand, 0)
 
@@ -102,7 +115,7 @@ def update_brand(
         raise NotFoundError("Brand not found")
     before = {"name": brand.name, "is_active": brand.is_active}
     if payload.name is not None:
-        name = _clean_name(payload.name)
+        name = clean_brand_name(payload.name)
         existing = _find_by_name(db, name)
         if existing is not None and existing.id != brand.id:
             raise ConflictError(f"Brand '{existing.name}' already exists")
@@ -169,21 +182,16 @@ def resolve_brand(
     elif not name:
         return None
     else:
-        name = _clean_name(name)
+        name = clean_brand_name(name)
         found = _find_by_name(db, name)
         if found is None:
             if not can_create:
-                raise ForbiddenError(
-                    f"Brand '{name}' does not exist. Permission 'categories:write' is required "
-                    "to add a brand"
-                )
+                raise unknown_brand(name)
             lock_brands(db)
             found = _find_by_name(db, name)
             if found is None:
-                return _insert_brand(db, name, actor_id=actor_id, details={"source": "item"})
+                return add_brand(db, name, actor_id=actor_id, details={"source": "item"})
         brand = found
     if not brand.is_active and brand.id != current_brand_id:
-        raise ValidationDomainError(
-            f"Brand '{brand.name}' is inactive; choose another brand or activate it first"
-        )
+        raise inactive_brand(brand)
     return brand

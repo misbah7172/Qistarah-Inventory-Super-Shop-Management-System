@@ -66,25 +66,25 @@ export function AppShell() {
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <span className="hidden text-sm font-medium text-muted-foreground sm:inline">
+            <span className="hidden text-sm font-medium text-muted-foreground xl:inline">
               Internal Inventory &amp; Manufacturing System
             </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3">
             <BranchSelector />
             <NavLink to="/scanner">
-              <Button variant="outline" size="sm">
+              <Button variant="outline" size="sm" aria-label="Quick Scan">
                 <QrCode className="h-3.5 w-3.5" />
-                Quick Scan
+                <span className="hidden sm:inline">Quick Scan</span>
               </Button>
             </NavLink>
             {user && (
-              <div className="flex items-center gap-2 border-l pl-3">
-                <div className="hidden text-right sm:block">
+              <div className="flex items-center gap-1 border-l pl-1.5 sm:gap-2 sm:pl-3">
+                <div className="hidden text-right lg:block">
                   <div className="text-xs font-medium leading-tight">{user.full_name}</div>
                   <div className="text-[11px] text-muted-foreground">{user.username}</div>
                 </div>
-                <Badge variant="outline">
+                <Badge variant="outline" className="hidden sm:inline-flex">
                   {user.role.name}
                 </Badge>
                 <Button variant="ghost" size="sm" asChild title="Change password">

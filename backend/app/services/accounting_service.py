@@ -770,6 +770,11 @@ def reopen_accounting_period(
 def resolve_open_period_for_date(db: Session, entry_date: date) -> AccountingPeriod:
     """Return the active OPEN AccountingPeriod covering `entry_date`, enforcing period locks."""
     bootstrap_accounting_defaults(db)
+    return find_open_period(db, entry_date)
+
+
+def find_open_period(db: Session, entry_date: date) -> AccountingPeriod:
+    """``resolve_open_period_for_date`` that never writes, for checks."""
     period = db.scalar(
         select(AccountingPeriod)
         .options(joinedload(AccountingPeriod.fiscal_year))

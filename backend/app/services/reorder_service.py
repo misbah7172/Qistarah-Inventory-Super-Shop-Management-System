@@ -19,6 +19,7 @@ from sqlalchemy import ColumnElement, Select, Subquery, and_, case, func, or_, s
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationDomainError
+from app.core.sql import in_array
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import ItemStatus, ItemType, PurchaseOrderStatus
 from app.models.batch import BatchBalance
@@ -500,7 +501,7 @@ def _values(setting: ItemBranchSetting | ReorderSettingRow | None) -> dict[str, 
     return out
 
 
-def _check_row(item: InventoryItem | None, row: ReorderSettingRow) -> InventoryItem:
+def check_row(item: InventoryItem | None, row: ReorderSettingRow) -> InventoryItem:
     if item is None:
         raise NotFoundError("Inventory item not found")
     if item.item_type == ItemType.SERVICE.value:
@@ -526,13 +527,23 @@ def save_branch_settings(
 ) -> int:
     """Replace the settings of these items in the active branch, all or nothing. Returns the
     number of items that changed."""
-    branch_id = scope.require_write_branch()
+    changed = change_branch_settings(
+        db, rows, branch_id=scope.require_write_branch(), actor_id=actor_id
+    )
+    db.commit()
+    return changed
+
+
+def change_branch_settings(
+    db: Session, rows: list[ReorderSettingRow], *, branch_id: uuid.UUID, actor_id: uuid.UUID
+) -> int:
+    """``save_branch_settings`` for one branch, without the commit."""
     # One save per branch at a time: the audit log then has the real values before each save.
     db.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
         {"key": f"item_branch_settings:{branch_id}"},
     )
-    ids = [row.item_id for row in rows]
+    ids = {row.item_id for row in rows}
     hold_items(db, ids)
     active = db.scalar(
         select(Branch.is_active).where(Branch.id == branch_id).with_for_update(read=True)
@@ -543,20 +554,23 @@ def save_branch_settings(
     items = {
         i.id: i
         for i in db.scalars(
-            select(InventoryItem).where(InventoryItem.id.in_(ids)).execution_options(**fresh)
+            select(InventoryItem).where(in_array(InventoryItem.id, ids)).execution_options(**fresh)
         )
     }
     saved = {
         s.item_id: s
         for s in db.scalars(
             select(ItemBranchSetting)
-            .where(ItemBranchSetting.branch_id == branch_id, ItemBranchSetting.item_id.in_(ids))
+            .where(
+                ItemBranchSetting.branch_id == branch_id,
+                in_array(ItemBranchSetting.item_id, ids),
+            )
             .execution_options(**fresh)
         )
     }
     changed = 0
     for row in sorted(rows, key=lambda r: str(r.item_id)):
-        item = _check_row(items.get(row.item_id), row)
+        item = check_row(items.get(row.item_id), row)
         setting = saved.get(item.id)
         before, after = _values(setting), _values(row)
         if before == after:
@@ -585,5 +599,4 @@ def save_branch_settings(
                 "sku": item.sku, "branch_id": str(branch_id), "before": before, "after": after,
             },
         )
-    db.commit()
     return changed

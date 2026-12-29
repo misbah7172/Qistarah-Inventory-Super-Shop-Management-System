@@ -196,7 +196,7 @@ Click **Edit** to change the status:
 
 On any item row (or on an item's detail page):
 
-- **Receive Stock (`Receive` button):** Use when items arrive from a supplier or when entering opening counts. Enter the quantity and **Unit Cost** — the system automatically recalculates the item's average cost. For serialized components or modules, scan each incoming supplier **Serial Number** (`S/N:...`) and Quantity updates automatically (or enter Quantity and leave blank to auto-generate QST serials).
+- **Receive Stock (`Receive` button):** Use when items arrive from a supplier without a purchase order. For the stock you have when you start with the system, use **Opening Setup** instead (section 12 G), not *Opening Balance* here: that adds the goods without booking their value. Enter the quantity and **Unit Cost** — the system automatically recalculates the item's average cost. For serialized components or modules, scan each incoming supplier **Serial Number** (`S/N:...`) and Quantity updates automatically (or enter Quantity and leave blank to auto-generate QST serials).
 - **Transfer Stock (Left/Right arrow icon):** Move stock from one storage location (for example, `MAIN`) to another (for example, `WH-A1`).
 - **Stock Adjustments (Dedicated Sidebar Page — Maker-Checker Controlled):**
   - Open **Stock Adjustments** in the sidebar (hidden from Operators and Viewers to prevent unauthorized stock write-offs).
@@ -374,7 +374,7 @@ Each scanned label is its own line. A weight label uses today's price. A price l
 1. Open **Purchase Orders**:
    - **Purchase Orders tab:** View Draft, Ordered, Partially Received, Received, and Cancelled orders.
    - **Low-Stock Reorder tab:** Lists items whose stock, open orders and incoming transfers together are at or below the reorder level, one row per item and branch. The suggested quantity is rounded up to the pack you buy in, for example *2 carton (24 pcs)*. Rows that are already on a draft order start without a tick. Choose one supplier and click **Create PO** to pre-fill the order.
-   - **Edit Levels tab:** the levels of the branch selected at the top: *Reorder at* (empty = company default, 0 = no alert), *Order quantity* and *Maximum* (both optional). Change several items and save them together. The item page has the same for one item, in all your branches.
+   - **Edit Levels tab:** the levels of the branch selected at the top: *Reorder at* (empty = company default, 0 = no alert), *Order quantity* and *Maximum* (both optional). Change several items and save them together. For many items click **Export**, change the numbers in Excel, save as CSV UTF-8 and click **Import**: the file is checked first and shows its problems. A row without any number stays as it is; a row with a number replaces all three levels, so an empty cell in it clears that level. Select **All branches** to change several branches with one file. The item page has the same for one item, in all your branches.
    - An item is **low** when its stock is at or below its reorder level, also when nothing is left. Items without a level are never "low"; find empty ones in Inventory with *Out of Stock*. A new branch only gets alerts for items it stocks or has a level for.
    - Only people who see all branches can change the company default of an existing item.
 2. Click **+ New Purchase Order**, pick a saved vendor (or type a supplier name), add items/quantities/unit costs, and click **Save as Draft** or **Create & Place Order**.
@@ -508,10 +508,60 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Journal Entries:** Create balanced double-entry journals (Debits must equal Credits before posting), save drafts, post, or **Reverse** posted entries without deleting history. Only manual and opening-balance journals can be reversed from this screen; journals created by bills, payments, invoices, receipts, returns, transfers or adjustments must be reversed from that document.
    - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
-2. Open **Opening Setup** (one-time go-live onboarding, Admin only):
-   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories, units and brands). A new brand needs the right to manage categories and brands. If the type is empty, the item becomes Goods. Write `true` in `track_batch` or `track_expiry` for items with batch numbers or expiry dates.
-   - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, batch_no, mfg_date, expiry_date, notes`; an item with batches gets one row per batch, dates as `2027-03-31`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
-   - **3. Opening Account Balances (CSV):** Post opening GL balances as of Go-Live Date (auto-balancing any difference into Opening Balance Equity `3000`).
+2. Open **Opening Setup** to bring your data in at the start (next section).
+
+#### Start with your own data (`Opening Setup`)
+
+Here you load your products, stock and balances from Excel files, once, before the shop starts to work with the system. Nothing is ordered, bought or sold by this.
+
+**Load the files in this order:**
+
+| Step | File | Where |
+| :--- | :--- | :--- |
+| 1 | Products | Opening Setup, tab 1 |
+| 2 | Packs and barcodes | Opening Setup, tab 2 |
+| 3 | Prices, if they are not in the product file | Sales → Price List → Import CSV |
+| 4 | Reorder levels (can also wait) | Purchase Orders → Edit Levels → Import |
+| 5 | Opening stock | Opening Setup, tab 3 |
+| 6 | Account balances: cash, bank, loans | Opening Setup, tab 4 |
+
+**For each file:**
+1. Click **Download example file** and open it in Excel. Keep the first row (the column names). Replace the example rows with your own.
+2. In Excel, choose **File → Save As** and the type **CSV UTF-8 (Comma delimited)**. The other CSV type destroys Bangla letters. Close the file in Excel.
+3. In the system, select the branch at the top, click **Choose a file** and choose the saved file. It is checked at once. **The check saves nothing.**
+4. If there are problems, you see the row, the column and what is wrong. **Download problem list** gives you all of them for Excel. Correct the file, save it and choose it again. The row numbers are those of Excel.
+5. When the file is correct, look at the summary: number of rows, new categories, brands and units, and for stock the value in each warehouse. A wrong total is easy to see here. Then click **Import**. All rows are saved, or none.
+
+If the connection breaks during an import, the page says *We do not know if it was saved*. Press **Import** again: it will not be saved twice. After changing the date, the file or the branch, the file is checked again.
+
+**Good to know about Excel:**
+- Long barcodes: format the column as **Text** before you type or paste. Otherwise Excel shortens them (8.94E+12) or drops zeros at the start. The check finds this.
+- Write numbers without a thousands comma: `1250.00`, not `1,250.00`.
+- Dates are best written as `2027-03-31`. If your file has dates like 31/12/2027, the page asks *How are dates written in this file?*
+
+**Products:** only new products are added. An empty type means Goods. Write `yes` in `track_batch` or `track_expiry` for products with batch numbers or expiry dates. A file has at most 20,000 rows.
+
+**Packs and barcodes:** one row for each pack or barcode, for example a carton with `12` in `unit_factor`. **Export** gives you all products with what they have now; fill in the empty rows. The file only adds. The same file can be loaded again without harm.
+
+**Opening stock:**
+- One row for each product and warehouse, with the quantity and what one costs. For a product with batches, one row for each batch. A file has at most 10,000 rows; use several files if you have more.
+- An empty warehouse means the main place of the branch selected at the top. Select **All branches** for a file with several branches; then every row needs a warehouse.
+- The date is normally the first day with the system. It must not be in the future or in a closed month.
+- **Import when the shop is closed.** A large file takes about a minute, and sales wait meanwhile.
+- **Do not use *Receive Stock → Opening Balance* for the start.** It adds the goods without booking their value, so your stock and your accounts would never agree. Load all opening stock with this file.
+
+**Account balances:** enter what is in cash and bank, loans and so on, in `debit` or `credit`. Leave out the stock value (it was booked with the opening stock), money that customers owe you and money you owe suppliers. If the two sides differ, the difference goes to *Opening Balance Equity*. Select one branch first.
+
+**Correct a mistake:**
+- *Opening stock:* in **Import history**, click **Undo**, type a reason, correct the file and import it again.
+  - The goods and their value are taken out again on the same date. Serial numbers that came with the file are deleted. A product without other stock gets back the cost price it had before the import, unless it was bought, sold or moved since.
+  - It is refused when some of the goods were already sold, moved, reserved or corrected, while they are being counted, when a supplier bill changed their cost, or when the month is closed. Then use a stock adjustment for the wrong products.
+  - **Wrong expiry date:** a batch number keeps its dates, also after an undo. Correct the date on the page of the product under *Batches* (only the owner can), or use another batch number in the new file.
+  - If goods of the import are past their expiry date today, only the owner can undo it.
+- *Account balances:* open **Accounting & GL → Journal Entries** and reverse the journal of the import **with the same date**. Then import the corrected file.
+- *Products, packs and barcodes:* correct them on the page of the product.
+
+**Who can do this:** the right *Import opening balances*. Products and opening stock also need *View cost prices*; products need *Create and edit items*; packs and barcodes need *Add, change and delete barcodes*, *Create and edit items* and the right to see items. New categories and brands need the right to manage them. Undo needs *View cost prices*. The page tells you what is missing.
 
 #### H. Purchasing, Vendor Bills, Bill Payments, Expenses & Purchase Returns (ERP Phase 2)
 1. **PO Receiving to General Ledger (`Purchase Orders`):** Receiving goods on a Purchase Order now automatically posts a balanced GL entry (**Dr Inventory Asset `1200` / Cr GRNI `2100`**). Admin & Inventory Manager users can also authorize over-receiving beyond ordered quantities with a mandatory reason.

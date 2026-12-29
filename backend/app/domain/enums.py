@@ -301,6 +301,7 @@ class OpeningImportType(StrEnum):
     PRODUCTS = "products"
     OPENING_STOCK = "opening_stock"
     OPENING_ACCOUNTS = "opening_accounts"
+    BARCODES = "barcodes"
 
 
 class VendorBillStatus(StrEnum):

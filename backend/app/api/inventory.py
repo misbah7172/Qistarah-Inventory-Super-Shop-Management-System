@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
@@ -12,6 +12,7 @@ from app.core.exceptions import AppError
 from app.domain.enums import BatchStatus, StockAdjustmentStatus
 from app.domain.permissions import has_permission
 from app.models.auth import User
+from app.schemas.accounting import CsvImportRequest, ImportCheckOut
 from app.schemas.batches import (
     BatchCorrectRequest,
     BatchMoveOut,
@@ -37,6 +38,7 @@ from app.schemas.inventory import (
 from app.schemas.reorder import (
     LowStockRowOut,
     LowStockSummaryOut,
+    ReorderImportOut,
     ReorderSettingOut,
     ReorderSettingsRequest,
     ReorderSettingsSavedOut,
@@ -52,6 +54,11 @@ from app.services.inventory_service import (
     list_item_balances,
     receive_stock,
     reconcile_balances,
+)
+from app.services.reorder_import_service import (
+    check_reorder_csv,
+    export_reorder_csv,
+    import_reorder_csv,
 )
 from app.services.reorder_service import (
     list_low_stock,
@@ -363,6 +370,43 @@ def save_reorder_settings_endpoint(
 ) -> ReorderSettingsSavedOut:
     changed = save_branch_settings(db, payload.rows, actor_id=current_user.id, scope=scope)
     return ReorderSettingsSavedOut(changed=changed)
+
+
+@router.post("/reorder-settings/import", response_model=ReorderImportOut)
+def import_reorder_settings_endpoint(
+    payload: CsvImportRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ReorderImportOut:
+    return import_reorder_csv(
+        db, payload, actor_id=current_user.id, scope=scope, idempotency_key=idempotency_key
+    )
+
+
+@router.post("/reorder-settings/import/check", response_model=ImportCheckOut)
+def check_reorder_settings_import_endpoint(
+    payload: CsvImportRequest,
+    _user: User = Depends(require_permission("items:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ImportCheckOut:
+    """Every problem of the file; saves nothing."""
+    return check_reorder_csv(db, payload, scope=scope)
+
+
+@router.get("/reorder-settings/export")
+def export_reorder_settings_endpoint(
+    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Response:
+    return Response(
+        content="\ufeff" + export_reorder_csv(db, scope=scope),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="reorder_levels.csv"'},
+    )
 
 
 @router.get("/reconcile", response_model=ReconciliationResponse)

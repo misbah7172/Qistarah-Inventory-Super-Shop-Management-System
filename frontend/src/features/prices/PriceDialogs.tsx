@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/table";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCanSeeCosts } from "@/lib/costs";
+import { type CsvFile, CsvFileError, readCsvFile } from "@/lib/csvFile";
 import { useCurrency } from "@/lib/currency";
 import type {
   PriceHistoryRow,
@@ -140,16 +141,17 @@ export function PriceHistoryDialog({
   );
 }
 
-const MAX_FILE_BYTES = 2_000_000;
+const MAX_CHARACTERS = 2_000_000;
 
 export function PriceImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
-  const [file, setFile] = useState<{ name: string; content: string } | null>(null);
+  const [file, setFile] = useState<CsvFile | null>(null);
   const [fileError, setFileError] = useState("");
   const importKey = useRef(crypto.randomUUID());
+  const picks = useRef(0);
 
-  const checkMut = useMutation<PriceImportResult, ApiError, { name: string; content: string }>({
+  const checkMut = useMutation<PriceImportResult, ApiError, CsvFile>({
     mutationFn: ({ name, content }) =>
       apiRequest<PriceImportResult>("/prices/import/validate", {
         method: "POST",
@@ -170,6 +172,7 @@ export function PriceImportDialog({ open, onClose }: { open: boolean; onClose: (
   });
 
   const reset = () => {
+    picks.current += 1;
     importKey.current = crypto.randomUUID();
     setFile(null);
     setFileError("");
@@ -180,18 +183,15 @@ export function PriceImportDialog({ open, onClose }: { open: boolean; onClose: (
   const pick = async (chosen: File | undefined) => {
     reset();
     if (!chosen) return;
-    if (chosen.size > MAX_FILE_BYTES) {
-      setFileError("The file is too large (at most 2 MB).");
-      return;
-    }
+    const pickNumber = picks.current;
     try {
-      // Drops a byte order mark and refuses other encodings, which would garble Bangla.
-      const content = new TextDecoder("utf-8", { fatal: true }).decode(await chosen.arrayBuffer());
-      const next = { name: chosen.name, content };
+      const next = await readCsvFile(chosen, MAX_CHARACTERS);
+      if (pickNumber !== picks.current) return; // another file was chosen meanwhile
       setFile(next);
       checkMut.mutate(next);
-    } catch {
-      setFileError('Save the file as "CSV UTF-8" and choose it again.');
+    } catch (error) {
+      if (pickNumber !== picks.current) return;
+      setFileError(error instanceof CsvFileError ? error.message : "The file cannot be read.");
     }
   };
 
@@ -219,6 +219,12 @@ export function PriceImportDialog({ open, onClose }: { open: boolean; onClose: (
             type="file"
             accept=".csv,text/csv"
             aria-label="CSV file"
+            disabled={importMut.isPending}
+            onClick={(e) => {
+              // Without this the browser ignores choosing the same, corrected file again.
+              e.currentTarget.value = "";
+              reset();
+            }}
             onChange={(e) => pick(e.target.files?.[0])}
           />
         )}

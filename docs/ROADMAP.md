@@ -321,7 +321,7 @@ General rules for every work item:
    - The UI offers "generate variants" from an attribute matrix by cloning, reusing the existing clone workflow.
 3. **Units** (1.3). Done (phase 33, migration `b6f1d8a3c724`). Units are edited in the item form.
 4. **Price tiers** (1.4). Done (phase 34, migration `f3a9c5d7e214`): `price_tiers`, `item_prices`, `pricing_service`, a price-list page (bulk grid, CSV import), and a min-price guard that applies everywhere a sale price is set.
-5. **Per-branch reorder.** Done (phase 36, migration `d8b5f2c4e917`): `reorder_service`, levels edited on the item page or as a grid under Purchase Orders. CSV import of levels waits for item 11.
+5. **Per-branch reorder.** Done (phase 36, migration `d8b5f2c4e917`): `reorder_service`, levels edited on the item page or as a grid under Purchase Orders. Export and import of levels as CSV: done with item 11.
    - `item_branch_settings(item_id, branch_id, reorder_level, reorder_qty, max_level, unique)`. `min_stock_threshold` stays as the default.
    - Low-stock report and dashboard count per branch.
    - Purchase suggestions are computed when available + open PO + incoming transfers ≤ reorder level, rounded up to the purchase pack; draft orders are shown, not counted.
@@ -350,7 +350,14 @@ General rules for every work item:
       - `POST .../approve` (`stock:count_approve`, idempotent)
       - `POST .../cancel`
     - UI `features/stock-counts/` (count sheet print, scan-to-count, variance report).
-11. **Opening stock import.** Extend `opening_import_service` with branch and unit columns (batch number, manufacturing and expiry date, and the two tracking flags of the product file, are done since phase 37), and a row-level validation report (CSV download of errors). Include barcodes (item, unit, code) in the import and export; deferred from item 6.
+11. **Opening stock import.** Done (phase 40, migration `f5c1a8e3d746`): products, packs and barcodes (also as export), opening stock, account balances and reorder levels, each with a check that lists every problem by row and a download of that list; undo of an opening stock import. Differences from the first plan:
+    - No branch column in the stock file: the warehouse says the branch, and an empty warehouse means the main place of the active branch. The stock file has a unit column (pack or base unit).
+    - Files are CSV only; Excel workbooks are refused with a hint. Texts and numbers that Excel damaged are refused, never guessed.
+    - The page has no box to paste text any more.
+    - New categories and brands of the product file need `categories:write`; products need `items:write`; packs and barcodes need `barcodes:write`, `items:write` and `items:read`.
+    - Undo is also refused when a supplier bill changed the cost since. It gives a product without other stock its earlier cost back. Goods that are expired by then need `stock:batch_correct`.
+    - Account balances are not undone on the page: their journal is reversed with the same date.
+    - Limits: 5 million characters and 20,000 rows (stock 10,000); at most 20,000 serial numbers made by the system in one file.
 
 **Postings**
 - Count shortage of 3 pcs @ WAC 450 = 1,350: Dr Inventory Adjustment (shrinkage) 1,350 / Cr Inventory 1,350.
