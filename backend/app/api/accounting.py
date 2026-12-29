@@ -5,12 +5,14 @@ from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Header, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
 from app.domain.enums import AccountType
 from app.models.auth import User
+from app.models.cash import Counter
 from app.schemas.accounting import (
     AccountCreateRequest,
     AccountOut,
@@ -57,6 +59,9 @@ def list_accounts_endpoint(
     otherwise the balance of the scope's branches' journal lines."""
     rows = list_accounts(db, include_inactive=include_inactive, account_type=account_type)
     out = [AccountOut.model_validate(a) for a in rows]
+    drawers = dict(db.execute(select(Counter.cash_account_id, Counter.id)).tuples().all())
+    for acc in out:
+        acc.counter_id = drawers.get(acc.id)
     if not scope.is_all:
         balances = scoped_account_balances(db, scope)
         for acc in out:

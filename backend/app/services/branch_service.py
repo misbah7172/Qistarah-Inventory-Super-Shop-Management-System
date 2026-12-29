@@ -9,10 +9,11 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
-from app.domain.enums import RoleDataScope
+from app.domain.enums import DrawerSessionStatus, RoleDataScope
 from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.models.branch import Branch, UserBranch
+from app.models.cash import Counter, DrawerSession
 from app.models.catalogue import Location
 from app.models.inventory import InventoryBalance
 from app.schemas.branches import BranchCreateRequest, BranchUpdateRequest
@@ -354,6 +355,21 @@ def update_branch(
             raise ConflictError(
                 f"Branch cannot be deactivated while stock take {open_count} is open; finish or "
                 "cancel it first"
+            )
+        # Opening a drawer holds the branch row shared.
+        open_counter = db.scalar(
+            select(Counter.code)
+            .join(DrawerSession, DrawerSession.counter_id == Counter.id)
+            .where(
+                DrawerSession.branch_id == branch.id,
+                DrawerSession.status == DrawerSessionStatus.OPEN.value,
+            )
+            .limit(1)
+        )
+        if open_counter is not None:
+            raise ConflictError(
+                f"Branch cannot be deactivated while the cash drawer of counter {open_counter} "
+                "is open; close it first"
             )
         if _branch_has_open_transfers(db, branch.id):
             raise ConflictError(

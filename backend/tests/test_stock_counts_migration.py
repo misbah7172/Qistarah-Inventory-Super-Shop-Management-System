@@ -63,7 +63,8 @@ def test_downgrade_with_a_posted_count_keeps_stock_and_books(shop: Any) -> None:
                        for n, q in (("A", "6"), ("B", "3"))))
     take.post()
     adjustment = take.adjustment()
-    kept = [text(f"SELECT * FROM {t} ORDER BY id") for t in (
+    # Without the columns that later migrations add and their downgrade drops.
+    kept = [text(f"SELECT to_jsonb(t) - 'drawer_session_id' FROM {t} t ORDER BY id") for t in (
         "journal_lines", "stock_movements", "stock_batch_entries", "inventory_balances",
         "stock_adjustments", "stock_adjustment_lines")]
     before = [db.execute(q).all() for q in kept]

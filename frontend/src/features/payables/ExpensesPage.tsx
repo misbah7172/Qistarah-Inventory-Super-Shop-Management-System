@@ -11,7 +11,8 @@ import {
   LocationQuickAddSelect,
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
-import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
+import { useOwnDrawerAccount } from "@/features/pos/cashApi";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -136,9 +137,8 @@ export function ExpensesPage() {
     enabled: formOpen,
   });
 
-  const bankAccounts = (accountsQuery.data ?? []).filter(
-    (a) => a.is_active && a.account_subtype === "cash_bank"
-  );
+  const ownDrawer = useOwnDrawerAccount();
+  const bankAccounts = moneyAccounts(accountsQuery.data, ownDrawer);
   const expenseAccounts = (accountsQuery.data ?? []).filter(
     (a) => a.is_active && !CONTROL_SUBTYPES.has(a.account_subtype)
   );

@@ -7,6 +7,8 @@ import {
   Boxes,
   Briefcase,
   Building2,
+  Calculator,
+  CalendarCheck,
   CalendarX2,
   ChevronDown,
   ClipboardCheck,
@@ -38,6 +40,7 @@ import {
   Undo2,
   UserCheck,
   Users,
+  Wallet,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
@@ -139,6 +142,18 @@ const NAV_GROUPS: NavGroup[] = [
       { to: "/customers", label: "Customers", icon: UserCheck, permissions: ["sales:read"] },
       { to: "/prices", label: "Price List", icon: Tags, permissions: ["items:read"] },
       { to: "/quick-sale", label: "Quick Sale", icon: ShoppingBag, permissions: ["sales:post"] },
+      {
+        to: "/cash-drawer",
+        label: "Cash Drawer",
+        icon: Wallet,
+        permissions: ["pos:open_drawer"],
+      },
+      {
+        to: "/day-close",
+        label: "Day Close",
+        icon: CalendarCheck,
+        permissions: ["pos:day_close"],
+      },
       { to: "/quotations", label: "Quotations", icon: FileText, permissions: ["sales:read"] },
       { to: "/invoices", label: "Sales Invoices", icon: ReceiptText, permissions: ["sales:read"] },
       {
@@ -225,6 +240,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Opening Setup",
         icon: FileSpreadsheet,
         permissions: ["opening:import"],
+      },
+      {
+        to: "/counters",
+        label: "Counters & Payments",
+        icon: Calculator,
+        permissions: ["counters:manage", "payment_modes:manage"],
       },
       { to: "/branches", label: "Branches", icon: Store, permissions: ["branches:manage"] },
       { to: "/roles", label: "Roles", icon: ShieldCheck, permissions: ["roles:manage"] },

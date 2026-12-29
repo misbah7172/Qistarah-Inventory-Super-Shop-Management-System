@@ -54,7 +54,8 @@ export function ReconcilePage() {
     queryFn: () => apiRequest<BankAccountSummary[]>("/banking/accounts"),
     enabled: companyWide,
   });
-  const accounts = accountsQuery.data ?? [];
+  // A cash drawer is counted when it closes; it has no bank statement.
+  const accounts = (accountsQuery.data ?? []).filter((a) => !a.counter_id);
   const selected = accounts.find((a) => a.id === accountId);
   const recId = activeRecId ?? selected?.in_progress_reconciliation_id ?? null;
 

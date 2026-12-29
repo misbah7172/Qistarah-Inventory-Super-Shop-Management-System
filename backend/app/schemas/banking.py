@@ -19,6 +19,8 @@ class BankAccountSummaryOut(BaseModel):
     code: str
     name: str
     is_active: bool
+    # Set for the cash drawer of a counter: counted when it closes, never reconciled.
+    counter_id: uuid.UUID | None = None
     gl_balance: Decimal
     # "company": the account's company balance ("All branches"); "branch_activity": the
     # scope's net activity on the shared account (not a bank balance; may be negative).

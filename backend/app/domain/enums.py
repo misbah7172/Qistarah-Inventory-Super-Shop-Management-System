@@ -288,6 +288,7 @@ class JournalSourceType(StrEnum):
     DEPRECIATION = "depreciation"
     FIXED_ASSET = "fixed_asset"
     VENDOR_ADVANCE = "vendor_advance"
+    DRAWER_SESSION = "drawer_session"
     REVERSAL = "reversal"
 
 
@@ -318,6 +319,23 @@ class PaymentMethod(StrEnum):
     CHEQUE = "cheque"
     CARD = "card"
     OTHER = "other"
+
+
+class PaymentModeKind(StrEnum):
+    CASH = "cash"
+    CARD = "card"
+    BANK = "bank"
+    MFS = "mfs"  # bKash, Nagad, Rocket
+
+
+class DrawerSessionStatus(StrEnum):
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class DayClosingStatus(StrEnum):
+    CLOSED = "closed"
+    REOPENED = "reopened"
 
 
 class ExpenseStatus(StrEnum):

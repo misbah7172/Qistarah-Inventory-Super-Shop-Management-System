@@ -381,7 +381,9 @@ General rules for every work item:
 
 **Goal:** sell all day at counters with split payments, and close the drawer and day.
 
-1. **Counters and drawers** (1.6).
+Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and the 80 mm receipt), 3e (item 6), 3d (item 4), 3f (items 9 to 12).
+
+1. **Counters and drawers** (1.6). Built (step 3a, phase 41, migration `a9d4e7b2c581`), without device binding; see HANDOVER for the differences.
    - `services/pos_session_service.py`: open, close, void.
    - Endpoints:
      - `POST /api/counters` (`counters:manage`)
@@ -389,7 +391,7 @@ General rules for every work item:
      - `POST /api/drawer-sessions/open` (`pos:open_drawer`)
      - `POST /api/drawer-sessions/{id}/close` (`pos:close_drawer`, idempotent)
      - `POST /api/branch-day-closings` (`pos:day_close`)
-2. **Payment modes and MFS** (1.7): `payment_modes`, `mfs_transaction_refs`, new account subtypes `CASH_DRAWER`, `MFS_WALLET`, `PAYMENT_CHARGES`, `CHEQUES_IN_HAND`, `CUSTOMER_ADVANCE`, `GIFT_VOUCHER_LIABILITY`, `CASH_OVER_SHORT`, and a seed in `bootstrap_accounting_defaults`. Settings page section.
+2. **Payment modes and MFS** (1.7). Built in step 3a, without cheques, advances and split payments (3b): `payment_modes`, `mfs_transaction_refs`, new account subtypes `CASH_DRAWER`, `MFS_WALLET`, `PAYMENT_CHARGES`, `CHEQUES_IN_HAND`, `CUSTOMER_ADVANCE`, `GIFT_VOUCHER_LIABILITY`, `CASH_OVER_SHORT`, and a seed in `bootstrap_accounting_defaults`. Settings page section.
 3. **POS engine.** Evolve `services/quick_sale_service.create_quick_sale` into `pos_service.checkout`:
    - Requires an open drawer session for the bound counter.
    - Calls `pricing_service.price_cart` (tier price, schemes, then manual line discount, then invoice discount distributed proportionally across lines by net value; the last line takes the rounding remainder).

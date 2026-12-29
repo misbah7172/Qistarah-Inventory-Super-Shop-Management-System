@@ -54,6 +54,9 @@ import { StockCountPage } from "@/features/stock-counts/StockCountPage";
 import { StockCountsPage } from "@/features/stock-counts/StockCountsPage";
 import { RolesPage } from "@/features/users/RolesPage";
 import { SettingsPage } from "@/features/users/SettingsPage";
+import { CashDrawerPage } from "@/features/pos/CashDrawerPage";
+import { CountersPage } from "@/features/pos/CountersPage";
+import { DayClosePage } from "@/features/pos/DayClosePage";
 import { isHiddenModulePath } from "@/lib/modules";
 
 /** Out-of-scope modules (see lib/modules.ts) and unknown URLs redirect to the dashboard. */
@@ -248,6 +251,18 @@ export const router = createBrowserRouter([
       {
         path: "quick-sale",
         element: <QuickSalePage />,
+      },
+      {
+        path: "cash-drawer",
+        element: <CashDrawerPage />,
+      },
+      {
+        path: "day-close",
+        element: <DayClosePage />,
+      },
+      {
+        path: "counters",
+        element: <CountersPage />,
       },
       {
         path: "opening-setup",

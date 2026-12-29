@@ -32,8 +32,10 @@ from app.domain.enums import (
     ShipmentStatus,
 )
 from app.domain.permissions import PermissionHolder, has_permission
-from app.models.accounting import Account, JournalEntry
+from app.domain.pricing import business_today
+from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.auth import User
+from app.models.cash import DrawerSession
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
@@ -87,6 +89,7 @@ from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
+    lock_accounts,
     quantize_money,
 )
 from app.services.audit_service import record_audit
@@ -97,6 +100,7 @@ from app.services.branch_guard import (
     branch_codes,
     default_location_for_branch,
 )
+from app.services.cash_guard import cash_date, open_session_of, reversal_date
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -110,6 +114,11 @@ from app.services.inventory_service import (
     pick_in_stock_serials_for_location,
     quantize_cost,
     update_weighted_average_cost,
+)
+from app.services.payment_mode_service import (
+    ResolvedMode,
+    refuse_used_txn_ref,
+    resolve_payment_mode,
 )
 from app.services.pricing_service import (
     NO_OVERRIDE,
@@ -1175,6 +1184,7 @@ def _post_sales_invoice_locked(
     credit_limit_override_reason: str | None,
     detailed_exposure: bool = True,
     override: MinPriceOverride = NO_OVERRIDE,
+    also_lock: Iterable[uuid.UUID | None] = (),
 ) -> None:
     """Post a locked draft invoice. ``detailed_exposure`` (group users) puts the customer's
     company-wide AR exposure in the credit-limit error; branch users only see the limit,
@@ -1483,6 +1493,7 @@ def _post_sales_invoice_locked(
             source_reference=inv.invoice_number,
             actor_id=actor_id,
             branch_id=inv.branch_id,
+            also_lock=also_lock,
             commit=False,
         )
         inv.journal_entry_id = je.id
@@ -1508,10 +1519,12 @@ def create_sales_invoice(
     idempotency_key: str | None = None,
     commit: bool = True,
     flag_low_prices: bool = False,
+    also_lock: Iterable[uuid.UUID | None] = (),
 ) -> SalesInvoiceDetailOut:
     """Create (and optionally post) a sales invoice on the active write branch; its stock
     location must be in that branch. ``flag_low_prices`` (recurring runs, nobody is there to
-    answer) keeps a draft below the minimum price and marks it; posting still refuses it."""
+    answer) keeps a draft below the minimum price and marks it; posting still refuses it.
+    ``also_lock``: accounts of the payment that follows in the same transaction."""
     branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
@@ -1529,7 +1542,7 @@ def create_sales_invoice(
 
     customer = _resolve_customer(db, payload.customer_id)
     loc = _resolve_location_opt(db, scope, payload.location_id)
-    inv_date = payload.invoice_date or date.today()
+    inv_date = payload.invoice_date or business_today()
     due_date = payload.due_date or (inv_date + timedelta(days=customer.payment_terms_days or 30))
 
     lines, subtotal, disc_total, total = _build_invoice_lines(
@@ -1570,6 +1583,7 @@ def create_sales_invoice(
             credit_limit_override_reason=payload.credit_limit_override_reason,
             detailed_exposure=scope.is_group,
             override=_override(payload),
+            also_lock=also_lock,
         )
     else:
         enforce_minimum(
@@ -2222,6 +2236,10 @@ def _to_customer_payment_out(
         payment_method=p.payment_method,
         reference_number=p.reference_number,
         total_amount=p.total_amount,
+        payment_mode_id=p.payment_mode_id,
+        payment_mode_name=p.payment_mode.name if p.payment_mode else None,
+        charge_amount=p.charge_amount,
+        drawer_session_id=p.drawer_session_id,
         status=p.status,
         notes=p.notes,
         journal_entry_id=p.journal_entry_id,
@@ -2255,6 +2273,7 @@ def get_customer_payment(
         .options(
             selectinload(CustomerPayment.customer),
             selectinload(CustomerPayment.deposit_account),
+            selectinload(CustomerPayment.payment_mode),
             selectinload(CustomerPayment.allocations).selectinload(
                 CustomerPaymentAllocation.invoice
             ),
@@ -2275,6 +2294,7 @@ def list_customer_payments(
         .options(
             selectinload(CustomerPayment.customer),
             selectinload(CustomerPayment.deposit_account),
+            selectinload(CustomerPayment.payment_mode),
             selectinload(CustomerPayment.allocations).selectinload(
                 CustomerPaymentAllocation.invoice
             ),
@@ -2297,10 +2317,14 @@ def create_customer_payment(
     actor_id: uuid.UUID,
     scope: BranchScope,
     idempotency_key: str | None = None,
+    session: DrawerSession | None = None,
     commit: bool = True,
 ) -> CustomerPaymentOut:
     """Receive a customer payment in the active write branch; every allocated invoice must
-    belong to that branch (another branch's invoice: 404 if inaccessible, else 422)."""
+    belong to that branch (another branch's invoice: 404 if inaccessible, else 422).
+
+    ``session``: the own open drawer the sale belongs to, already locked (Quick Sale). Call it
+    once per payment method with ``commit=False`` to split a bill."""
     doc_branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(doc_branch_id), **payload.model_dump(mode="json")}
@@ -2315,7 +2339,18 @@ def create_customer_payment(
     bootstrap_accounting_defaults(db)
     acc_defaults = get_settings_for_account_resolution(db)
     ar_acc_id = acc_defaults["ar"]
-    dep_acc_id = payload.deposit_account_id or acc_defaults["bank"]
+    resolved: ResolvedMode | None = None
+    if payload.payment_mode_id is not None:
+        resolved = resolve_payment_mode(
+            db,
+            payload.payment_mode_id,
+            branch_id=doc_branch_id,
+            reference=payload.reference_number,
+            session=session or open_session_of(db, actor_id, branch_id=doc_branch_id),
+        )
+        dep_acc_id: uuid.UUID | None = resolved.account_id
+    else:
+        dep_acc_id = payload.deposit_account_id or acc_defaults["bank"]
     if ar_acc_id is None or dep_acc_id is None:
         raise ValidationDomainError("Default AR or Deposit Bank/Cash account is not set")
     dep_acc = _validate_deposit_bank_account(db, dep_acc_id)
@@ -2327,6 +2362,7 @@ def create_customer_payment(
         seen.add(alloc.invoice_id)
 
     inv_ids = sorted(seen, key=str)
+    db.flush()
     locked_invs: dict[uuid.UUID, SalesInvoice] = {
         inv.id: inv
         for inv in db.scalars(
@@ -2334,6 +2370,7 @@ def create_customer_payment(
             .where(SalesInvoice.id.in_(inv_ids))
             .order_by(SalesInvoice.id.asc())
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
     }
 
@@ -2383,25 +2420,49 @@ def create_customer_payment(
         )
 
     total_amount = quantize_money(total_amount)
-    pay_date = payload.payment_date or date.today()
+    pay_date = cash_date(db, dep_acc.id, payload.payment_date)
+    charge = resolved.charge(total_amount) if resolved is not None else Decimal("0")
+    charge_acc_id = resolved.charge_account_id if resolved is not None else None
+    method = resolved.method if resolved is not None else payload.payment_method
+    via = resolved.mode.name if resolved is not None else payload.payment_method.value
+    # A Quick Sale holds these accounts already (``also_lock``); the number comes after them.
+    lock_accounts(db, [dep_acc.id, ar_acc_id, charge_acc_id])
+    if resolved is not None:
+        refuse_used_txn_ref(db, resolved, branch_id=doc_branch_id)
     sys_settings = get_system_settings(db)
     payment_number = next_sequence_codes(
         db, prefix=sys_settings.customer_payment_prefix, count=1
     )[0]
     payment_id = uuid.uuid4()
+    money_lines: list[JournalLineInput] = []
+    if total_amount > charge:
+        money_lines.append(
+            JournalLineInput(
+                account_id=dep_acc.id,
+                debit=quantize_money(total_amount - charge),
+                credit=Decimal("0"),
+                recipient_id=customer.id,
+                description=f"Received into {dep_acc.name} ({via})",
+            )
+        )
+    if charge > Decimal("0"):
+        assert charge_acc_id is not None
+        money_lines.append(
+            JournalLineInput(
+                account_id=charge_acc_id,
+                debit=charge,
+                credit=Decimal("0"),
+                recipient_id=customer.id,
+                description=f"{via} charge on {payment_number}",
+            )
+        )
 
     je = create_and_post_journal_entry(
         db,
         entry_date=pay_date,
         memo=f"Customer Payment {payment_number} from {customer.name} ({', '.join(inv_labels)})",
         lines=[
-            JournalLineInput(
-                account_id=dep_acc.id,
-                debit=total_amount,
-                credit=Decimal("0"),
-                recipient_id=customer.id,
-                description=f"Received into {dep_acc.name} ({payload.payment_method.value})",
-            ),
+            *money_lines,
             JournalLineInput(
                 account_id=ar_acc_id,
                 debit=Decimal("0"),
@@ -2417,6 +2478,15 @@ def create_customer_payment(
         branch_id=doc_branch_id,
         commit=False,
     )
+    if session is None:
+        # Cash put into a drawer by choosing its account.
+        drawer_session_id = db.scalar(
+            select(JournalLine.drawer_session_id).where(
+                JournalLine.journal_entry_id == je.id, JournalLine.drawer_session_id.is_not(None)
+            )
+        )
+    else:
+        drawer_session_id = session.id
 
     payment = CustomerPayment(
         branch_id=doc_branch_id,
@@ -2425,7 +2495,11 @@ def create_customer_payment(
         customer_id=customer.id,
         payment_date=pay_date,
         deposit_account_id=dep_acc.id,
-        payment_method=payload.payment_method.value,
+        payment_method=method.value,
+        payment_mode_id=resolved.mode.id if resolved is not None else None,
+        charge_amount=charge,
+        drawer_session_id=drawer_session_id,
+        mfs_txn_ref=resolved.txn_ref if resolved is not None else None,
         reference_number=(payload.reference_number.strip() if payload.reference_number else None),
         total_amount=total_amount,
         status="posted",
@@ -2445,6 +2519,8 @@ def create_customer_payment(
             "payment_number": payment_number,
             "customer_id": str(customer.id),
             "total_amount": str(total_amount),
+            "method": via,
+            "charge": str(charge),
             "invoices": inv_labels,
         },
     )
@@ -2507,29 +2583,33 @@ def reverse_customer_payment(
         else:
             inv.status = SalesInvoiceStatus.POSTED.value
 
-    bootstrap_accounting_defaults(db)
-    ar_acc_id = get_settings_for_account_resolution(db)["ar"]
-    assert ar_acc_id is not None
+    # The mirror of what was posted, with the charge and the accounts of that time.
+    original_lines = db.scalars(
+        select(JournalLine)
+        .where(JournalLine.journal_entry_id == payment.journal_entry_id)
+        .order_by(JournalLine.line_no.desc())
+    ).all()
 
     rev_je = create_and_post_journal_entry(
         db,
-        entry_date=payload.reversal_date or date.today(),
+        entry_date=reversal_date(db, payment.journal_entry_id, payload.reversal_date),
         memo=f"Reverse Customer Payment {payment.payment_number}: {payload.reason.strip()}",
         lines=[
             JournalLineInput(
-                account_id=ar_acc_id,
-                debit=payment.total_amount,
-                credit=Decimal("0"),
-                recipient_id=payment.customer_id,
-                description=f"Restore AR on reversal of {payment.payment_number}",
-            ),
-            JournalLineInput(
-                account_id=payment.deposit_account_id,
-                debit=Decimal("0"),
-                credit=payment.total_amount,
-                recipient_id=payment.customer_id,
-                description=f"Reverse deposit on {payment.payment_number}",
-            ),
+                account_id=line.account_id,
+                debit=line.credit,
+                credit=line.debit,
+                recipient_id=line.recipient_id,
+                branch_id=line.branch_id,
+                description=(
+                    f"Restore AR on reversal of {payment.payment_number}"
+                    if line.credit > Decimal("0")
+                    else f"Reverse deposit on {payment.payment_number}"
+                    if line.account_id == payment.deposit_account_id
+                    else f"Reverse charge on {payment.payment_number}"
+                ),
+            )
+            for line in original_lines
         ],
         source_type=JournalSourceType.REVERSAL,
         source_id=str(payment.id),

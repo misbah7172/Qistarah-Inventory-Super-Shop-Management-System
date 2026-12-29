@@ -46,6 +46,7 @@ from app.domain.enums import (
 from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.auth import User
 from app.models.banking import BankReconciliation, BankReconciliationLine, BankTransaction
+from app.models.cash import Counter, DrawerSession
 from app.models.shipment import Recipient
 from app.schemas.accounting import JournalLineInput
 from app.schemas.banking import (
@@ -64,6 +65,7 @@ from app.schemas.banking import (
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
+    lock_accounts,
     quantize_money,
     validate_non_control_account,
 )
@@ -73,6 +75,7 @@ from app.services.branch_guard import (
     branch_codes,
 )
 from app.services.branch_service import default_branch_id
+from app.services.cash_guard import cash_date, refuse_drawer, reversal_date
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -192,11 +195,17 @@ def list_bank_accounts(db: Session, *, scope: BranchScope) -> list[BankAccountSu
     bootstrap_accounting_defaults(db)
     company_view = scope.is_all and scope.is_group
     out: list[BankAccountSummaryOut] = []
+    drawers = {
+        counter.cash_account_id: counter for counter in db.scalars(select(Counter)).all()
+    }
     for acc in db.scalars(
         select(Account)
         .where(Account.account_subtype == AccountSubtype.CASH_BANK.value)
         .order_by(Account.code.asc())
     ).all():
+        counter = drawers.get(acc.id)
+        if counter is not None and not scope.is_visible(counter.branch_id):
+            continue
         gl_balance = db.scalar(
             select(func.coalesce(func.sum(JournalLine.debit - JournalLine.credit), 0))
             .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
@@ -237,6 +246,7 @@ def list_bank_accounts(db: Session, *, scope: BranchScope) -> list[BankAccountSu
                 code=acc.code,
                 name=acc.name,
                 is_active=acc.is_active,
+                counter_id=counter.id if counter is not None else None,
                 gl_balance=quantize_money(Decimal(gl_balance or 0)),
                 balance_scope="company" if company_view else "branch_activity",
                 last_reconciled_date=last.statement_date if last else None,
@@ -404,6 +414,7 @@ def create_bank_transaction(
     actor_id: uuid.UUID,
     scope: BranchScope,
     idempotency_key: str | None = None,
+    commit: bool = True,
 ) -> BankTransactionOut:
     """Post a deposit / withdrawal / transfer on the active write branch. A transfer between
     two (shared) bank accounts stays single-branch: both journal lines carry that branch."""
@@ -459,8 +470,11 @@ def create_bank_transaction(
             )
 
     txn_id = uuid.uuid4()
+    lock_accounts(db, [a.id for a in (bank, to_bank, offset) if a is not None])
     txn_number = next_sequence_codes(db, prefix=BANK_TXN_PREFIX, count=1)[0]
-    txn_date = payload.transaction_date or date.today()
+    txn_date = cash_date(
+        db, [a.id for a in (bank, to_bank) if a is not None], payload.transaction_date
+    )
     desc = payload.memo.strip() if payload.memo and payload.memo.strip() else None
     rid = recipient.id if recipient else None
 
@@ -563,7 +577,8 @@ def create_bank_transaction(
             response_body=out.model_dump(mode="json"),
             actor_id=actor_id,
         )
-    db.commit()
+    if commit:
+        db.commit()
     return out
 
 
@@ -601,9 +616,20 @@ def reverse_bank_transaction(
             "unclear it or void that reconciliation before reversing"
         )
 
+    opened = db.scalar(
+        select(DrawerSession.number).where(
+            DrawerSession.opening_journal_entry_id == txn.journal_entry_id
+        )
+    )
+    if opened is not None:
+        raise ConflictError(
+            f"This is the change money of cash drawer {opened}. Count and close the drawer "
+            "instead: the cash goes back to the safe"
+        )
+
     rev_je = create_and_post_journal_entry(
         db,
-        entry_date=payload.reversal_date or date.today(),
+        entry_date=reversal_date(db, txn.journal_entry_id, payload.reversal_date),
         memo=f"Reverse {txn.transaction_number}: {payload.reason.strip()}",
         lines=[
             JournalLineInput(
@@ -783,6 +809,7 @@ def start_reconciliation(
     branch_id = default_branch_id(db)
     # Lock the bank account row to serialise reconciliation sessions per account.
     acc = get_bank_account(db, payload.bank_account_id, for_update=True)
+    refuse_drawer(db, acc.id, "matched with a bank statement; counting it is its check")
     if db.scalar(
         select(BankReconciliation.id).where(
             BankReconciliation.bank_account_id == acc.id,

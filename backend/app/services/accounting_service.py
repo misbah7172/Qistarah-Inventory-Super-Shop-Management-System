@@ -2,6 +2,7 @@
 
 import calendar
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -14,11 +15,14 @@ from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
     AccountType,
+    DrawerSessionStatus,
     JournalSourceType,
     JournalStatus,
     NormalBalance,
+    PaymentModeKind,
     PeriodStatus,
 )
+from app.domain.pricing import business_today
 from app.models.accounting import (
     Account,
     AccountingPeriod,
@@ -26,6 +30,8 @@ from app.models.accounting import (
     JournalEntry,
     JournalLine,
 )
+from app.models.branch import Branch
+from app.models.cash import Counter, DrawerSession, PaymentMode
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance
 from app.schemas.accounting import (
@@ -43,6 +49,7 @@ from app.schemas.accounting import (
     JournalLineOut,
 )
 from app.services.audit_service import record_audit
+from app.services.cash_guard import ReversalPlan, check_cash_lines, redirect_reversal
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -268,6 +275,33 @@ DEFAULT_ACCOUNTS_SPEC: tuple[
         NormalBalance.DEBIT,
         "default_samples_account_id",
     ),
+    (
+        "6110",
+        "Payment Charges",
+        AccountType.EXPENSE,
+        AccountSubtype.BANK_CHARGES,
+        NormalBalance.DEBIT,
+        "default_payment_charge_account_id",
+    ),
+    (
+        "6400",
+        "Cash Over / Short",
+        AccountType.EXPENSE,
+        AccountSubtype.OPERATING_EXPENSE,
+        NormalBalance.DEBIT,
+        "default_cash_over_short_account_id",
+    ),
+)
+
+# (code, name, name_bn, kind, needs a transaction id). Only cash is ready to use; the others are
+# switched on with their account by the shop. Never guess an account from its name.
+DEFAULT_PAYMENT_MODES: tuple[tuple[str, str, str, PaymentModeKind, bool], ...] = (
+    ("cash", "Cash", "নগদ", PaymentModeKind.CASH, False),
+    ("card", "Card", "কার্ড", PaymentModeKind.CARD, False),
+    ("bank", "Bank transfer", "ব্যাংক ট্রান্সফার", PaymentModeKind.BANK, False),
+    ("bkash", "bKash", "বিকাশ", PaymentModeKind.MFS, True),
+    ("nagad", "Nagad", "নগদ (Nagad)", PaymentModeKind.MFS, True),
+    ("rocket", "Rocket", "রকেট", PaymentModeKind.MFS, True),
 )
 
 
@@ -306,12 +340,14 @@ DIRECTLY_REVERSIBLE_SOURCE_TYPES = frozenset(
 )
 
 
-# Settings of accounts added after the first release (1495, 5050, 6300).
+# Settings of accounts added after the first release (1495, 5050, 6110, 6300, 6400).
 LATER_ACCOUNT_SETTINGS = frozenset(
     {
         "default_interbranch_clearing_account_id",
         "default_negative_stock_account_id",
         "default_samples_account_id",
+        "default_payment_charge_account_id",
+        "default_cash_over_short_account_id",
     }
 )
 
@@ -451,6 +487,22 @@ def bootstrap_accounting_defaults(db: Session) -> None:
         )
         dirty = True
 
+    known_modes = set(db.scalars(select(PaymentMode.code)))
+    for order, (code, name, name_bn, kind, needs_ref) in enumerate(DEFAULT_PAYMENT_MODES, start=1):
+        if code not in known_modes:
+            db.add(
+                PaymentMode(
+                    code=code,
+                    name=name,
+                    name_bn=name_bn,
+                    kind=kind.value,
+                    requires_reference=needs_ref,
+                    is_active=kind is PaymentModeKind.CASH,
+                    sort_order=order * 10,
+                )
+            )
+            dirty = True
+
     if dirty:
         db.commit()
 
@@ -538,6 +590,20 @@ def create_account(
     return acc
 
 
+def _refuse_account_in_use(db: Session, acc: Account) -> None:
+    """The safe of a branch and the account of a payment method stay active. The lock makes a
+    person who is choosing this account right now wait (or this request wait for them)."""
+    lock_accounts(db, [acc.id])
+    branch = db.scalar(select(Branch.code).where(Branch.safe_account_id == acc.id).limit(1))
+    if branch is not None:
+        raise ConflictError(f"Account '{acc.code}' is the safe of branch {branch}")
+    mode = db.scalar(
+        select(PaymentMode.name).where(PaymentMode.settlement_account_id == acc.id).limit(1)
+    )
+    if mode is not None:
+        raise ConflictError(f"Account '{acc.code}' receives {mode} payments")
+
+
 def update_account(
     db: Session,
     account_id: uuid.UUID,
@@ -562,6 +628,8 @@ def update_account(
     if payload.is_active is not None:
         if acc.is_system and not payload.is_active:
             raise ConflictError("Core system control accounts cannot be deactivated")
+        if not payload.is_active:
+            _refuse_account_in_use(db, acc)
         acc.is_active = payload.is_active
 
     record_audit(
@@ -596,6 +664,7 @@ def delete_account(
     if db.scalar(select(Account.id).where(Account.parent_id == account_id).limit(1)):
         raise ConflictError(f"Account '{acc.code}' has sub-accounts")
 
+    _refuse_account_in_use(db, acc)
     code = acc.code
     db.delete(acc)
     record_audit(
@@ -688,6 +757,19 @@ def close_accounting_period(
     if (draft_count or 0) > 0:
         raise ConflictError(
             f"Cannot close period '{period.name}': {draft_count} draft journal entry(ies) remain"
+        )
+    # Opening a drawer holds this period shared, so none can be opened while this looks.
+    open_drawer = db.scalar(
+        select(DrawerSession.number)
+        .where(
+            DrawerSession.status == DrawerSessionStatus.OPEN.value,
+            DrawerSession.business_date.between(period.start_date, period.end_date),
+        )
+        .limit(1)
+    )
+    if open_drawer is not None:
+        raise ConflictError(
+            f"Cannot close period '{period.name}': cash drawer {open_drawer} is still open"
         )
 
     period.status = PeriodStatus.CLOSED.value
@@ -897,8 +979,6 @@ def _load_journal(
 
 def _validate_posting_branches(db: Session, branch_ids: set[uuid.UUID]) -> None:
     """Every branch a journal posts to must exist and be active (422 otherwise)."""
-    from app.models.branch import Branch
-
     found = {
         b.id: b for b in db.scalars(select(Branch).where(Branch.id.in_(list(branch_ids)))).all()
     }
@@ -934,8 +1014,6 @@ def _assert_balanced_per_branch(
     nets = _branch_nets(rows)
     if not nets:
         return
-    from app.models.branch import Branch
-
     codes = {
         b.id: b.code
         for b in db.scalars(select(Branch).where(Branch.id.in_(list(nets)))).all()
@@ -1000,6 +1078,30 @@ def _with_interbranch_clearing(
     return out
 
 
+def lock_accounts(
+    db: Session, account_ids: Iterable[uuid.UUID | None]
+) -> dict[uuid.UUID, Account]:
+    """Lock accounts in id order and read them again.
+
+    A document that takes a number of its own, or posts more than one journal, locks every
+    account it needs with this first: accounts come before number sequences everywhere, and an
+    account locked after a journal could deadlock on the journal number.
+    """
+    # Read again under the lock: callers have often loaded an account already, and adding to an
+    # old balance would lose a posting that was committed since.
+    db.flush()
+    return {
+        account.id: account
+        for account in db.scalars(
+            select(Account)
+            .where(Account.id.in_({a for a in account_ids if a is not None}))
+            .order_by(Account.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+    }
+
+
 def create_and_post_journal_entry(
     db: Session,
     *,
@@ -1014,13 +1116,16 @@ def create_and_post_journal_entry(
     is_opening: bool = False,
     post_immediately: bool = True,
     reversed_entry_id: uuid.UUID | None = None,
+    also_lock: Iterable[uuid.UUID | None] = (),
     commit: bool = True,
 ) -> JournalEntry:
     """Validate, balance, and create a draft or posted JournalEntry atomically.
 
     ``branch_id`` is the document's branch (journal header); lines default to it and may
     carry their own branch (inter-branch transfers). A posted journal must balance in total
-    **and per line branch** (422 otherwise).
+    **and per line branch** (422 otherwise). ``also_lock``: accounts a later journal of the same
+    transaction needs, locked together with those of the lines. Lines on a cash drawer or a safe
+    are checked by ``cash_guard``.
     """
     if len(lines) < 2:
         raise ValidationDomainError("A double-entry journal requires at least 2 lines")
@@ -1030,6 +1135,7 @@ def create_and_post_journal_entry(
         db, {branch_id} | {ln.branch_id for ln in lines if ln.branch_id is not None}
     )
 
+    cash_plan: ReversalPlan | None = None
     if reversed_entry_id is not None:
         # Central guard: a journal can be reversed only once and only while POSTED,
         # whichever document workflow triggers the reversal.
@@ -1051,20 +1157,9 @@ def create_and_post_journal_entry(
             raise ValidationDomainError(
                 f"A reversal must post on the branch of journal '{reversed_original.entry_number}'"
             )
+        lines, cash_plan = redirect_reversal(db, lines, reversed_entry_id)
 
-    account_ids = sorted({line_in.account_id for line_in in lines}, key=str)
-    locked_accounts: dict[uuid.UUID, Account] = {}
-    # Read again under the lock: callers have often loaded an account already, and adding to an
-    # old balance would lose a posting that was committed since.
-    db.flush()
-    for locked_acc in db.scalars(
-        select(Account)
-        .where(Account.id.in_(account_ids))
-        .order_by(Account.id.asc())
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).all():
-        locked_accounts[locked_acc.id] = locked_acc
+    locked_accounts = lock_accounts(db, [*(ln.account_id for ln in lines), *also_lock])
 
     total_debit = Decimal("0")
     total_credit = Decimal("0")
@@ -1112,6 +1207,17 @@ def create_and_post_journal_entry(
         _assert_balanced_per_branch(
             db, [(ln.branch_id, ln.debit, ln.credit) for ln in prepared_lines]
         )
+
+    check_cash_lines(
+        db,
+        lines=prepared_lines,
+        accounts=locked_accounts,
+        source_type=source_type.value,
+        entry_date=entry_date,
+        actor_id=actor_id,
+        plan=cash_plan,
+        posting=post_immediately,
+    )
 
     entry_number = next_sequence_codes(db, prefix="JE", count=1, width=6)[0]
     now = datetime.now(UTC)
@@ -1289,17 +1395,15 @@ def post_draft_journal_entry(
 
     resolve_open_period_for_date(db, je.entry_date)
     _validate_posting_branches(db, {je.branch_id} | {ln.branch_id for ln in je.lines})
-    account_ids = sorted({ln.account_id for ln in je.lines}, key=str)
-    locked_accounts = {
-        a.id: a
-        for a in db.scalars(
-            select(Account)
-            .where(Account.id.in_(account_ids))
-            .order_by(Account.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).all()
-    }
+    locked_accounts = lock_accounts(db, (ln.account_id for ln in je.lines))
+    check_cash_lines(
+        db,
+        lines=je.lines,
+        accounts=locked_accounts,
+        source_type=je.source_type,
+        entry_date=je.entry_date,
+        actor_id=actor_id,
+    )
     for ln in je.lines:
         acc = locked_accounts[ln.account_id]
         if not acc.is_active:
@@ -1391,7 +1495,7 @@ def reverse_journal_entry(
     ):
         raise ConflictError(f"Journal '{original.entry_number}' has already been reversed")
 
-    rev_date = payload.reversal_date or date.today()
+    rev_date = payload.reversal_date or business_today()
     rev_lines = [
         JournalLineInput(
             account_id=ln.account_id,
@@ -1499,6 +1603,42 @@ def get_journal_entry(
     return _load_journal(db, entry_id, scope)
 
 
+def _drawer_discrepancies(db: Session) -> list[AccountLedgerDiscrepancy]:
+    """A drawer account holds exactly the lines of its open session, and nothing when closed."""
+    in_session = dict(
+        db.execute(
+            select(
+                DrawerSession.counter_id, func.sum(JournalLine.debit - JournalLine.credit)
+            )
+            .join(JournalLine, JournalLine.drawer_session_id == DrawerSession.id)
+            .where(DrawerSession.status == DrawerSessionStatus.OPEN.value)
+            .group_by(DrawerSession.counter_id)
+        )
+        .tuples()
+        .all()
+    )
+    out: list[AccountLedgerDiscrepancy] = []
+    for counter, acc in db.execute(
+        select(Counter, Account)
+        .join(Account, Account.id == Counter.cash_account_id)
+        .order_by(Account.code)
+        .execution_options(populate_existing=True)
+    ).tuples():
+        expected = quantize_money(Decimal(in_session.get(counter.id, 0)))
+        if acc.current_balance != expected:
+            out.append(
+                AccountLedgerDiscrepancy(
+                    account_id=acc.id,
+                    account_code=acc.code,
+                    account_name=acc.name,
+                    projected_balance=acc.current_balance,
+                    ledger_balance=expected,
+                    difference=acc.current_balance - expected,
+                )
+            )
+    return out
+
+
 def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
     """Verify Debits == Credits, account balances vs. lines, and Inventory GL alignment."""
     bootstrap_accounting_defaults(db)
@@ -1516,8 +1656,6 @@ def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
     total_credits = quantize_money(Decimal(totals[1]))
 
     # Every journal balances per branch, so every branch's ledger must balance as well.
-    from app.models.branch import Branch
-
     branch_imbalances: list[BranchLedgerImbalance] = []
     for bid, code, b_debit, b_credit in db.execute(
         select(
@@ -1595,6 +1733,8 @@ def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
     inventory_gl_balance = quantize_money(inventory_gl_balance)
     variance = quantize_money(subledger_val - inventory_gl_balance)
 
+    drawer_discrepancies = _drawer_discrepancies(db)
+
     _ = Location
     return GlReconciliationOut(
         is_balanced=(total_debits == total_credits and not branch_imbalances),
@@ -1606,6 +1746,7 @@ def reconcile_general_ledger(db: Session) -> GlReconciliationOut:
         inventory_subledger_value=subledger_val,
         inventory_gl_balance=inventory_gl_balance,
         inventory_gl_variance=variance,
+        drawer_discrepancies=drawer_discrepancies,
     )
 
 
@@ -1631,4 +1772,6 @@ def get_settings_for_account_resolution(db: Session) -> dict[str, Any]:
         "interbranch_clearing": s.default_interbranch_clearing_account_id,
         "negative_stock": s.default_negative_stock_account_id,
         "samples": s.default_samples_account_id,
+        "payment_charges": s.default_payment_charge_account_id,
+        "cash_over_short": s.default_cash_over_short_account_id,
     }

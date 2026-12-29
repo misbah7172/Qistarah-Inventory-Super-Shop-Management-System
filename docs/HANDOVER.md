@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-30.
 
 ## Where things stand
 
@@ -259,7 +259,16 @@ Last updated: 2026-12-29.
     - A user without `accounting:read` does not see the history, and so cannot undo on the page.
     - *Receive Stock → Opening Balance* still adds goods without a journal (older behaviour); the user guide says not to use it for the start.
   - Tests: `test_csv_files.py`, `test_opening_products_barcodes.py`, `test_opening_stock.py`, `test_opening_undo_accounts.py`, `test_opening_review_fixes.py`, `test_reorder_import.py`, `test_opening_import_migration.py`, `test_phase2_exit.py`; driver `tests/opening_setup.py`.
-- Alembic head `f5c1a8e3d746` (phase 40, opening import; previous `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3a (counters, cash drawers, payment methods, day close) is built** on branch `phase-3/pos-foundation`. Checked in the browser on 2026-12-30: setup, two counters, sale by cash and bKash, cash moves, lost connection, blind count on a phone, day close on a tablet, reopening, shop day setting, rights of cashier, manager, owner and Super Admin.
+  - Migration `a9d4e7b2c581` (phase 41). Rules: CLAUDE.md, "Cash drawers". How to use it: USER_GUIDE 11k.
+  - Differences from the ROADMAP: one row in `payment_modes` per method for all branches; no device binding and no numbers per counter yet; drawer accounts are normal `cash_bank` accounts linked by `counters`; a unique index on the payment replaces the table `mfs_transaction_refs`.
+  - Known limits:
+    - Cashiers can open and close a drawer but not sell yet: Quick Sale needs `sales:post` until step 3b brings `pos:sell`.
+    - Only the owner, or somebody with `accounting:write`, chooses the safe.
+    - A cashier can move more out of the safe than the accounts have; Day Close warns.
+    - Documents without cash still use `date.today()` in several places (returns, purchasing, bills, shipments, recurring, fixed assets, reports). It is the date of the server, not the shop day.
+  - Tests: `test_cash_drawers.py`, `test_cash_guard.py`, `test_payment_modes.py`, `test_shop_day.py`, `test_concurrent_cash.py`, `test_cash_migration.py`.
+- Alembic head `a9d4e7b2c581` (phase 41, cash drawers; previous `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -281,12 +290,17 @@ Last updated: 2026-12-29.
   - The system quantity is hidden on the count screens and the printed sheet by default. It can be switched on for one count (the printed sheet never shows it), and stays visible on the normal stock pages.
   - Items with serial numbers are left out of the first version and corrected in Stock Adjustments; the count says so.
   - Default, not asked: the difference is booked on the day of approval (Asia/Dhaka).
+- Cash (owner decisions, 2026-12-29):
+  - The cashier counts first and sees the difference afterwards.
+  - All cash of a drawer goes to the safe at closing; change money comes from the safe.
+  - The shop pays the charges of bKash, Nagad, Rocket and cards.
+  - Sales after midnight count for the day the shop opened; only the Super Admin changes when the day ends (default 06:00).
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 10 are done and part 11, opening import, is built, reviewed and checked in the browser. Next: Phase 3 (POS counter). Merge the Phase 2 branches when the owner asks for it.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor), 3c counter screen, hold and recall, 80 mm receipt, 3e returns and exchange, 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 
@@ -304,13 +318,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-29, Phase 2 parts 1-11)
+## Verification baseline (2026-12-30, Phase 3 step 3a)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 190 source files |
-| `uv run python tests/run_parallel.py` | 1,011 passed, collected = executed = 1,011 (2026-12-29) |
+| `uv run mypy app` | Success, 198 source files |
+| `uv run python tests/run_parallel.py` | 1,068 collected and executed: 1,062 passed, 6 failed because of the tests themselves (4 only between midnight and 06:00, 2 migration tests that did not expect phase 41). The tests were corrected and all 8 affected files rerun: 85 passed. The app code did not change in between (2026-12-30) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

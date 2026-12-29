@@ -39,8 +39,8 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        41 migrations (through phase 40, opening import);
-                           head = f5c1a8e3d746.
+  alembic/versions/        42 migrations (through phase 41, cash drawers);
+                           head = a9d4e7b2c581.
   tests/                   75 pytest files, 1,004 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
@@ -162,6 +162,16 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Undo (`opening_stock_undo.py`) only while the goods are untouched: exact movements of the batch, no sale, move, count, reservation or cost change. `summary["item_costs"]` holds the costs before and after for it and is never sent to a client. Goods that are expired today need `stock:batch_correct`. Account balances are undone by reversing their journal.
   - "Opening Balance" in Receive Stock posts no journal (older behaviour); references starting with `OPEN-STK` are refused there.
   - Frontend: `components/common/CsvImport.tsx` (choose, check, problems, import) for every new file import, `lib/csvFile.ts` to decode a file. A new request, with a new key, for each change of file, date, date order or branch; Import only with the clean check of exactly that request.
+- **Cash drawers, payment methods and day close (phase 41, `cash_guard.py`, `counter_service.py`, `drawer_service.py`, `day_close_service.py`, `payment_mode_service.py`, `/api/counters`, `/payment-modes`, `/drawer-sessions`, `/branch-days`):**
+  - Each counter has its own system account `1000-<BRANCH>-<COUNTER>`, found only by `counters.cash_account_id`. Each branch names its safe (`branches.safe_account_id`). A branch without an active counter works as before.
+  - `cash_guard.check_cash_lines` runs for every journal inside the posting engine: a drawer takes cash only while it is open, on its `business_date`, by its opener or a holder of `pos:day_close`, from the documents in `DRAWER_SOURCES`, and never goes below zero. The safe does not change on or before the last closed day. A reversal for a closed drawer is moved to the safe (`redirect_reversal`). Never check this in a single module.
+  - Closing brings the drawer to exactly 0: counted cash to the safe, the difference to 6400. The safe difference at day close is only written down. The safe may go below zero (its old balance may be wrong); the day close shows a warning.
+  - **Blind count:** `expected_cash`, `flows` and `methods` of an open drawer are null without `pos:day_close`.
+  - Shop day = `cash_guard.shop_day(db)` (`system_settings.shop_day_ends_at`, default 06:00, only the Super Admin changes it). New money documents take their date from `cash_date` / `reversal_date`, never `date.today()`.
+  - Lock order: idempotency key, `lock_branch_cash`, counter, session, accounts (`lock_accounts`, all of the transaction at once, see `also_lock`), number sequences.
+  - Payment method: account, charge % (cost of the shop, 6110) and a transaction id that is used once. Send `payment_mode_id` **or** `deposit_account_id` / `payment_method`, never both.
+  - Tests: driver `tests/cash_till.py`; set the clock (`set_clock`), or tests fail between midnight and 06:00.
+  - Frontend `features/pos/`: `useCashPost` keeps the key of a repeated request; account lists use `moneyAccounts(accounts, useOwnDrawerAccount())`.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

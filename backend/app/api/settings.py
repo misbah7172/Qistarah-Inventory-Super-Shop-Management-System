@@ -10,6 +10,7 @@ from app.models.auth import User
 from app.schemas.settings import (
     AuditLogOut,
     NegativeStockSettingRequest,
+    ShopDayRequest,
     SystemSettingOut,
     SystemSettingUpdateRequest,
     UnitAddRequest,
@@ -19,6 +20,7 @@ from app.services.settings_service import (
     get_system_settings,
     list_audit_logs,
     remove_allowed_unit,
+    set_shop_day_end,
     update_system_settings,
 )
 from app.services.stock_policy_service import set_company_negative_stock
@@ -59,6 +61,19 @@ def set_negative_stock_endpoint(
         set_company_negative_stock(
             db, allow=payload.allow, reason=payload.reason, actor_id=current_user.id
         )
+    )
+
+
+@router.put("/shop-day", response_model=SystemSettingOut)
+def set_shop_day_endpoint(
+    payload: ShopDayRequest,
+    # The service also asks for the Super Admin role.
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    """The time the shop day ends; sales before it count for the day before."""
+    return SystemSettingOut.model_validate(
+        set_shop_day_end(db, payload.shop_day_ends_at, actor=current_user)
     )
 
 

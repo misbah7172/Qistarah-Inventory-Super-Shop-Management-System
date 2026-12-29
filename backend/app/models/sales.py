@@ -32,6 +32,7 @@ from app.domain.enums import (
     SalesReturnStatus,
 )
 from app.models.accounting import Account
+from app.models.cash import PaymentMode
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.price import APPROVAL_CHECK, MinimumPriceSnapshot
@@ -401,6 +402,21 @@ class CustomerPayment(Base):
         Index("ix_customer_payments_customer", "customer_id"),
         Index("ix_customer_payments_date", "payment_date"),
         CheckConstraint("total_amount > 0", name="positive_customer_payment_amount"),
+        CheckConstraint(
+            "charge_amount >= 0 AND charge_amount <= total_amount", name="charge_range"
+        ),
+        Index(
+            "uq_customer_payments_mfs_txn",
+            "payment_mode_id",
+            "mfs_txn_ref",
+            unique=True,
+            postgresql_where=text("mfs_txn_ref IS NOT NULL AND status = 'posted'"),
+        ),
+        Index(
+            "ix_customer_payments_drawer_session",
+            "drawer_session_id",
+            postgresql_where=text("drawer_session_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -428,6 +444,19 @@ class CustomerPayment(Base):
     )
     reference_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    # NULL: a payment entered with a money account instead of a payment method.
+    payment_mode_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("payment_modes.id", ondelete="RESTRICT"), nullable=True
+    )
+    # Kept back by bKash, the card bank...; a cost of the shop, inside ``total_amount``.
+    charge_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    drawer_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("drawer_sessions.id", ondelete="RESTRICT"), nullable=True
+    )
+    # The transaction id in capitals without spaces; usable once per method while posted.
+    mfs_txn_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="posted", server_default="posted"
     )
@@ -454,6 +483,7 @@ class CustomerPayment(Base):
 
     customer: Mapped[Recipient] = relationship()
     deposit_account: Mapped[Account] = relationship()
+    payment_mode: Mapped[PaymentMode | None] = relationship()
     allocations: Mapped[list["CustomerPaymentAllocation"]] = relationship(
         back_populates="payment", cascade="all, delete-orphan"
     )

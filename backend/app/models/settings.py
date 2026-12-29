@@ -1,7 +1,7 @@
 """System settings and administrative audit log models."""
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 from sqlalchemy import (
@@ -13,6 +13,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Time,
     false,
     func,
 )
@@ -37,6 +38,10 @@ class SystemSetting(Base):
             "idle_timeout_minutes BETWEEN 5 AND 1440", name="idle_timeout_minutes"
         ),
         CheckConstraint("near_expiry_days BETWEEN 0 AND 365", name="near_expiry_days"),
+        CheckConstraint(
+            "shop_day_ends_at <= TIME '12:00' AND EXTRACT(SECOND FROM shop_day_ends_at) = 0",
+            name="shop_day_ends_at",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -131,6 +136,11 @@ class SystemSetting(Base):
     near_expiry_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default="30"
     )
+    # Sales before this time still count for the day before; 00:00 = the day ends at midnight.
+    # Changed only by ``set_shop_day_end`` (Super Admin).
+    shop_day_ends_at: Mapped[time] = mapped_column(
+        Time, nullable=False, default=time(6), server_default="06:00:00"
+    )
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
@@ -184,6 +194,12 @@ class SystemSetting(Base):
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
     default_samples_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    default_payment_charge_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    default_cash_over_short_account_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(

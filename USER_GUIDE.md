@@ -48,6 +48,7 @@ Use the left sidebar to switch between areas:
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
 - **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
 - **Stock Take:** Count the goods at a location and correct the stock after a manager approves.
+- **Cash Drawer** and **Day Close** (under *Sales*): open and count your cash drawer; close the day of the branch.
 - **Expiry Dates:** Batches that are expired or expire soon, and all other batches.
 - **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
 - **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
@@ -632,6 +633,7 @@ Bank feeds / online banking import and sales tax are **not** part of this phase 
 1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
    - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Pieces and cartons of the same item are separate lines. Items sold by weight can have a quantity below 1. Adjust quantity with **`+/-`** and edit the price if needed. The price comes from the Price List for the customer's price group; if it is empty, type one. Serialized items need one serial number per unit.
    - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due. For weighed goods the total is rounded to 2 decimals for this. While a sale is being saved the cart is locked; scan the next item when it is done.
+   - In a branch with counters you need an open cash drawer (see 11k). You choose a payment method, and the system chooses the account.
    - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
    - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
 2. **Financial Reports (`Financial Reports`):** computed live from posted journals; each report has **CSV** and **Print**.
@@ -739,3 +741,34 @@ Only the **Super Admin** (or a role holding *Manage roles*) sees this page.
 - Changes to permissions and data scope apply on the user's next action; no new login is needed.
 - Safety rules: a role that users still hold cannot be deleted or deactivated (reassign them first); at least one active Super Admin must always remain, so the last one cannot be demoted or deactivated; you can only grant permissions you hold yourself, only a Super Admin can make someone a Super Admin, and a user who holds permissions you do not have cannot be edited by you. Every role change and every change of a user's role is written to the audit log.
 - **Reopening an accounting period** now needs its own permission (*Reopen accounting periods*), held by the Super Admin only; closing a period still needs *Close accounting periods*.
+
+### 11k. Cash Drawers, Payment Methods & Day Close
+
+**First setup (owner, once per branch):** open `Administration → Counters & Payments` with one branch chosen at the top.
+
+1. **Where is cash kept outside the drawers?** Choose the account of the safe or cash box and click **Save safe**. It must only hold cash, so no bank or bKash account.
+2. **Add counter:** a short code (for example `C1`), a name and the usual change money. The branch manager can do this too.
+3. **Payment methods:** Cash is always on. For Card, Bank transfer, bKash, Nagad and Rocket click **Edit**, choose where the money arrives, enter the charge in %, and switch it on.
+   - The shop pays the charge: the customer pays the normal price, and the charge is booked as the cost *6110 Payment Charges*.
+   - With "The cashier must enter the transaction ID" on, one bKash, Nagad or Rocket transaction can be used only once.
+
+As soon as a branch has a counter, everybody who sells there with Quick Sale opens a cash drawer first. Branches without counters work as before.
+
+**Every day (`Sales → Cash Drawer`):**
+
+- **Open drawer:** choose the counter, count the change money from the safe and enter it. One person has one open drawer, and one counter is used by one person.
+- **Move cash to safe / Get change from safe:** use these when the drawer is too full or has no change.
+- **Close drawer:** count all cash in the drawer, by notes and coins or as one total, and put it all in the safe. Only then the page shows if it is short, over or exact. The difference is booked in *6400 Cash Over / Short*.
+
+**End of the day (`Sales → Day Close`, manager and owner):**
+
+1. Every drawer of the day must be closed. The manager can count and close a drawer that somebody left open.
+2. If a drawer was counted wrong, click **Reopen**, give a reason, and count it again.
+3. Count the cash in the safe and enter it. A difference of ৳1 or more, in the safe or in a drawer, needs a note. A difference in the safe is only written down; it does not change the accounts.
+4. Click **Close the day**. After this, cash of the safe cannot change on that date or before it. Only the owner or Super Admin can reopen a day, and only the latest one.
+
+**Sales after midnight** count for the day the shop opened. The day normally ends at 06:00. The Super Admin can change this in `Users & Settings → System & Scale → Shop Day`. A drawer that is still open after that time must be counted and closed before it can be used again.
+
+**A wrong payment:** reverse it as usual. If its drawer is already closed, the cash is taken from the safe.
+
+**If the safe is below zero in the accounts**, some cash was never entered (for example cash you started with). The shop can still work, and Day Close shows a warning. Ask your accountant to correct it.

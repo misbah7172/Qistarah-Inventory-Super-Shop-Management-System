@@ -31,6 +31,7 @@ from app.domain.permissions import PermissionHolder, has_permission
 from app.models.accounting import JournalEntry
 from app.models.attachments import DocumentAttachment
 from app.models.auth import User
+from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
@@ -67,6 +68,7 @@ from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
+    lock_accounts,
     quantize_money,
     resolve_open_period_for_date,
 )
@@ -78,6 +80,7 @@ from app.services.branch_guard import (
     branch_codes,
     default_location_for_branch,
 )
+from app.services.cash_guard import cash_date, reversal_date
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
     hash_request_payload,
@@ -255,6 +258,12 @@ def _resolve_payee(db: Session, payload: ExpenseCreateRequest) -> tuple[Recipien
     return vendor, payee_name
 
 
+def _next_expense_number(db: Session) -> str:
+    """Take it after the account locks (see ``lock_accounts``)."""
+    prefix = get_system_settings(db).expense_prefix
+    return next_sequence_codes(db, prefix=prefix, count=1)[0]
+
+
 def _post_expense(
     db: Session,
     payload: ExpenseCreateRequest,
@@ -262,6 +271,7 @@ def _post_expense(
     actor_id: uuid.UUID,
     scope: BranchScope,
     replaces: Expense | None = None,
+    expense_number: str | None = None,
 ) -> Expense:
     """Create and post an expense (Dr expense lines / Cr bank). Flushes; caller commits.
 
@@ -322,9 +332,10 @@ def _post_expense(
         )
 
     total_amount = quantize_money(total_amount)
-    exp_date = payload.expense_date or date.today()
-    sys_settings = get_system_settings(db)
-    expense_number = next_sequence_codes(db, prefix=sys_settings.expense_prefix, count=1)[0]
+    exp_date = cash_date(db, pay_acc.id, payload.expense_date)
+    if expense_number is None:
+        lock_accounts(db, [pay_acc.id, *(ln.account_id for ln in expense_lines)])
+        expense_number = _next_expense_number(db)
     expense_id = uuid.uuid4()
 
     je_lines.append(
@@ -507,7 +518,7 @@ def reverse_expense(
         db,
         exp,
         reason=payload.reason.strip(),
-        reversal_date=payload.reversal_date or date.today(),
+        reversal_date=reversal_date(db, exp.journal_entry_id, payload.reversal_date),
         actor_id=actor_id,
     )
     record_audit(
@@ -556,6 +567,7 @@ def update_expense(
     original expense's branch.
     """
     _assert_expense_in_scope(db, scope, expense_id, for_write=True)
+    bootstrap_accounting_defaults(db)  # may commit, so before the locks
     exp = _lock_expense(db, expense_id)
     if exp.status != ExpenseStatus.POSTED.value:
         raise ConflictError(
@@ -611,14 +623,20 @@ def update_expense(
         db.commit()
         return get_expense(db, exp.id, scope=scope)
 
-    corrected = _post_expense(
+    # The old money comes back first: a cash drawer never goes below zero, not even in between.
+    lock_accounts(
         db,
-        payload.model_copy(update={"expense_date": new_date, "payment_account_id": new_pay_acc}),
-        actor_id=actor_id,
-        scope=scope,
-        replaces=exp,
+        [
+            exp.payment_account_id,
+            new_pay_acc,
+            # A closed drawer gives the money back through the safe.
+            db.scalar(select(Branch.safe_account_id).where(Branch.id == exp.branch_id)),
+            *(ln.account_id for ln in exp.lines),
+            *(ln.account_id for ln in payload.lines),
+        ],
     )
-    reason = f"Edited: replaced by {corrected.expense_number}"
+    new_number = _next_expense_number(db)
+    reason = f"Edited: replaced by {new_number}"
     if payload.edit_reason and payload.edit_reason.strip():
         reason += f" ({payload.edit_reason.strip()})"
     _reverse_locked(
@@ -627,6 +645,14 @@ def update_expense(
         reason=reason,
         reversal_date=_reversal_date_for(db, exp.expense_date, new_date),
         actor_id=actor_id,
+    )
+    corrected = _post_expense(
+        db,
+        payload.model_copy(update={"expense_date": new_date, "payment_account_id": new_pay_acc}),
+        actor_id=actor_id,
+        scope=scope,
+        replaces=exp,
+        expense_number=new_number,
     )
     exp.replaced_by_expense_id = corrected.id
     # Uploaded invoice images follow the live expense.

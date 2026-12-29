@@ -41,6 +41,10 @@ class Branch(Base):
     price_lock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_head_office: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Where cash outside the drawers is booked. Branches may share it: lines carry the branch.
+    safe_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )

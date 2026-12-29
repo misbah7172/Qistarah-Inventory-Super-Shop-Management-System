@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { apiRequest } from "@/lib/api";
-import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
+import { useOwnDrawerAccount } from "@/features/pos/cashApi";
+import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import type { Account, PaymentMethod, VendorAdvanceInput } from "@/types/api";
 
 export interface AdvanceDraft {
@@ -67,9 +68,8 @@ export function AdvancePaymentFields({
     queryKey: ["accounting", "accounts"],
     queryFn: () => apiRequest<Account[]>("/accounting/accounts"),
   });
-  const banks = (accountsQuery.data ?? []).filter(
-    (a) => a.is_active && a.account_subtype === "cash_bank"
-  );
+  const ownDrawer = useOwnDrawerAccount();
+  const banks = moneyAccounts(accountsQuery.data, ownDrawer);
   const set = (patch: Partial<AdvanceDraft>) => onChange({ ...value, ...patch });
   const pct = (p: number) => set({ amount: (Math.round(max * p * 100) / 100).toFixed(2) });
 
