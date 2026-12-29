@@ -1,6 +1,7 @@
 """Sales Returns service: good restock at historical COGS vs defective shrinkage + reversal."""
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -9,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     ItemType,
@@ -23,7 +25,7 @@ from app.domain.enums import (
 )
 from app.models.accounting import JournalEntry
 from app.models.auth import User
-from app.models.catalogue import Location
+from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
@@ -33,12 +35,15 @@ from app.models.sales import (
     SalesReturnLine,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.sales import (
     SalesReturnCreateRequest,
+    SalesReturnLineInput,
     SalesReturnLineOut,
     SalesReturnOut,
     SalesReturnReverseRequest,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -65,10 +70,11 @@ from app.services.inventory_service import (
     quantize_cost,
     update_weighted_average_cost,
 )
-from app.services.sales_service import _resolve_customer
+from app.services.sales_service import _resolve_customer, returned_batches
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 from app.services.unit_service import (
+    LineEntry,
     ReturnedPart,
     hold_items,
     is_typed_credit,
@@ -89,7 +95,10 @@ def _assert_return_in_scope(
 
 
 def _to_sales_return_out(
-    ret: SalesReturn, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+    ret: SalesReturn,
+    users: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
+    batches: dict[uuid.UUID, list[BatchQuantityOut]],
 ) -> SalesReturnOut:
     return SalesReturnOut(
         id=ret.id,
@@ -135,9 +144,18 @@ def _to_sales_return_out(
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
+                batches=batches.get(ln.id, []),
             )
             for ln in ret.lines
         ],
+    )
+
+
+def _batches_of(
+    db: Session, returns: Iterable[SalesReturn]
+) -> dict[uuid.UUID, list[BatchQuantityOut]]:
+    return batch_service.describe(
+        db, {ln.id: batch_service.from_json(ln.batches) for ret in returns for ln in ret.lines}
     )
 
 
@@ -160,7 +178,7 @@ def get_sales_return(
     if ret is None:
         raise NotFoundError("Sales return not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_sales_return_out(ret, users, branch_codes(db))
+    return _to_sales_return_out(ret, users, branch_codes(db), _batches_of(db, [ret]))
 
 
 def list_sales_returns(
@@ -182,7 +200,8 @@ def list_sales_returns(
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     codes = branch_codes(db)
-    return [_to_sales_return_out(r, users, codes) for r in rows]
+    batches = _batches_of(db, rows)
+    return [_to_sales_return_out(r, users, codes, batches) for r in rows]
 
 
 def _earlier_returns(
@@ -202,6 +221,41 @@ def _earlier_returns(
         for ln in pending
         if ln.sales_invoice_line_id == inv_line.id
     ]
+
+
+def _returned_batches(
+    db: Session,
+    item: InventoryItem,
+    inv_line: SalesInvoiceLine,
+    ln_in: SalesReturnLineInput,
+    entered: LineEntry,
+    pending: list[SalesReturnLine],
+    *,
+    actor_id: uuid.UUID,
+) -> list[Part] | None:
+    """Batches of the goods that come back; None for an item that does not track them."""
+    chosen = batch_service.chosen_parts(db, item, ln_in.batches, entered)
+    if not item.tracks_batches:
+        return None
+    movement_id = inv_line.stock_movement_id
+    sold = batch_service.parts_of_movements(db, [movement_id]).get(movement_id or uuid.UUID(int=0))
+    if sold is None:
+        # Sold before the item tracked batches: nobody knows which one, unless the user does.
+        if chosen is not None:
+            return chosen
+        older = batch_service.placeholder(db, item, actor_id=actor_id)
+        return [Part(older.id, entered.quantity)]
+    back = returned_batches(db, [inv_line.id]).get(inv_line.id, [])
+    for ln in pending:
+        if ln.sales_invoice_line_id == inv_line.id:
+            back.extend(batch_service.from_json(ln.batches) or [])
+    left = remaining(sold, back)
+    if chosen is None and sum(left.values(), Decimal("0")) < entered.quantity:
+        # An earlier return was made while tracking was off and names no batch.
+        left = remaining(sold, [])
+    return batch_service.pick_from_line(
+        db, item, left, entered.quantity, chosen, what="can still come back from this sale"
+    )
 
 
 def create_sales_return(
@@ -362,6 +416,9 @@ def create_sales_return(
 
         mv_id: uuid.UUID | None = None
         picked_serials: list[str] = []
+        batches: list[Part] | None = None
+        if item.item_type == ItemType.SERVICE.value and ln_in.batches:
+            raise ValidationDomainError(f"Service item '{item.sku}' cannot accept batches")
 
         if item.item_type != ItemType.SERVICE.value:
             # Handle serial validation / state transition
@@ -402,6 +459,9 @@ def create_sales_return(
                         su.notes = f"Returned damaged/defective via {return_number}"
                 picked_serials = [su.serial_number for su in sus]
 
+            batches = _returned_batches(
+                db, item, inv_line, ln_in, entered, ret_lines, actor_id=actor_id
+            )
             if ln_in.condition == ReturnCondition.GOOD_CONDITION:
                 # Rule 5.a: Good condition restores warehouse stock at invoice COGS cost
                 update_weighted_average_cost(
@@ -426,6 +486,7 @@ def create_sales_return(
                     reason=f"Sales Return {return_number} (Good): {payload.reason.strip()}",
                     lock_already_held=True,
                     settlement_lines=settlement_lines,
+                    batches=batches,
                 )
                 db.flush()
                 mv_id = mv.id
@@ -534,6 +595,7 @@ def create_sales_return(
                 cogs_unit_cost=cogs_unit_cost,
                 cogs_total=line_cogs,
                 serial_numbers=picked_serials,
+                batches=batch_service.to_json(batches),
             )
         )
 

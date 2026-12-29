@@ -1,6 +1,7 @@
 """Maker-checker stock adjustment request, GL posting, approval, rejection, and reversal service."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -14,6 +15,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.batches import Part
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     JournalSourceType,
@@ -34,12 +36,14 @@ from app.models.manufacturing import SerialUnit
 from app.models.role import Role, RolePermission
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchIn, BatchQuantityOut
 from app.schemas.inventory import (
     StockAdjustmentCreateRequest,
     StockAdjustmentLineOut,
     StockAdjustmentOut,
     StockAdjustmentReasonOut,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     CONTROL_ACCOUNT_SUBTYPES,
     create_and_post_journal_entry,
@@ -125,7 +129,95 @@ def list_adjustment_reasons(db: Session) -> list[StockAdjustmentReasonOut]:
     return out
 
 
-def _to_adjustment_out(adj: StockAdjustment) -> StockAdjustmentOut:
+def _expired_rule(reason_category: str) -> batch_service.Expired:
+    """A write-off for expiry takes only expired batches; other reasons take any."""
+    if reason_category == StockAdjustmentReason.EXPIRY.value:
+        return batch_service.Expired.ONLY
+    return batch_service.Expired.ALSO
+
+
+def _request_batches(
+    db: Session,
+    item: InventoryItem,
+    location: Location,
+    *,
+    direction: str,
+    quantity: Decimal,
+    batches: list[BatchIn] | None,
+    reason_category: str,
+) -> list[dict[str, Any]] | None:
+    """The batches the approver will see. Goods out are resolved now, new batches are only
+    checked; both are checked again on approval, under the locks."""
+    line = batch_service.BaseLine(quantity)
+    if direction == "increase":
+        return batch_service.planned_arrivals(db, item, batches, line)
+    demand = batch_service.Demand(
+        key=0,
+        item=item,
+        quantity=quantity,
+        chosen=batch_service.chosen_parts(db, item, batches, line),
+        expired=_expired_rule(reason_category),
+    )
+    plan = batch_service.plan_out(db, location_id=location.id, demands=[demand])
+    return batch_service.to_json(plan.get(0))
+
+
+def _approved_batches(
+    db: Session,
+    adj: StockAdjustment,
+    lines: list[StockAdjustmentLine],
+    *,
+    actor_id: uuid.UUID,
+) -> dict[uuid.UUID, list[Part]]:
+    """Batches per line, checked under the locks. New ones are created here."""
+    out: dict[uuid.UUID, list[Part]] = {}
+    demands = []
+    for line in lines:
+        item = db.get(InventoryItem, line.item_id)
+        if item is None:
+            raise NotFoundError("Referenced item no longer exists")
+        if not item.tracks_batches:
+            continue
+        if line.direction != "increase":
+            demands.append(
+                batch_service.Demand(
+                    key=line.id,
+                    item=item,
+                    quantity=line.quantity,
+                    # None: requested before the item tracked batches.
+                    chosen=batch_service.from_json(line.batches),
+                    expired=_expired_rule(adj.reason_category),
+                )
+            )
+        elif line.batches is None:
+            raise ConflictError(
+                f"'{item.sku}' tracks batches or expiry dates since this was requested; reject "
+                "the request and enter it again with the batch"
+            )
+        else:
+            out[line.id] = batch_service.approved_arrivals(
+                db, item, line.batches, actor_id=actor_id
+            )
+    plan = batch_service.plan_out(db, location_id=adj.location_id, demands=demands)
+    return out | {line.id: plan[line.id] for line in lines if line.id in plan}
+
+
+def _to_adjustment_out(db: Session, adj: StockAdjustment) -> StockAdjustmentOut:
+    return _adjustments_out(db, [adj])[0]
+
+
+def _adjustments_out(
+    db: Session, adjustments: Sequence[StockAdjustment]
+) -> list[StockAdjustmentOut]:
+    batches = batch_service.describe_stored(
+        db, {line.id: line.batches for adj in adjustments for line in adj.lines}
+    )
+    return [_adjustment_out(adj, batches) for adj in adjustments]
+
+
+def _adjustment_out(
+    adj: StockAdjustment, batches: dict[Any, list[BatchQuantityOut]]
+) -> StockAdjustmentOut:
     return StockAdjustmentOut(
         id=adj.id,
         reference_code=adj.reference_code,
@@ -171,6 +263,8 @@ def _to_adjustment_out(adj: StockAdjustment) -> StockAdjustmentOut:
                 unit_cost_snapshot=line.unit_cost_snapshot,
                 line_cost_impact=line.line_cost_impact,
                 serial_numbers=list(line.serial_numbers or []),
+                tracks_batches=line.item.tracks_batches,
+                batches=batches.get(line.id, []),
                 movement_id=line.movement_id,
             )
             for line in adj.lines
@@ -382,6 +476,15 @@ def create_adjustment_request(
                 unit_cost_snapshot=unit_cost,
                 line_cost_impact=line_cost_impact,
                 serial_numbers=cleaned_serials,
+                batches=_request_batches(
+                    db,
+                    item,
+                    location,
+                    direction=direction,
+                    quantity=quantity,
+                    batches=line_in.batches,
+                    reason_category=payload.reason_category.value,
+                ),
             )
         )
 
@@ -423,7 +526,7 @@ def create_adjustment_request(
             "estimated_cost_impact": str(total_cost_impact),
         },
     )
-    result = _to_adjustment_out(_load_adjustment(db, adj.id))
+    result = _to_adjustment_out(db, _load_adjustment(db, adj.id))
     store_idempotency_result(
         db,
         scope="adj_create",
@@ -463,7 +566,7 @@ def list_adjustment_requests(
     if status_filter:
         stmt = stmt.where(StockAdjustment.status == status_filter)
     rows = list(db.scalars(stmt).unique().all())
-    return [_to_adjustment_out(adj) for adj in rows]
+    return _adjustments_out(db, rows)
 
 
 def get_adjustment_request(
@@ -471,7 +574,7 @@ def get_adjustment_request(
 ) -> StockAdjustmentOut:
     """Return a single stock adjustment document with full lines."""
     _assert_adjustment_in_scope(db, scope, adjustment_id, for_write=False)
-    return _to_adjustment_out(_load_adjustment(db, adjustment_id))
+    return _to_adjustment_out(db, _load_adjustment(db, adjustment_id))
 
 
 def approve_adjustment_request(
@@ -570,6 +673,7 @@ def approve_adjustment_request(
     for line in lines:
         lock_or_create_balance(db, item_id=line.item_id, location_id=location.id)
     lock_item_costs(db, (line.item_id for line in lines))
+    batches = _approved_batches(db, adj, lines, actor_id=actor_id)
 
     combined_reason = f"[{adj.reason_category}] {adj.reason_notes}"
     total_cost_impact = Decimal("0")
@@ -594,9 +698,11 @@ def approve_adjustment_request(
             reference_id=adj.reference_code,
             lock_already_held=True,
             settlement_lines=settlement_lines,
+            batches=batches.get(line.id),
         )
         created_movements.append(movement)
         line.movement_id = movement.id
+        line.batches = batch_service.to_json(batches.get(line.id))
         if item.is_serialized and affected_sns:
             line.serial_numbers = affected_sns
         line.unit_cost_snapshot = movement.unit_cost or Decimal("0")
@@ -697,7 +803,7 @@ def approve_adjustment_request(
             "self_approved_sole_admin": adj.requested_by == actor_id,
         },
     )
-    result = _to_adjustment_out(_load_adjustment(db, adj.id))
+    result = _to_adjustment_out(db, _load_adjustment(db, adj.id))
     store_idempotency_result(
         db,
         scope=approve_scope,
@@ -921,7 +1027,7 @@ def reverse_adjustment_request(
             "reversal_journal_entry_id": str(rev_je_id) if rev_je_id else None,
         },
     )
-    result = _to_adjustment_out(_load_adjustment(db, adj.id))
+    result = _to_adjustment_out(db, _load_adjustment(db, adj.id))
     store_idempotency_result(
         db,
         scope=rev_scope,
@@ -974,7 +1080,7 @@ def reject_adjustment_request(
         },
     )
     db.commit()
-    return _to_adjustment_out(_load_adjustment(db, adj.id))
+    return _to_adjustment_out(db, _load_adjustment(db, adj.id))
 
 
 def cancel_adjustment_request(
@@ -1011,4 +1117,4 @@ def cancel_adjustment_request(
         details={"reference_code": adj.reference_code},
     )
     db.commit()
-    return _to_adjustment_out(_load_adjustment(db, adj.id))
+    return _to_adjustment_out(db, _load_adjustment(db, adj.id))

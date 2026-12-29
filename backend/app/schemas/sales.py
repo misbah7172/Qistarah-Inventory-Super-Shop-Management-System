@@ -13,6 +13,7 @@ from app.domain.enums import (
     SalesInvoiceStatus,
     SalesReturnStatus,
 )
+from app.schemas.batches import BatchList, BatchQuantityOut
 from app.schemas.shipment import RecipientOut
 from app.schemas.units import UnitPriceIn, UnitPriceOut, check_one_form
 
@@ -38,7 +39,7 @@ class SalesLineInput(BaseModel):
     item_id: uuid.UUID
     description: str | None = Field(default=None, max_length=500)
     # Either both per base unit, or ``entry`` (a pack unit as typed).
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     entry: UnitPriceIn | None = None
     discount_percent: Decimal = Field(default=Decimal("0"), ge=Decimal("0"), le=Decimal("100"))
@@ -52,6 +53,8 @@ class SalesLineInput(BaseModel):
 
 class InvoiceLineInput(SalesLineInput):
     serial_numbers: list[str] = Field(default_factory=list)
+    # Only when the user picked batches; otherwise the earliest expiry is sold first.
+    batches: BatchList | None = None
 
 
 class QuotationCreateRequest(MinPriceOverrideFields):
@@ -218,6 +221,11 @@ class SalesInvoiceLineOut(BaseModel):
     cogs_unit_cost: Decimal | None
     cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
+    tracks_batches: bool = False
+    # Sold batches; on a draft the ones the user picked (none = automatic).
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
+    # Batches of this line that can still come back.
+    batches_returnable: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class SalesInvoiceSummaryOut(BaseModel):
@@ -327,12 +335,13 @@ class CustomerPaymentOut(BaseModel):
 
 class SalesReturnLineInput(BaseModel):
     sales_invoice_line_id: uuid.UUID
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     # Leave the price out to credit what was invoiced; send one only when the user typed it.
     return_unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     entry: UnitPriceIn | None = None
     condition: ReturnCondition = ReturnCondition.GOOD_CONDITION
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "SalesReturnLineInput":
@@ -380,6 +389,7 @@ class SalesReturnLineOut(BaseModel):
     cogs_unit_cost: Decimal | None
     cogs_total: Decimal | None
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class SalesReturnOut(BaseModel):

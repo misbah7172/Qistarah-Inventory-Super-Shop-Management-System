@@ -22,7 +22,7 @@ import { apiRequest } from "@/lib/api";
 import { ALL_BRANCHES, getActiveBranch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import { printElementInIframe } from "@/lib/printHtml";
-import type { LabelData, SystemSetting } from "@/types/api";
+import type { BatchStock, LabelData, PaginatedResponse, SystemSetting } from "@/types/api";
 
 export interface PrintableLabelItem {
   title: string;
@@ -90,14 +90,39 @@ export function LabelPrintDialog({
   const [fullQr, setFullQr] = useState(false);
   const [pageMode, setPageMode] = useState<"sheet" | "thermal">("sheet");
   const [copies, setCopies] = useState<string[]>([]);
+  const [batchText, setBatchText] = useState("");
+  const [bestBefore, setBestBefore] = useState("");
 
   useEffect(() => {
     if (open) {
       setCopies([]);
       setShowPrice(true);
       setFullQr(false);
+      setBatchText("");
+      setBestBefore("");
     }
   }, [open]);
+
+  // Batches can be picked when all labels are for one item; the text can also be typed.
+  const itemIds = [...new Set(labels.map((l) => l.itemId ?? ""))];
+  const batchItemId = itemIds.length === 1 ? itemIds[0] : "";
+  const batchesQuery = useQuery({
+    queryKey: ["items", "batches", batchItemId, "all"],
+    queryFn: () =>
+      apiRequest<PaginatedResponse<BatchStock>>(
+        `/inventory/batches?item_id=${batchItemId}&page_size=200`
+      ),
+    enabled: open && Boolean(batchItemId) && hasPermission("inventory:read"),
+  });
+  const batches = [
+    ...new Map((batchesQuery.data?.items ?? []).map((b) => [b.batch_id, b])).values(),
+  ].filter((b) => !b.is_placeholder);
+  const batchLine = isItemLabels
+    ? [
+        batchText.trim() && `Batch ${batchText.trim()}`,
+        bestBefore && `Best before ${bestBefore}`,
+      ].filter(Boolean)
+    : [];
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -254,6 +279,52 @@ export function LabelPrintDialog({
           )}
         </div>
 
+        {isItemLabels && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {batches.length > 0 && (
+              <div className="space-y-1">
+                <Label htmlFor="label_batch_pick">Fill in from a batch</Label>
+                <Select
+                  id="label_batch_pick"
+                  value=""
+                  onChange={(e) => {
+                    const batch = batches.find((b) => b.batch_id === e.target.value);
+                    if (!batch) return;
+                    setBatchText(batch.batch_no);
+                    setBestBefore(batch.expiry_date ?? "");
+                  }}
+                >
+                  <option value="">Choose...</option>
+                  {batches.map((b) => (
+                    <option key={b.batch_id} value={b.batch_id}>
+                      {b.batch_no}
+                      {b.expiry_date ? ` (exp. ${b.expiry_date})` : ""}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="label_batch">Batch (optional)</Label>
+              <Input
+                id="label_batch"
+                maxLength={64}
+                value={batchText}
+                onChange={(e) => setBatchText(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="label_best_before">Best before (optional)</Label>
+              <Input
+                id="label_best_before"
+                type="date"
+                value={bestBefore}
+                onChange={(e) => setBestBefore(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+
         <div className="max-h-40 space-y-1.5 overflow-y-auto">
           {rows.map((row, idx) => (
             <div key={`${row.code}-${idx}`} className="flex items-center justify-between gap-3">
@@ -351,6 +422,11 @@ export function LabelPrintDialog({
                       </span>
                     )}
                   </div>
+                  {batchLine.length > 0 && (
+                    <div className="truncate text-center" style={{ fontSize: "0.85em" }}>
+                      {batchLine.join(" · ")}
+                    </div>
+                  )}
                   {price && (
                     <div className="truncate text-center font-bold" style={{ fontSize: "1.35em" }}>
                       {formatCurrency(price, symbol)}{" "}

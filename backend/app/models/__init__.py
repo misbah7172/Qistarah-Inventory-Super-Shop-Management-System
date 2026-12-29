@@ -13,6 +13,7 @@ from app.models.attachments import DocumentAttachment
 from app.models.auth import LoginAttempt, User, UserSession
 from app.models.banking import BankReconciliation, BankReconciliationLine, BankTransaction
 from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.branch import Branch, UserBranch
 from app.models.catalogue import (
@@ -87,6 +88,9 @@ from app.models.transfer import (
 from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
 
 __all__ = [
+    "BatchBalance",
+    "ItemBatch",
+    "StockBatchEntry",
     "DepreciationEntry",
     "DepreciationRun",
     "FixedAsset",

@@ -163,14 +163,14 @@ Built in phase 34 (migrations `f3a9c5d7e214`, `a8c2e6f4b917`). It differs from t
 
 ### 1.5 Batch and expiry
 
-- Item flags: `inventory_items.track_batch bool`, `track_expiry bool`, `shelf_life_days int NULL`. Existing `is_serialized` remains for warranty serials.
-- New table `item_batches`: `id`, `item_id`, `batch_no varchar(64)`, `mfg_date`, `expiry_date`, `created_at`, unique `(item_id, batch_no)`.
-- `stock_movements.batch_id NULL` and `inventory_balances.batch_id NULL`.
-- **Change the unique constraint** `uq_inventory_balances_item_location` to `(item_id, location_id, batch_id) NULLS NOT DISTINCT` (PG16 supports this).
-- `lock_or_create_balance` and `apply_stock_movement` get a `batch_id` keyword argument.
-- **WAC stays per warehouse across batches.** Batches track quantity and expiry only, so costing stays unchanged and simple.
-- FEFO: a new `inventory_service.allocate_fefo(db, item, location_id, base_qty)` returns batch splits, ordered by expiry then received date, and skips expired batches. Sales services call it when the item is `track_expiry`.
-- Quarantine uses a `quarantine`-kind child location per warehouse and a `QUARANTINE_MOVE` movement type. The unused or rarely used `quantity_quarantined` column is kept but not extended (`catalogue_service.py:451` only reads it).
+Built in phase 37 (migration `a4e7c1d9b536`). It differs from the first plan, which put `batch_id` into `inventory_balances` and its unique key: several balance rows per item and location would have broken the average cost, the below-zero checks and the row lock every document takes.
+
+- Item flags `track_batch` and `track_expiry`, only for goods without serial numbers. `shelf_life_days` is not built; add it when somebody needs it.
+- `item_batches` (company-wide): `id`, `item_id`, `batch_no`, `batch_key`, `mfg_date`, `expiry_date`, `is_placeholder`, unique `(item_id, batch_key)`.
+- `batch_balances` (quantity per batch and location) and `stock_batch_entries` (append-only) below the one balance row. One document line stays one stock movement with one or more batch entries.
+- **WAC stays per warehouse across batches.** Batches track quantity and expiry only; there is no new accounting.
+- Order at sale (`batch_service.plan_out`): older stock without a date, then the earliest expiry. Expired batches are skipped. A batch can be chosen by hand.
+- Quarantine is still open (Phase 6): a `quarantine`-kind location per warehouse; moving goods there becomes a transfer of a chosen batch. `quantity_quarantined` is kept but not extended.
 
 ### 1.6 Counters and cash drawer sessions
 
@@ -331,7 +331,7 @@ General rules for every work item:
    - `barcode_service.find_scan` is the light lookup for POS; `resolve_barcode` adds the details for screens.
    - Owner decision: cashiers scan and print, but do not add, change or delete product barcodes.
    - Barcode CSV import and export moved to item 11 (opening stock import).
-7. **Batch/expiry** (1.5): migration `phase2x_batches` including the balance unique-key change, FEFO allocator, batch and expiry report.
+7. **Batch/expiry** (1.5). Done (phases 37 and 38): batch numbers and expiry dates on receipts, sales, returns, transfers, adjustments and the opening import; "Expiry Dates" page, dashboard tile, report and warning days. Available stock no longer includes expired goods.
 8. **Negative stock.** Done (phase 36): only sales can cross zero; goods sold before arrival settle their cost difference in account 5050. First plan: `system_settings.allow_negative_stock bool` plus per-item override, both changeable only with `stock:negative_allow` and audited. `apply_stock_movement` already rejects insufficient stock (`inventory_service.py:501`). It gains an explicit `allow_negative` flag passed by the caller.
 9. **Adjustment reasons.** Done (phase 36): `sample` posts to 6300, `expiry` and `loss` to 5100, with a report by reason. First plan: extend `StockAdjustmentReason` with `expiry`, `sample`, `loss`. The approval flow stays in `stock_adjustment_service` (maker-checker exists).
 10. **Stock take.**
@@ -343,6 +343,7 @@ General rules for every work item:
       - `count_id`, `item_id`, `batch_id`, `item_unit_id`
       - `system_qty_at_snapshot`, `counted_base_qty`, `variance_qty`, `unit_cost`, `variance_value`
       - `counted_by`, `counted_at`
+    - Batches (ready since phase 37): `batch_id` per count line for items that track batches; the variance per batch goes into the `batches` of the adjustment line. This is also how batch quantities that drifted (another box was sold than the system took) are put right.
     - Variance = counted − snapshot. At posting, the variance is applied as a delta, so sales after the snapshot are not double-counted.
     - Posting creates **one** stock adjustment through `stock_adjustment_service` (reuses GL and approvals).
     - Blind mode hides `system_qty` from users without `stock:count_approve`.
@@ -353,7 +354,7 @@ General rules for every work item:
       - `POST .../approve` (`stock:count_approve`, idempotent)
       - `POST .../cancel`
     - UI `features/stock-counts/` (count sheet print, scan-to-count, variance report).
-11. **Opening stock import.** Extend `opening_import_service` with branch, batch, expiry and unit columns, and a row-level validation report (CSV download of errors). Include barcodes (item, unit, code) in the import and export; deferred from item 6.
+11. **Opening stock import.** Extend `opening_import_service` with branch and unit columns (batch number, manufacturing and expiry date, and the two tracking flags of the product file, are done since phase 37), and a row-level validation report (CSV download of errors). Include barcodes (item, unit, code) in the import and export; deferred from item 6.
 
 **Postings**
 - Count shortage of 3 pcs @ WAC 450 = 1,350: Dr Inventory Adjustment (shrinkage) 1,350 / Cr Inventory 1,350.
@@ -644,8 +645,8 @@ General rules for every work item:
    - Mitigation: `BranchScope` is a required keyword argument (mypy enforces it).
    - Mitigation: a test that enumerates every GET list route in `app.main` and asserts that a B1 user never sees B2 fixtures.
    - Mitigation: grep-audit of `select(` in services/reports.
-2. **The `inventory_balances` unique-key change for batches.** It must keep `lock_or_create_balance` row locking correct, and WAC stays per warehouse, not per batch.
-   - Mitigation: run `reconcile_balances` before and after the migration on a demo DB copy.
+2. **Batches below the balance row** (the unique key was not changed, see 1.5). A path that brings stock in without batches is refused (422), so it fails loudly instead of losing the batch. The box sold can differ from the box the system took: totals stay right, batch quantities drift until "Move between batches" or a stock take per batch.
+   - Mitigation: `reconcile_balances` compares batches, entries and movements.
 3. **Replacing `users.role` with DB roles** risks locking everyone out.
    - Mitigation: migration seeds and maps roles before dropping the column.
    - Mitigation: last-super-admin guard.
@@ -659,7 +660,7 @@ General rules for every work item:
 **Invariants** (from `CLAUDE.md`, all stay in force)
 - Balanced journals, posted only into open periods.
 - Posted documents immutable. Cancellation = reversal, including for Super Admin (D2).
-- Stock balance = sum of movements, now per (item, location, batch).
+- Stock balance = sum of movements per (item, location), and = sum of its batches for items that track them.
 - Exact Decimal.
 - Every route authenticated and permission-gated, with CSRF.
 - Idempotency on checkout, payments, cheque transitions, counts, GRN, imports and offline sync.

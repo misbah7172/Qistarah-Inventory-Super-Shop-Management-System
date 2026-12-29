@@ -11,9 +11,10 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
+import { BatchEntry, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { SerialInputList } from "@/components/common/SerialInputList";
@@ -52,8 +53,20 @@ import { useAuth } from "@/features/auth/useAuth";
 import { isAdjustmentOffset, QUICK_ADD_SUBTYPES } from "@/lib/accounts";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  chosenBody,
+  chosenProblem,
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  type ChosenBatches,
+  type TypedBatch,
+} from "@/lib/batches";
+import { useOnBranchSwitch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import { scannedQuantity, scanProblem, useScan, useWithScannedItems, type ScanMessage } from "@/lib/scan";
+import { quantityText } from "@/lib/units";
 import type {
   Account,
   Balance,
@@ -72,7 +85,14 @@ interface DraftAdjustmentLine {
   counted_qty: string;
   decrease_mode: "decrease" | "defect_scrap";
   serial_numbers: string[];
+  /** Goods out: null = the system chooses. */
+  chosen: ChosenBatches;
+  /** Goods in. */
+  typed: TypedBatch[];
 }
+
+/** Quantity of a change as text, without floating point noise. */
+const changeText = (diff: number) => String(Math.round(Math.abs(diff) * 10_000) / 10_000);
 
 const REASON_LABELS: Record<StockAdjustmentReason, string> = {
   cycle_count: "Cycle Count / Physical Stocktake",
@@ -107,9 +127,22 @@ export function StockAdjustmentsPage() {
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [activeTab, setActiveTab] = useState("worksheet");
-  const [selectedLocId, setSelectedLocId] = useState("");
+  // "Write off" on the Expiry Dates page opens the worksheet with one expired batch.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [writeOff, setWriteOff] = useState(() =>
+    searchParams.get("reason") === "expiry" && searchParams.get("item")
+      ? {
+          itemId: searchParams.get("item") ?? "",
+          batchId: searchParams.get("batch") ?? "",
+          quantity: searchParams.get("quantity") ?? "",
+        }
+      : null
+  );
+  const [selectedLocId, setSelectedLocId] = useState(
+    writeOff ? (searchParams.get("location") ?? "") : ""
+  );
   const [reasonCategory, setReasonCategory] =
-    useState<StockAdjustmentReason>("cycle_count");
+    useState<StockAdjustmentReason>(writeOff ? "expiry" : "cycle_count");
   const [offsetAccountId, setOffsetAccountId] = useState("");
   const [reasonNotes, setReasonNotes] = useState("");
   const [lines, setLines] = useState<DraftAdjustmentLine[]>([]);
@@ -255,14 +288,14 @@ export function StockAdjustmentsPage() {
           l.item_id === itemId
             ? {
                 ...l,
-                counted_qty: String(nextCounted),
+                counted_qty: quantityText(nextCounted),
                 serial_numbers: nextSerials,
               }
             : l
         );
       }
       const initialCounted = scannedSerial
-        ? String(Math.max(0, onHand - 1))
+        ? quantityText(Math.max(0, onHand - 1))
         : String(Math.max(0, onHand)); // a count is never below zero
       return [
         ...prev,
@@ -274,10 +307,52 @@ export function StockAdjustmentsPage() {
               ? "defect_scrap"
               : "decrease",
           serial_numbers: scannedSerial ? [scannedSerial] : [],
+          chosen: null,
+          typed: [newTypedBatch()],
         },
       ];
     });
   };
+
+  const writeOffItemQuery = useQuery({
+    queryKey: ["item", writeOff?.itemId],
+    queryFn: () => apiRequest<ItemWithStock>(`/items/${writeOff?.itemId}`),
+    enabled: writeOff !== null && canRequest,
+  });
+  const writeOffItem = writeOffItemQuery.data;
+  const writeOffBalances = balancesQuery.data;
+  useEffect(() => {
+    if (!writeOff || !writeOffItem || !writeOffBalances) return;
+    const onHand = Number(
+      writeOffBalances.find((b) => b.item_id === writeOff.itemId)?.quantity_on_hand ?? "0"
+    );
+    const quantity = Math.min(Number(writeOff.quantity) || 0, onHand);
+    remember(writeOffItem);
+    setLines([
+      {
+        item_id: writeOff.itemId,
+        counted_qty: String(Math.round((onHand - quantity) * 10_000) / 10_000),
+        decrease_mode: "decrease",
+        serial_numbers: [],
+        chosen: writeOff.batchId ? { [writeOff.batchId]: String(quantity) } : null,
+        typed: [newTypedBatch()],
+      },
+    ]);
+    setWriteOff(null);
+    setSearchParams({}, { replace: true });
+  }, [writeOff, writeOffItem, writeOffBalances, remember, setSearchParams]);
+
+  // The counted quantities are about the stock of the old branch.
+  useOnBranchSwitch(() => {
+    setSelectedLocId("");
+    setLines([]);
+    setWriteOff(null);
+  });
+
+  const updateBatches = (
+    itemId: string,
+    patch: Partial<Pick<DraftAdjustmentLine, "chosen" | "typed">>
+  ) => setLines((prev) => prev.map((l) => (l.item_id === itemId ? { ...l, ...patch } : l)));
 
   const onScan = (res: BarcodeResolveResponse, code: string): ScanMessage => {
     const problem = scanProblem(res, code);
@@ -352,6 +427,12 @@ export function StockAdjustmentsPage() {
             `Select the exact ${Math.abs(row.diff)} serial unit(s) being removed/scrapped for ${row.item.sku}.`
           );
         }
+        if (!tracksBatches(row.item) || !row.item) continue;
+        const problem =
+          row.diff < 0
+            ? chosenProblem(row.line.chosen, changeText(row.diff))
+            : typedProblem(row.line.typed, row.item, changeText(row.diff));
+        if (problem) throw new Error(`${row.item.sku}: ${problem}.`);
       }
 
       return apiRequest<StockAdjustment>("/inventory/adjustments", {
@@ -366,6 +447,15 @@ export function StockAdjustmentsPage() {
             counted_qty: String(row.counted),
             direction: row.diff < 0 ? row.line.decrease_mode : "increase",
             serial_numbers: row.item?.is_serialized ? row.line.serial_numbers : [],
+            batches: !tracksBatches(row.item)
+              ? undefined
+              : row.diff < 0
+                ? chosenBody(row.line.chosen)
+                : typedBody(
+                    row.line.typed,
+                    row.item ?? { track_batch: false, track_expiry: false },
+                    changeText(row.diff)
+                  ),
           })),
         }),
       });
@@ -596,6 +686,9 @@ export function StockAdjustmentsPage() {
         )}
       </div>
 
+      {writeOffItemQuery.isError && (
+        <Alert variant="destructive">{writeOffItemQuery.error.message}</Alert>
+      )}
       {formBanner && (
         <Alert variant={formBanner.kind}>{formBanner.text}</Alert>
       )}
@@ -632,7 +725,7 @@ export function StockAdjustmentsPage() {
                   onChange={(locId) => {
                     setSelectedLocId(locId);
                     setLines((prev) =>
-                      prev.map((l) => ({ ...l, serial_numbers: [] }))
+                      prev.map((l) => ({ ...l, serial_numbers: [], chosen: null }))
                     );
                   }}
                   locations={locations}
@@ -645,6 +738,8 @@ export function StockAdjustmentsPage() {
                   onChange={(e) => {
                     const nextReason = e.target.value as StockAdjustmentReason;
                     setReasonCategory(nextReason);
+                    // "Expired" offers other batches than the other reasons.
+                    setLines((all) => all.map((l) => ({ ...l, chosen: null })));
                   }}
                 >
                   {(Object.keys(REASON_LABELS) as StockAdjustmentReason[]).map((k) => (
@@ -734,7 +829,7 @@ export function StockAdjustmentsPage() {
                       <TableHead className="w-32 text-right">New Qty</TableHead>
                       <TableHead className="w-32 text-right">Change (+/-)</TableHead>
                       <TableHead className="w-40">Adjustment Type</TableHead>
-                      <TableHead>Serial Numbers</TableHead>
+                      <TableHead>Serial Numbers / Batches</TableHead>
                       {canSeeCosts && (
                         <TableHead className="text-right">Value Impact</TableHead>
                       )}
@@ -803,7 +898,7 @@ export function StockAdjustmentsPage() {
                                         l.item_id === line.item_id
                                           ? {
                                               ...l,
-                                              counted_qty: String(nextVal),
+                                              counted_qty: quantityText(nextVal),
                                               serial_numbers: [],
                                             }
                                           : l
@@ -848,7 +943,7 @@ export function StockAdjustmentsPage() {
                                         l.item_id === line.item_id
                                           ? {
                                               ...l,
-                                              counted_qty: String(nextVal),
+                                              counted_qty: quantityText(nextVal),
                                               serial_numbers: [],
                                             }
                                           : l
@@ -875,7 +970,7 @@ export function StockAdjustmentsPage() {
                                       ? "text-destructive"
                                       : ""
                                 }`}
-                                value={Number.isNaN(counted) ? "0" : String(diff)}
+                                value={Number.isNaN(counted) ? "0" : quantityText(diff)}
                                 onChange={(e) => {
                                   const delta = Number(e.target.value || "0");
                                   const nextCounted = Math.max(0, onHand + delta);
@@ -884,7 +979,7 @@ export function StockAdjustmentsPage() {
                                       l.item_id === line.item_id
                                         ? {
                                             ...l,
-                                            counted_qty: String(nextCounted),
+                                            counted_qty: quantityText(nextCounted),
                                             serial_numbers: [],
                                           }
                                         : l
@@ -925,7 +1020,37 @@ export function StockAdjustmentsPage() {
                               )}
                             </TableCell>
                             <TableCell className="min-w-[230px]">
-                              {!item.is_serialized ? (
+                              {tracksBatches(item) ? (
+                                diff === 0 ? (
+                                  <span className="text-xs text-muted-foreground">
+                                    Change Qty first
+                                  </span>
+                                ) : diff > 0 ? (
+                                  <BatchEntry
+                                    rows={line.typed}
+                                    flags={item}
+                                    quantity={changeText(diff)}
+                                    unit={item.unit_of_measure}
+                                    onChange={(typed) => updateBatches(item.id, { typed })}
+                                  />
+                                ) : (
+                                  <StockBatchChooser
+                                    itemId={item.id}
+                                    locationId={effectiveLocationId}
+                                    expired={reasonCategory === "expiry" ? "only" : "show"}
+                                    automatic={
+                                      reasonCategory === "expiry"
+                                        ? "Batch: expired ones only"
+                                        : "Batch: earliest expiry first, expired included"
+                                    }
+                                    chosen={line.chosen}
+                                    onChange={(chosen) => updateBatches(item.id, { chosen })}
+                                    quantity={changeText(diff)}
+                                    unit={null}
+                                    baseUnit={item.unit_of_measure}
+                                  />
+                                )
+                              ) : !item.is_serialized ? (
                                 <span className="text-xs text-muted-foreground">
                                   Bulk quantity
                                 </span>
@@ -1171,6 +1296,7 @@ export function StockAdjustmentsPage() {
                                   {line.item_sku}
                                 </span>{" "}
                                 — <span className="text-xs">{line.item_name}</span>
+                                <BatchSummary batches={line.batches} unit={line.unit_of_measure} />
                               </TableCell>
                               <TableCell className="text-right font-mono text-xs">
                                 {formatNumber(line.system_qty_snapshot)}{" "}
@@ -1377,6 +1503,7 @@ export function StockAdjustmentsPage() {
                                   ({l.serial_numbers.join(", ")})
                                 </span>
                               )}
+                              <BatchSummary batches={l.batches} unit={l.unit_of_measure} />
                             </div>
                           ))}
                         </TableCell>

@@ -135,6 +135,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_interbranch_clearing_account_id = NULL, "
                 "default_negative_stock_account_id = NULL, "
                 "default_samples_account_id = NULL, allow_negative_stock = false, "
+                "near_expiry_days = 30, "
                 "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
         )

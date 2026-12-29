@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
+import { BatchSummary } from "@/components/common/BatchPicker";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
@@ -57,6 +58,9 @@ export function MovementsPage() {
   const [movementType, setMovementType] = useState("");
   const [referenceId, setReferenceId] = useState("");
   const [page, setPage] = useState(1);
+  // "Where did this batch come from and go to", opened from Expiry Dates.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const batchId = searchParams.get("batch_id") ?? "";
 
   const [reversing, setReversing] = useState<StockMovement | null>(null);
   const [reverseReason, setReverseReason] = useState("");
@@ -64,11 +68,12 @@ export function MovementsPage() {
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   const movementsQuery = useQuery({
-    queryKey: ["movements", { movementType, referenceId, page }],
+    queryKey: ["movements", { movementType, referenceId, batchId, page }],
     queryFn: () => {
       const params = new URLSearchParams();
       if (movementType) params.set("movement_type", movementType);
       if (referenceId.trim()) params.set("reference_id", referenceId.trim());
+      if (batchId) params.set("batch_id", batchId);
       params.set("page", String(page));
       params.set("page_size", "25");
       return apiRequest<PaginatedResponse<StockMovement>>(
@@ -183,6 +188,21 @@ export function MovementsPage() {
                 setPage(1);
               }}
             />
+            {batchId && (
+              <div className="flex items-center gap-2 text-sm">
+                Batch {searchParams.get("batch") ?? ""}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchParams({}, { replace: true });
+                    setPage(1);
+                  }}
+                >
+                  Show all
+                </Button>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -233,6 +253,7 @@ export function MovementsPage() {
                       {m.item_sku}
                     </Link>
                     <div className="text-xs text-muted-foreground">{m.item_name}</div>
+                    <BatchSummary batches={m.batches} unit={m.unit_of_measure} />
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline">{m.movement_type}</Badge>

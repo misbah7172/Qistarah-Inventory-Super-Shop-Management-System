@@ -47,6 +47,7 @@ Use the left sidebar to switch between areas:
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
 - **Shipments & Recipients:** Save customer/vendor addresses and send finished products out for delivery.
+- **Expiry Dates:** Batches that are expired or expire soon, and all other batches.
 - **Stock Movements:** Full history log of every stock addition, removal, transfer, or build.
 - **Reports:** Financial value, stock health, build history, shipments, and spreadsheet (`CSV`) downloads.
 - **Users & Settings:** Storage locations, categories, brands, user accounts, currency, and label prefixes.
@@ -71,6 +72,8 @@ Older items may still have one of these assembly types. They keep working, but y
 ### What does "Individually Serialized" mean?
 - **Checked (ON):** Every single unit gets its own unique serial number (either scanned from the manufacturer's `S/N:` sticker when receiving stock/POs, or auto-generated like `QST-FD-000001`). Use this for **printers, finished machines, or any component/module** where you need to know which exact serial number is in stock versus installed inside which module or machine.
 - **Unchecked (OFF):** Tracked only as a total number or measurement (for example, `40 pcs`, `10 m`, `5 kg`). Best for interchangeable bulk items like bolts, cables, or standard parts.
+
+For goods with a batch number or an expiry date (food, medicine, cosmetics), tick **Batch numbers** and/or **Expiry dates** instead. See *Batches and expiry dates* in section 5.
 
 ---
 
@@ -209,6 +212,46 @@ On any item row (or on an item's detail page):
   - Click **Reverse** (circular arrow) to post a balancing correction entry.
   - Click **Delete** (Trash icon, Admin/authorized users) to delete an eligible standalone receipt entry when those units have not yet been used (posted adjustments use Reversal rather than silent deletion). Reversals and transfers always stay in the history; correct them with a new document or a stock adjustment.
 
+### Batches and expiry dates
+
+**Switch it on**
+- New item: tick **Batch numbers**, **Expiry dates**, or both, in the item form. Only goods without serial numbers can use this.
+- Existing item: open the item page, **Batch tracking → Change**. Only the Owner and the Super Admin can do this. The stock you have now goes into one batch **No batch (older stock)**. Use **Move between batches** on the same page to put it into its real batches.
+- It cannot be switched while the item is below zero, reserved, or on the way on a transfer.
+- It cannot be switched off while a branch still has expired stock of the item. Write off or return that stock first.
+
+**Receive goods**
+- When you receive a purchase order, use **Receive Stock**, or find goods at a count, enter the batch number, the expiry date and the quantity. If one delivery has two batches, click **Add batch**. The quantities must add up to the line.
+- **Receive Stock** (without a purchase order) for these items is only for Branch Managers, the Owner and the Super Admin. Cashiers and warehouse keepers receive them on a purchase order.
+- With only **Expiry dates** ticked you enter just the date.
+- If the batch is already known with another date, you see a message. Read the label again. If the first entry was wrong, ask the Owner to correct it.
+- Expired goods cannot be received from a supplier.
+
+**Sell**
+- You do not have to do anything. The system takes older stock without a date first, then the batch that expires first. To pick another one, click **Choose batch** on the line.
+- The printed date is the last day of sale. After that nobody can sell the goods, not even the Super Admin.
+- **Available** does not count expired goods. *On Hand* still does.
+
+**Example:** 10 pcs on hand, 4 of them expired. Available is 6. A sale of 7 is refused with "Only 6 of MILK can be sold; 4 are expired".
+
+**Returns, transfers and adjustments**
+- A customer return goes back into the batch that was sold. If it came from two batches, you can choose which one.
+- If you undo a customer return of goods from before batches were tracked, the same goods must still be there: in **No batch (older stock)** or in the batch you moved them to. If they were sold, you see a message.
+- A transfer leaves expired goods behind, unless you choose their batch (for example to send them back to head office). When goods arrive, you can say which batch arrived.
+- A return to the vendor and a stock adjustment can take expired goods too.
+- A return to the vendor for a purchase order takes the batches of that delivery, also when you moved goods to another batch later. From that other batch it takes only as much as you moved. If the goods can be from several deliveries, choose the delivery on the line.
+
+**Expiry Dates page**
+- It shows what is expired and what expires soon. Click **Write off** to open the stock adjustment with the reason *Expired* already filled in. The stock changes after somebody approves it.
+- **Movements** shows where a batch came from and where it went, for example when a supplier recalls it.
+- The dashboard shows the number of expired batches and of batches that expire soon.
+
+**Correct a mistake** (item page, card **Batches**)
+- **Move between batches:** the goods were entered in the wrong batch. Branch managers can do this in their branch. The stock and its value do not change. Only the Owner and the Super Admin can move goods to a batch with a later expiry date, or without one.
+- **Correct:** the batch number or date was typed wrong. Only the Owner and the Super Admin can do this, because it changes the batch in all branches.
+
+An item with batches cannot be sold below zero.
+
 ---
 
 ## 6. Barcodes, QR Codes & Printing Labels
@@ -244,6 +287,8 @@ You can also scan the code in the **Barcode** field of the item form. It becomes
 3. Print at **100 % scale**. Print one label and scan it before you print many.
 
 A label shows the shop name, the product, the SKU, the barcode and today's retail price of the selected branch, for example **৳1,250.00 incl. VAT**. A carton label also shows **Carton = 12 pcs** and the price of the carton. A product sold by weight or measure shows the price per unit, for example **৳91.00 / kg**. With **All branches** selected the labels show head-office prices. Without a selling price the label has no price and you see a message. Untick **Show price** to leave the price out.
+
+You can add a **Batch** and a **Best before** date as text. Type them, or fill them in from a batch of the item. The barcode stays the same.
 
 ### Labels from a weighing scale
 Only needed if your scale prints a 13-digit barcode with the weight or the price.
@@ -325,7 +370,7 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
 - **Shipped COGS & Gross Margin** — cost, billed price, and profit margin per shipped item.
 - **Purchase Orders Summary** & **Open PO Items (On Order)** — supplier order tracking.
 - **Recurring Services & Renewals (12-Mo)** — active, due-soon, and overdue client/vendor service renewal schedules.
-- **Loose Stock**, **Low-Stock**, **Stock Adjustments by Reason**, **Stock Below Zero**, **Negative Stock Cost Differences**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
+- **Loose Stock**, **Low-Stock**, **Stock Adjustments by Reason**, **Batch and Expiry** (batches with their dates, days left, quantity and value), **Stock Below Zero**, **Negative Stock Cost Differences**, **Manufacturing History**, **Where-Used**, **Serial Number Traceability**, and **Shipment Reports** (History, In Transit, Delivered, By Customer/Vendor, By Serial, Returns).
 
 ---
 
@@ -341,6 +386,7 @@ Open **Reports**, choose a report from the dropdown, and click **Export CSV** to
   - **Sign out after inactivity (minutes):** from 5 to 1440. It applies right away to everybody.
   - **Allow only one signed-in device per user:** signing in on a new device signs the user out everywhere else. It works from each user's next sign-in; people already signed in on two devices are not signed out when you tick it. To use it for some roles only, tick it on the role instead (see 11j).
 - **Prefixes & Currency** (on the *System & Scale* tab): Change your Company Name, serial prefixes, and **Currency Code / Symbol** (for example `USD / $`, `BDT / ৳`, `EUR / €`) used across the entire site.
+- **Warn this many days before expiry** (on the *System & Scale* tab): from 0 to 365, normally 30. Batches that expire within these days are shown as *Expires soon*.
 - **Audit Log:** View a timestamped log of key actions performed by users. It also lists sign-ins (`auth.login`), sign-outs, failed sign-ins and blocked sign-ins, with the network address and browser. For a failed sign-in with an unknown name, the typed text is not kept, because people sometimes type their password there.
 
 ---
@@ -419,8 +465,8 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
 2. Open **Opening Setup** (one-time go-live onboarding, Admin only):
-   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories, units and brands). A new brand needs the right to manage categories and brands. If the type is empty, the item becomes Goods.
-   - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, notes`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
+   - **1. Products CSV:** Download the template, import products in bulk (auto-creating missing categories, units and brands). A new brand needs the right to manage categories and brands. If the type is empty, the item becomes Goods. Write `true` in `track_batch` or `track_expiry` for items with batch numbers or expiry dates.
+   - **2. Opening Warehouse Stock (CSV):** Import initial stock per warehouse (`sku, warehouse_code, quantity, unit_cost, serial_numbers, batch_no, mfg_date, expiry_date, notes`; an item with batches gets one row per batch, dates as `2027-03-31`) — calculates per-warehouse WAC and posts a balanced `Dr Inventory / Cr Opening Balance Equity` journal entry with zero Purchase Orders or Bills created.
    - **3. Opening Account Balances (CSV):** Post opening GL balances as of Go-Live Date (auto-balancing any difference into Opening Balance Equity `3000`).
 
 #### H. Purchasing, Vendor Bills, Bill Payments, Expenses & Purchase Returns (ERP Phase 2)

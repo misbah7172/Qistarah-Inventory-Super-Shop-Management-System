@@ -28,6 +28,7 @@ from app.domain.enums import (
 from app.domain.permissions import PermissionHolder, has_permission
 from app.domain.text import clean_text, match_key
 from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
 from app.models.branch import Branch
 from app.models.catalogue import Brand, Category, InventoryItem, ItemUnit, Location
 from app.models.inventory import InventoryBalance
@@ -53,6 +54,7 @@ from app.schemas.units import ItemUnitOut
 from app.services.audit_service import record_audit
 from app.services.branch_service import get_head_office
 from app.services.brand_service import resolve_brand
+from app.services.expired_stock import expired_per_item, expired_stmt
 from app.services.inventory_service import (
     company_allows_negative,
     may_go_negative,
@@ -71,6 +73,9 @@ from app.services.unit_service import (
     lock_item,
 )
 
+BATCHES_ONLY_GOODS = (
+    "Only goods without serial numbers can track batches or expiry dates"
+)
 SERIALIZED_IS_WHOLE = "A serialized item is counted in whole units"
 
 
@@ -540,6 +545,10 @@ def create_item(
     base_unit = payload.unit_of_measure.strip().lower()
     if is_serialized and payload.whole_units_only is False:
         raise ValidationDomainError(SERIALIZED_IS_WHOLE)
+    if (payload.track_batch or payload.track_expiry) and (
+        payload.item_type is not ItemType.GOODS or is_serialized
+    ):
+        raise ValidationDomainError(BATCHES_ONLY_GOODS)
     item = InventoryItem(
         sku=sku,
         name=payload.name.strip(),
@@ -566,6 +575,8 @@ def create_item(
         hs_code=payload.hs_code,
         vat_rate=payload.vat_rate,
         is_serialized=is_serialized,
+        track_batch=payload.track_batch,
+        track_expiry=payload.track_expiry,
         is_recurring=is_recurring,
         billing_period_months=billing_period_months,
         attributes=payload.attributes,
@@ -682,7 +693,8 @@ def create_item(
         entity_type="inventory_item",
         entity_id=str(item.id),
         details={"sku": item.sku, "item_type": item.item_type}
-        | ({"scale_code": item.scale_code} if item.scale_code is not None else {}),
+        | ({"scale_code": item.scale_code} if item.scale_code is not None else {})
+        | {flag: True for flag in ("track_batch", "track_expiry") if getattr(item, flag)},
     )
     db.commit()
     db.refresh(item)
@@ -807,6 +819,8 @@ def update_item(
         is_serialized = payload.is_serialized
     if is_serialized and payload.whole_units_only is False:
         raise ValidationDomainError(SERIALIZED_IS_WHOLE)
+    if is_serialized and item.tracks_batches:
+        raise ValidationDomainError(BATCHES_ONLY_GOODS)
     whole_units_only = is_serialized or (
         payload.whole_units_only
         if payload.whole_units_only is not None
@@ -931,7 +945,10 @@ def get_item_with_stock(
     reserved = Decimal(agg[1])
     quarantined = Decimal(agg[2])
     total_value = Decimal(agg[3]).quantize(Decimal("0.0001"))
-    available = on_hand - reserved
+    expired = Decimal("0")
+    if item.tracks_batches:
+        expired = expired_per_item(db, [item.id], scope=scope).get(item.id, expired)
+    available = on_hand - reserved - expired
     on_order_stmt = (
         select(
             func.coalesce(
@@ -968,6 +985,7 @@ def get_item_with_stock(
         **to_item_out(item).model_dump(),
         total_on_hand=on_hand,
         total_reserved=reserved,
+        total_expired=expired,
         total_available=available,
         total_on_order=on_order,
         total_quarantined=quarantined,
@@ -1061,7 +1079,16 @@ def list_items_with_stock(
     quarantined_expr = func.coalesce(bal_cte.c.quarantined, 0)
     stock_value_expr = func.coalesce(bal_cte.c.stock_value, 0)
     on_order_expr = func.coalesce(po_cte.c.on_order, 0)
-    available_expr = on_hand_expr - reserved_expr
+    # The filters on available need the expired quantity of all items; otherwise it is read for
+    # the tracked items of the page only.
+    expired_cte = (
+        expired_stmt(BatchBalance.item_id, scope=scope, location_id=location_id).subquery()
+        if stock_status in ("out_of_stock", "in_stock")
+        else None
+    )
+    available_expr: ColumnElement[Decimal] = on_hand_expr - reserved_expr
+    if expired_cte is not None:
+        available_expr = available_expr - func.coalesce(expired_cte.c.quantity, 0)
     negative_expr = func.coalesce(bal_cte.c.negative, 0)
 
     filters: list[ColumnElement[bool]] = []
@@ -1130,7 +1157,6 @@ def list_items_with_stock(
             InventoryItem,
             on_hand_expr.label("total_on_hand"),
             reserved_expr.label("total_reserved"),
-            available_expr.label("total_available"),
             on_order_expr.label("total_on_order"),
             quarantined_expr.label("total_quarantined"),
             stock_value_expr.label("total_stock_value"),
@@ -1149,6 +1175,8 @@ def list_items_with_stock(
             selectinload(InventoryItem.units),
         )
     )
+    if expired_cte is not None:
+        base_stmt = base_stmt.outerjoin(expired_cte, expired_cte.c.item_id == InventoryItem.id)
     if filters:
         base_stmt = base_stmt.where(*filters)
 
@@ -1161,6 +1189,8 @@ def list_items_with_stock(
         .outerjoin(bal_cte, InventoryItem.id == bal_cte.c.item_id)
         .outerjoin(po_cte, InventoryItem.id == po_cte.c.item_id)
     )
+    if expired_cte is not None:
+        count_stmt = count_stmt.outerjoin(expired_cte, expired_cte.c.item_id == InventoryItem.id)
     if filters:
         count_stmt = count_stmt.where(*filters)
 
@@ -1176,6 +1206,12 @@ def list_items_with_stock(
         scope, location_id=location_id, item_ids=[row[0].id for row in rows]
     )
     levels = {r.item_id: (r.level, r.low_branches) for r in db.execute(select(low))}
+    expired_by_item = expired_per_item(
+        db,
+        [row[0].id for row in rows if row[0].tracks_batches],
+        scope=scope,
+        location_id=location_id,
+    )
     company_allows = company_allows_negative(db)
     one_level = _one_branch(scope) or location_id is not None
     results = [
@@ -1183,12 +1219,13 @@ def list_items_with_stock(
             **to_item_out(row[0]).model_dump(),
             total_on_hand=Decimal(row[1]),
             total_reserved=Decimal(row[2]),
-            total_available=Decimal(row[3]),
-            total_on_order=Decimal(row[4]),
-            total_quarantined=Decimal(row[5]),
-            total_stock_value=Decimal(row[6]).quantize(Decimal("0.0001")),
+            total_expired=expired,
+            total_available=available,
+            total_on_order=Decimal(row[3]),
+            total_quarantined=Decimal(row[4]),
+            total_stock_value=Decimal(row[5]).quantize(Decimal("0.0001")),
             stock_status=compute_stock_status(
-                Decimal(row.total_available),
+                available,
                 low_branches > 0,
                 row[0].is_archived,
                 item_type=row[0].item_type,
@@ -1201,6 +1238,8 @@ def list_items_with_stock(
         )
         for row in rows
         for level, low_branches in [levels.get(row[0].id, (Decimal("0"), 0))]
+        for expired in [expired_by_item.get(row[0].id, Decimal("0"))]
+        for available in [Decimal(row[1]) - Decimal(row[2]) - expired]
     ]
     return results, total
 
@@ -1241,6 +1280,8 @@ def to_item_out(item: InventoryItem) -> ItemOut:
         selling_price=item.selling_price,
         price_locked=item.price_locked,
         is_serialized=item.is_serialized,
+        track_batch=item.track_batch,
+        track_expiry=item.track_expiry,
         is_recurring=item.is_recurring,
         billing_period_months=item.billing_period_months,
         attributes=item.attributes,
@@ -1341,7 +1382,10 @@ def delete_location(
         .limit(1)
     )
     has_other = (
-        db.scalar(select(Location.id).where(Location.parent_id == location_id).limit(1))
+        db.scalar(
+            select(StockBatchEntry.id).where(StockBatchEntry.location_id == location_id).limit(1)
+        )
+        or db.scalar(select(Location.id).where(Location.parent_id == location_id).limit(1))
         or db.scalar(
             select(SerialUnit.id)
             .where(SerialUnit.current_location_id == location_id)
@@ -1381,6 +1425,7 @@ def delete_location(
         )
 
     code = location.code
+    db.execute(delete(BatchBalance).where(BatchBalance.location_id == location_id))
     db.execute(delete(InventoryBalance).where(InventoryBalance.location_id == location_id))
     db.delete(location)
     record_audit(
@@ -1392,6 +1437,13 @@ def delete_location(
         details={"code": code},
     )
     db.commit()
+
+
+def _delete_batches(db: Session, item_id: uuid.UUID) -> None:
+    """Batches only go together with their item, before its movements and balances."""
+    db.execute(delete(StockBatchEntry).where(StockBatchEntry.item_id == item_id))
+    db.execute(delete(BatchBalance).where(BatchBalance.item_id == item_id))
+    db.execute(delete(ItemBatch).where(ItemBatch.item_id == item_id))
 
 
 def delete_item(
@@ -1436,6 +1488,10 @@ def delete_item(
             reasons.append("non-zero stock balances")
         if db.scalar(select(StockMovement.id).where(StockMovement.item_id == item_id).limit(1)):
             reasons.append("stock movements")
+        if db.scalar(
+            select(StockBatchEntry.id).where(StockBatchEntry.item_id == item_id).limit(1)
+        ):
+            reasons.append("batch history")
         if db.scalar(select(BomHeader.id).where(BomHeader.output_item_id == item_id).limit(1)) or (
             db.scalar(select(BomLine.id).where(BomLine.child_item_id == item_id).limit(1))
         ):
@@ -1494,6 +1550,7 @@ def delete_item(
             )
 
         sku = item.sku
+        _delete_batches(db, item_id)
         db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
         removed_prices = remove_item_prices(db, item, actor_role=actor_role)
         removed_barcodes = _remove_item_barcodes(db, item)
@@ -1671,6 +1728,7 @@ def delete_item(
         .values(reversed_movement_id=None)
     )
     db.execute(delete(StockCostSettlement).where(StockCostSettlement.item_id == item_id))
+    _delete_batches(db, item_id)
     db.execute(delete(StockMovement).where(StockMovement.item_id == item_id))
     db.execute(delete(InventoryBalance).where(InventoryBalance.item_id == item_id))
 

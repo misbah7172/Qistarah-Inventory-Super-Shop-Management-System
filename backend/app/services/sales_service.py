@@ -1,7 +1,7 @@
 """Sales AR service: Customers AR, Quotations, Sales Invoices, Customer Payments, Reconciliation."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -14,6 +14,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
@@ -44,6 +45,7 @@ from app.models.sales import (
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
+    SalesReturnLine,
 )
 from app.models.service_subscription import ServiceSubscription
 from app.models.shipment import (
@@ -54,6 +56,7 @@ from app.models.shipment import (
     ShipmentSerial,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.sales import (
     CustomerPaymentAllocationOut,
     CustomerPaymentCreateRequest,
@@ -79,6 +82,7 @@ from app.schemas.sales import (
     SalesLineInput,
 )
 from app.schemas.shipment import RecipientOut
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -945,6 +949,7 @@ def get_sales_invoice_detail(
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     summary = _to_invoice_summary(inv, branch_codes(db))
     summary.below_min_price = any(needs_approval(ln) for ln in inv.lines)
+    batches, returnable = _line_batches(db, inv)
     return SalesInvoiceDetailOut(
         **summary.model_dump(),
         credit_limit_approved_by=inv.credit_limit_approved_by,
@@ -988,10 +993,54 @@ def get_sales_invoice_detail(
                 cogs_unit_cost=ln.cogs_unit_cost,
                 cogs_total=ln.cogs_total,
                 serial_numbers=list(ln.serial_numbers or []),
+                tracks_batches=ln.item.tracks_batches,
+                batches=batches.get(ln.id, []),
+                batches_returnable=returnable.get(ln.id, []),
             )
             for ln in inv.lines
         ],
     )
+
+
+def returned_batches(db: Session, line_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, list[Part]]:
+    """Batches that came back on posted returns, by invoice line."""
+    out: dict[uuid.UUID, list[Part]] = {}
+    rows = db.execute(
+        select(SalesReturnLine.sales_invoice_line_id, SalesReturnLine.batches)
+        .join(SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id)
+        .where(
+            SalesReturnLine.sales_invoice_line_id.in_(set(line_ids)),
+            SalesReturnLine.batches.is_not(None),
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+        )
+    ).all()
+    for row in rows:
+        out.setdefault(row.sales_invoice_line_id, []).extend(
+            batch_service.from_json(row.batches) or []
+        )
+    return out
+
+
+def _line_batches(
+    db: Session, inv: SalesInvoice
+) -> tuple[dict[uuid.UUID, list[BatchQuantityOut]], dict[uuid.UUID, list[BatchQuantityOut]]]:
+    """Batches per line: sold (or picked, on a draft), and what can still come back."""
+    by_movement = batch_service.parts_of_movements(db, (ln.stock_movement_id for ln in inv.lines))
+    sold = {
+        ln.id: by_movement[ln.stock_movement_id]
+        for ln in inv.lines
+        if ln.stock_movement_id in by_movement
+    }
+    if not sold:
+        return batch_service.describe(
+            db, {ln.id: batch_service.from_json(ln.batch_choices) for ln in inv.lines}
+        ), {}
+    back = returned_batches(db, sold)
+    open_parts = {
+        line_id: [Part(b, q) for b, q in remaining(parts, back.get(line_id, [])).items()]
+        for line_id, parts in sold.items()
+    }
+    return batch_service.describe(db, sold), batch_service.describe(db, open_parts)
 
 
 def list_sales_invoices(
@@ -1083,9 +1132,37 @@ def _build_invoice_lines(
                 line_subtotal=l_sub,
                 line_total=l_net,
                 serial_numbers=[s.strip() for s in ln_in.serial_numbers if s.strip()],
+                batch_choices=batch_service.to_json(
+                    batch_service.chosen_parts(db, item, ln_in.batches, entered)
+                ),
             )
         )
     return lines, quantize_money(subtotal), quantize_money(disc_total), quantize_money(net_total)
+
+
+def _plan_batches(
+    db: Session, inv: SalesInvoice, location: Location
+) -> dict[uuid.UUID | int, list[Part]]:
+    """Batches of every stock line, by line number. The balances and items must be locked."""
+    if inv.shipment_id is not None:
+        if any(ln.batch_choices for ln in inv.lines):
+            raise ValidationDomainError(
+                "The goods of a shipment invoice have already left; batches cannot be chosen"
+            )
+        return {}
+    demands = []
+    for ln in inv.lines:
+        item = db.get(InventoryItem, ln.item_id)
+        assert item is not None
+        demands.append(
+            batch_service.Demand(
+                key=ln.line_no,
+                item=item,
+                quantity=ln.quantity,
+                chosen=batch_service.from_json(ln.batch_choices),
+            )
+        )
+    return batch_service.plan_out(db, location_id=location.id, demands=demands)
 
 
 def _post_sales_invoice_locked(
@@ -1186,6 +1263,7 @@ def _post_sales_invoice_locked(
             if item.item_type != ItemType.SERVICE.value:
                 lock_or_create_balance(db, item_id=item.id, location_id=loc.id)
         lock_item_costs(db, (ln.item_id for ln in inv.lines))
+    batches = _plan_batches(db, inv, loc)
 
     je_lines: list[JournalLineInput] = []
     if inv.total > Decimal("0"):
@@ -1319,6 +1397,7 @@ def _post_sales_invoice_locked(
                     reason=f"Sold via Invoice {inv.invoice_number}",
                     lock_already_held=True,
                     allow_negative=True,
+                    batches=batches.get(ln.line_no),
                 )
                 left = lock_or_create_balance(
                     db, item_id=item.id, location_id=loc.id

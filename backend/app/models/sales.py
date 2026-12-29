@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -379,6 +380,11 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
     serial_numbers: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
     )
+    # Batches the user chose, [{"batch_id", "quantity"}] in base units; NULL = the system picks
+    # them when the invoice is posted. The batches that left are in stock_batch_entries.
+    batch_choices: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     invoice: Mapped[SalesInvoice] = relationship(back_populates="lines")
     item: Mapped[InventoryItem] = relationship()
@@ -615,6 +621,10 @@ class SalesReturnLine(EnteredPrice, Base):
     cogs_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     serial_numbers: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
+    )
+    # [{"batch_id", "quantity"}] in base units, also for defective goods, which have no movement.
+    batches: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
 
     sales_return: Mapped[SalesReturn] = relationship(back_populates="lines")

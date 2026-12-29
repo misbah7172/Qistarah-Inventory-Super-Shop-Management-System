@@ -53,6 +53,9 @@ export function fromScaled(value: bigint, places: number): string {
 
 const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10_000) / 10_000;
 
+/** A calculated quantity for a field or request: 10.1 + 0.2 is 10.3, the server takes 4 decimals. */
+export const quantityText = (n: number): string => String(round4(n));
+
 export function baseQuantity(quantity: string | number, unit: LineUnit): number {
   return round4((Number(quantity) || 0) * (unit ? Number(unit.unit_factor) : 1));
 }

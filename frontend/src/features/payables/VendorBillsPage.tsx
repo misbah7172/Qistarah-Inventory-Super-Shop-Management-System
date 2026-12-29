@@ -58,6 +58,7 @@ import {
   lineFields,
   priceInUnit,
   quantityInUnit,
+  quantityText,
   typedPrice,
   type LineUnit,
 } from "@/lib/units";
@@ -103,7 +104,7 @@ function openQuantity(
   const quantity = quantityInUnit(base, unit);
   return quantity !== null && unit
     ? { quantity, unit_price: typedPrice(unitCost, entry) ?? "", unit }
-    : { quantity: String(base), unit_price: unitCost ?? "", unit: null };
+    : { quantity: quantityText(Number(base)), unit_price: unitCost ?? "", unit: null };
 }
 
 const CONTROL_SUBTYPES = new Set([

@@ -100,6 +100,22 @@ class MovementReferenceType(StrEnum):
     REVERSAL = "reversal"
 
 
+class BatchEntryType(StrEnum):
+    MOVEMENT = "movement"
+    TRACKING_ON = "tracking_on"
+    TRACKING_OFF = "tracking_off"
+    MOVE = "move"
+
+
+class BatchStatus(StrEnum):
+    """Of a batch today, by its expiry date."""
+
+    EXPIRED = "expired"
+    SOON = "soon"
+    OK = "ok"
+    NO_DATE = "no_date"
+
+
 class SerialStatus(StrEnum):
     IN_STOCK = "in_stock"
     RESERVED = "reserved"

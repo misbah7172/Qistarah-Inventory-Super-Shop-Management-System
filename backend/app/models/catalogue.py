@@ -283,6 +283,10 @@ class InventoryItem(Base):
             name="negative_stock_policy_values",
         ),
         CheckConstraint(
+            "NOT (track_batch OR track_expiry) OR (item_type = 'goods' AND NOT is_serialized)",
+            name="batch_tracking_goods_only",
+        ),
+        CheckConstraint(
             "(variant_group_id IS NULL) = (variant_attributes IS NULL)",
             name="variant_group_and_attributes",
         ),
@@ -364,6 +368,14 @@ class InventoryItem(Base):
         Numeric(7, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     is_serialized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Batch number / expiry date asked for on every receipt. Changed only by
+    # ``batch_tracking_service`` (and set when the item is created).
+    track_batch: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    track_expiry: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     is_recurring: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
@@ -410,6 +422,11 @@ class InventoryItem(Base):
     units: Mapped[list[ItemUnit]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True, order_by=ItemUnit.unit_code
     )
+
+    @property
+    def tracks_batches(self) -> bool:
+        """Every quantity of the item belongs to a batch (by number, expiry date or both)."""
+        return self.track_batch or self.track_expiry
 
     @hybrid_property
     def selling_price(self) -> Decimal | None:

@@ -218,6 +218,9 @@ class ItemCreateRequest(CatalogueRequest):
     unit_cost: Price = Decimal("0")
     selling_price: Price | None = None
     is_serialized: bool | None = None
+    # Only goods without serial numbers. Later: PUT /items/{id}/batch-tracking.
+    track_batch: bool = False
+    track_expiry: bool = False
     is_recurring: bool = False
     billing_period_months: int | None = Field(default=None, ge=1, le=120)
     attributes: dict[str, Any] = Field(default_factory=dict)
@@ -296,6 +299,9 @@ class ItemOut(BaseModel):
     # Head office only: branches cannot set their own prices for this item.
     price_locked: bool = False
     is_serialized: bool
+    # Batch number / expiry date are asked for at every receipt.
+    track_batch: bool = False
+    track_expiry: bool = False
     is_recurring: bool = False
     billing_period_months: int | None = None
     attributes: dict[str, Any]
@@ -313,6 +319,8 @@ class ItemOut(BaseModel):
 class ItemWithStockOut(ItemOut):
     total_on_hand: Decimal = Decimal("0")
     total_reserved: Decimal = Decimal("0")
+    # Past the expiry date: part of on hand, not of available.
+    total_expired: Decimal = Decimal("0")
     total_available: Decimal = Decimal("0")
     total_on_order: Decimal = Decimal("0")
     total_quarantined: Decimal = Decimal("0")

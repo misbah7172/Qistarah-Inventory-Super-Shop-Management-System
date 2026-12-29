@@ -219,6 +219,9 @@ export interface InventoryItem {
   selling_price: string | null;
   price_locked: boolean;
   is_serialized: boolean;
+  /** Batch number / expiry date are asked for at every receipt. */
+  track_batch: boolean;
+  track_expiry: boolean;
   is_recurring: boolean;
   billing_period_months: number | null;
   attributes: Record<string, string>;
@@ -263,6 +266,8 @@ export interface VariantGenerateResult {
 export interface ItemWithStock extends InventoryItem {
   total_on_hand: string;
   total_reserved: string;
+  /** Part of on hand; not in `total_available`. */
+  total_expired: string;
   total_available: string;
   total_on_order: string;
   total_quarantined: string;
@@ -334,12 +339,51 @@ export interface Balance {
   branch_id?: string | null;
   quantity_on_hand: string;
   quantity_reserved: string;
+  quantity_expired: string;
   quantity_available: string;
   quantity_quarantined: string;
   quantity_in_transit: string;
   unit_cost: string | null;
   stock_value: string | null;
   updated_at: string;
+}
+
+export type BatchStatus = "expired" | "soon" | "ok" | "no_date";
+
+/** Part of a line or movement in base units. */
+export interface BatchQuantity {
+  /** Null for a new batch of a request that is not approved yet. */
+  batch_id: string | null;
+  batch_no: string;
+  mfg_date: string | null;
+  expiry_date: string | null;
+  /** "No batch (older stock)": stock from before batches were tracked. */
+  is_placeholder: boolean;
+  quantity: string;
+}
+
+/** A batch at one location. */
+export interface BatchStock extends BatchQuantity {
+  batch_id: string;
+  days_left: number | null;
+  status: BatchStatus;
+  item_id: string;
+  item_sku: string;
+  item_name: string;
+  unit_of_measure: string;
+  location_id: string;
+  location_code: string;
+  location_name: string;
+  branch_id: string;
+  branch_code: string;
+  stock_value: string | null;
+  updated_at: string;
+}
+
+export interface BatchSummaryCounts {
+  expired: number;
+  soon: number;
+  near_expiry_days: number;
 }
 
 export interface StockMovement {
@@ -365,6 +409,7 @@ export interface StockMovement {
   performed_by: string;
   performed_by_username: string;
   created_at: string;
+  batches: BatchQuantity[];
 }
 
 export interface SystemSetting {
@@ -403,6 +448,8 @@ export interface SystemSetting {
   default_samples_account_id?: string | null;
   /** Read-only in PATCH /settings: `PUT /settings/negative-stock` changes it. */
   allow_negative_stock: boolean;
+  /** Warn this many days before the expiry date. */
+  near_expiry_days: number;
   quotation_prefix?: string;
   invoice_prefix?: string;
   customer_payment_prefix?: string;
@@ -1059,6 +1106,8 @@ export interface PurchaseOrderItemOut {
   unit_of_measure: string;
   whole_units_only: boolean;
   is_serialized: boolean;
+  track_batch: boolean;
+  track_expiry: boolean;
   quantity_ordered: string;
   quantity_received: string;
   quantity_remaining: string;
@@ -1086,6 +1135,7 @@ export interface PurchaseOrderReceiptLineOut {
   unit_cost: string | null;
   line_cost: string | null;
   entry: UnitEntry | null;
+  batches: BatchQuantity[];
 }
 
 export interface PurchaseOrderReceiptOut {
@@ -1313,6 +1363,8 @@ export interface StockAdjustmentLine {
   unit_cost_snapshot: string | null;
   line_cost_impact: string | null;
   serial_numbers: string[];
+  tracks_batches: boolean;
+  batches: BatchQuantity[];
   movement_id: string | null;
 }
 
@@ -1376,6 +1428,11 @@ export interface StockTransferLineOut {
   dispatched_serials: string[];
   received_serials: string[];
   shortfall_serials: string[];
+  tracks_batches: boolean;
+  /** Dispatched; on a draft the chosen ones (none = the system chooses). */
+  batches: BatchQuantity[];
+  /** On the way, or lost when the shortfall was closed. */
+  batches_remaining: BatchQuantity[];
   dispatch_movement_id: string | null;
 }
 
@@ -1390,6 +1447,7 @@ export interface StockTransferReceiptLineOut {
   entry: UnitEntry | null;
   unit_cost: string | null;
   received_serials: string[];
+  batches: BatchQuantity[];
   stock_movement_id: string | null;
 }
 
@@ -1657,6 +1715,7 @@ export interface PurchaseReturnLineOut {
   entry: UnitEntry | null;
   credit_target: string;
   serial_numbers: string[];
+  batches: BatchQuantity[];
 }
 
 export interface PurchaseReturnOut {
@@ -1810,6 +1869,11 @@ export interface SalesInvoiceLineOut {
   cogs_unit_cost: string | null;
   cogs_total: string | null;
   serial_numbers: string[];
+  tracks_batches: boolean;
+  /** Sold; on a draft the chosen ones (none = the system chooses). */
+  batches: BatchQuantity[];
+  /** Can still come back. */
+  batches_returnable: BatchQuantity[];
 }
 
 export interface SalesInvoiceSummary {
@@ -1910,6 +1974,7 @@ export interface SalesReturnLineOut {
   cogs_unit_cost: string | null;
   cogs_total: string | null;
   serial_numbers: string[];
+  batches: BatchQuantity[];
 }
 
 export interface SalesReturnOut {

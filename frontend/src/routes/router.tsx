@@ -15,6 +15,7 @@ import { ProtectedRoute } from "@/features/auth/useAuth";
 import { BomsPage } from "@/features/boms/BomsPage";
 import { BranchesPage } from "@/features/branches/BranchesPage";
 import { DashboardPage } from "@/features/inventory/DashboardPage";
+import { ExpiryDatesPage } from "@/features/inventory/ExpiryDatesPage";
 import { StockTransfersPage } from "@/features/inventory/StockTransfersPage";
 import { ComponentsPage } from "@/features/items/ComponentsPage";
 import { DevicesPage } from "@/features/items/DevicesPage";
@@ -121,6 +122,10 @@ export const router = createBrowserRouter([
       {
         path: "stock-adjustments",
         element: <StockAdjustmentsPage />,
+      },
+      {
+        path: "expiry-dates",
+        element: <ExpiryDatesPage />,
       },
       {
         path: "transfers",

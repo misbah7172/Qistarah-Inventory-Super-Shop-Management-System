@@ -12,6 +12,7 @@ from app.domain.enums import (
     PurchaseReturnStatus,
     VendorBillStatus,
 )
+from app.schemas.batches import BatchList, BatchQuantityOut
 from app.schemas.shipment import RecipientOut
 from app.schemas.units import UnitPriceIn, UnitPriceOut, check_one_form
 from app.schemas.vendor_advances import VendorAdvanceApplicationOut
@@ -34,7 +35,7 @@ class VendorBillLineInput(BaseModel):
     account_id: uuid.UUID | None = None
     description: str | None = Field(default=None, max_length=500)
     # Either both per base unit, or ``entry`` (a pack unit as typed).
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
     entry: UnitPriceIn | None = None
 
@@ -299,11 +300,12 @@ class ExpenseOut(BaseModel):
 class PurchaseReturnLineInput(BaseModel):
     item_id: uuid.UUID
     po_receipt_line_id: uuid.UUID | None = None
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     # Leave the price out to credit what was billed; send one only when the user typed it.
     return_unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
     entry: UnitPriceIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "PurchaseReturnLineInput":
@@ -343,6 +345,7 @@ class PurchaseReturnLineOut(BaseModel):
     entry: UnitPriceOut | None = None
     credit_target: str
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class PurchaseReturnOut(BaseModel):

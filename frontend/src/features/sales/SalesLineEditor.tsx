@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { ItemQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
+import { StockBatchChooser } from "@/components/common/BatchPicker";
 import { UnitPicker } from "@/components/common/UnitPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { StockWarning, useStockProblems } from "@/features/sales/StockWarning";
+import { chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import {
   addScan,
@@ -58,6 +60,8 @@ export interface SalesDraftLine {
   unit: LineUnit;
   discount_percent: string;
   serials_csv: string;
+  /** Null: the system takes the earliest expiry. */
+  batches: ChosenBatches;
   /** From a scale label: always its own line. */
   isLabel?: boolean;
 }
@@ -95,6 +99,7 @@ export function newSalesLine(key: string, item: SaleItem | undefined): SalesDraf
     ...saleUnitAndPrice(item),
     discount_percent: "0",
     serials_csv: "",
+    batches: null,
   };
 }
 
@@ -109,10 +114,15 @@ export function savedSalesLine(ln: QuotationLineOut): SalesDraftLine {
     unit: entryUnit(ln.entry),
     discount_percent: ln.discount_percent,
     serials_csv: "",
+    batches: null,
   };
 }
 
-/** Request body of a line, without serial numbers. */
+export function hasBatchProblem(lines: SalesDraftLine[]): boolean {
+  return lines.some((ln) => chosenProblem(ln.batches, ln.quantity) !== null);
+}
+
+/** Request body of a line, without serial numbers and batches. */
 export function salesLineBody(ln: SalesDraftLine): Record<string, unknown> {
   return {
     item_id: ln.item_id,
@@ -347,6 +357,7 @@ export function SalesLineEditor({
                         item_id: v,
                         description: picked ? `${picked.sku} - ${picked.name}` : ln.description,
                         ...saleUnitAndPrice(picked),
+                        batches: null,
                       });
                     }}
                   >
@@ -369,6 +380,18 @@ export function SalesLineEditor({
                     onChange={(e) => updateLine(idx, { description: e.target.value })}
                   />
                   <StockWarning problem={stockProblems.get(ln.item_id)} />
+                  {stockLocationId !== undefined && selectedItem && tracksBatches(selectedItem) && (
+                    <StockBatchChooser
+                      itemId={selectedItem.id}
+                      locationId={stockLocationId}
+                      expired="hide"
+                      chosen={ln.batches}
+                      onChange={(batches) => updateLine(idx, { batches })}
+                      quantity={ln.quantity}
+                      unit={ln.unit}
+                      baseUnit={selectedItem.unit_of_measure}
+                    />
+                  )}
                   {showSerials && selectedItem?.is_serialized && (
                     <div className="flex items-center gap-2">
                       <Badge variant="outline" className="shrink-0 text-[10px]">
@@ -424,6 +447,7 @@ export function SalesLineEditor({
                     onChange={(unit) =>
                       updateLine(idx, {
                         unit,
+                        batches: null,
                         unit_price: typed ? priceInUnit(ln.unit_price, ln.unit, unit) : null,
                       })
                     }

@@ -12,5 +12,6 @@ DECREASE_ONLY_REASONS: frozenset[str] = frozenset(
 )
 
 # Item types a sale may take below zero. The inherited assembly types never: their stock goes
-# into other items at its cost. (Batch and expiry items will join the refused ones.)
+# into other items at its cost. (Items with batches or expiry dates never
+# go below zero either: ``inventory_service.may_go_negative``.)
 NEGATIVE_STOCK_TYPES: frozenset[str] = frozenset({ItemType.GOODS.value})

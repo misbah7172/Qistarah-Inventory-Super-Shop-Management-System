@@ -15,11 +15,12 @@ from collections.abc import Callable
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.core.database import get_db
+from app.domain.enums import BatchStatus
 from app.models.auth import User
 from app.reports.inventory_reports import (
     dict_rows_to_csv,
@@ -46,6 +47,7 @@ from app.reports.shipment_reports import (
 )
 from app.reports.stock_rules_reports import (
     report_adjustments_by_reason,
+    report_batch_expiry,
     report_cost_settlements,
     report_low_stock,
     report_negative_stock,
@@ -160,6 +162,26 @@ def low_stock_endpoint(
     return _format_or_csv(
         report_low_stock(db, scope=scope),
         filename="low_stock.csv",
+        as_csv=(export == "csv"),
+        db=db,
+        scope=scope,
+        response=response,
+        user=_user,
+    )
+
+
+@router.get("/batch-expiry")
+def batch_expiry_endpoint(
+    response: Response,
+    status: list[BatchStatus] = Query(default=[], max_length=4),  # noqa: B008
+    export: str | None = None,
+    _user: User = Depends(require_permission("reports:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> Any:
+    return _format_or_csv(
+        report_batch_expiry(db, scope=scope, statuses=status),
+        filename="batch_expiry.csv",
         as_csv=(export == "csv"),
         db=db,
         scope=scope,

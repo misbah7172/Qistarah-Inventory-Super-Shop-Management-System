@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     ValidationDomainError,
 )
+from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AttachmentEntityType,
@@ -49,6 +50,7 @@ from app.models.purchasing import (
 )
 from app.models.shipment import Recipient
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.payables import (
     ExpenseCreateRequest,
     ExpenseLineOut,
@@ -60,6 +62,7 @@ from app.schemas.payables import (
     PurchaseReturnOut,
     PurchaseReturnReverseRequest,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -660,7 +663,10 @@ def update_expense(
 
 
 def _to_return_out(
-    ret: PurchaseReturn, users: dict[uuid.UUID, str], codes: dict[uuid.UUID, str]
+    ret: PurchaseReturn,
+    users: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
+    batches: dict[uuid.UUID, list[BatchQuantityOut]],
 ) -> PurchaseReturnOut:
     return PurchaseReturnOut(
         id=ret.id,
@@ -705,6 +711,7 @@ def _to_return_out(
                 entry=price_out(ln),
                 credit_target=ln.credit_target,
                 serial_numbers=list(ln.serial_numbers or []),
+                batches=batches.get(ln.stock_movement_id, []),
             )
             for ln in ret.lines
         ],
@@ -741,7 +748,8 @@ def get_purchase_return(
     if ret is None:
         raise NotFoundError("Purchase return not found")
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
-    return _to_return_out(ret, users, branch_codes(db))
+    batches = batch_service.describe_movements(db, (ln.stock_movement_id for ln in ret.lines))
+    return _to_return_out(ret, users, branch_codes(db), batches)
 
 
 def list_purchase_returns(
@@ -764,7 +772,10 @@ def list_purchase_returns(
     rows = db.scalars(stmt).all()
     users = {u.id: u.username for u in db.scalars(select(User)).all()}
     codes = branch_codes(db)
-    return [_to_return_out(r, users, codes) for r in rows]
+    batches = batch_service.describe_movements(
+        db, (ln.stock_movement_id for r in rows for ln in r.lines)
+    )
+    return [_to_return_out(r, users, codes, batches) for r in rows]
 
 
 def _bill_line_item_id(db: Session, bl: VendorBillLine) -> uuid.UUID | None:
@@ -872,10 +883,66 @@ def _choose_bill_line(
     )
 
 
+def _receipt_batches(
+    db: Session, rl: PurchaseOrderReceiptLine, pending: list[PurchaseReturnLine]
+) -> tuple[dict[uuid.UUID, Decimal] | None, set[uuid.UUID]]:
+    """What can still go back of each batch of a receipt line, and which of these batches got
+    goods of the line later, by "Move between batches". None = any batch: the receipt is older
+    than the batch tracking, or tracking was off in between."""
+    if rl.stock_movement_id is None:
+        return None, set()
+    received = batch_service.parts_of_movements(db, [rl.stock_movement_id])
+    movement = db.get(StockMovement, rl.stock_movement_id)
+    if not received or movement is None or batch_service.restarted_since(db, movement):
+        return None, set()
+    earlier = [
+        *db.scalars(
+            select(PurchaseReturnLine.stock_movement_id)
+            .join(PurchaseReturn, PurchaseReturn.id == PurchaseReturnLine.purchase_return_id)
+            .where(
+                PurchaseReturnLine.po_receipt_line_id == rl.id,
+                PurchaseReturn.status != PurchaseReturnStatus.REVERSED.value,
+            )
+        ),
+        *(ln.stock_movement_id for ln in pending if ln.po_receipt_line_id == rl.id),
+    ]
+    back = batch_service.parts_of_movements(db, earlier)
+    held, gained = batch_service.follow_moves(
+        db,
+        rl.item,
+        {part.batch_id: part.quantity for part in received[rl.stock_movement_id]},
+        since=movement.created_at,
+        branch_id=movement.branch_id,
+    )
+    limits = remaining(
+        (Part(batch_id, quantity) for batch_id, quantity in held.items()),
+        (part for parts in back.values() for part in parts),
+    )
+    return limits, gained
+
+
 def _infer_receipt_line(
-    db: Session, po: PurchaseOrder, *, item: InventoryItem, quantity: Decimal
+    db: Session,
+    po: PurchaseOrder,
+    *,
+    item: InventoryItem,
+    quantity: Decimal,
+    chosen: list[Part] | None,
+    location_id: uuid.UUID,
+    pending: list[PurchaseReturnLine],
 ) -> uuid.UUID | None:
-    """Pick the oldest receipt line of ``po`` for ``item`` that can absorb the return."""
+    """Pick the oldest receipt line of ``po`` for ``item`` that can absorb the return; for goods
+    in batches the oldest one whose batches fit, if there is one. When the user chose a batch
+    that several fit because goods were moved into it, nobody knows whose price applies: then the
+    user says. Without a choice the oldest one gives back its own share."""
+    first: uuid.UUID | None = None
+    fitting: list[uuid.UUID] = []
+    unclear = False
+    here = (
+        batch_service.batch_stock(db, location_id, [item.id]).get(item.id, {})
+        if item.tracks_batches
+        else {}
+    )
     for rl in db.scalars(
         select(PurchaseOrderReceiptLine)
         .join(PurchaseOrderReceipt, PurchaseOrderReceipt.id == PurchaseOrderReceiptLine.receipt_id)
@@ -885,9 +952,28 @@ def _infer_receipt_line(
         )
         .order_by(PurchaseOrderReceipt.receipt_date.asc(), PurchaseOrderReceipt.created_at.asc())
     ).all():
-        if rl.quantity_received - rl.quantity_returned - rl.quantity_billed >= quantity:
+        if rl.quantity_received - rl.quantity_returned - rl.quantity_billed < quantity:
+            continue
+        if not item.tracks_batches:
             return rl.id
-    return None
+        limits, gained = _receipt_batches(db, rl, pending)
+        if limits is None:
+            fits = True
+        elif chosen is not None:
+            fits = all(p.quantity <= limits.get(p.batch_id, Decimal("0")) for p in chosen)
+        else:
+            left = (min(q, here[b].quantity) for b, q in limits.items() if b in here)
+            fits = sum(left, Decimal("0")) >= quantity
+        if fits:
+            fitting.append(rl.id)
+            unclear = unclear or any(p.batch_id in gained for p in chosen or ())
+        first = first or rl.id
+    if unclear and len(fitting) > 1:
+        raise ValidationDomainError(
+            f"Goods of '{item.sku}' were moved between batches, so they can be from several "
+            f"receipts of {po.po_number}. Choose the delivery (receipt line) they came with"
+        )
+    return fitting[0] if fitting else first
 
 
 def create_purchase_return(
@@ -999,7 +1085,10 @@ def create_purchase_return(
 
     can_price_ap = actor_role is None or has_permission(actor_role, "payables:post")
 
-    for idx, ln_in in enumerate(payload.lines, start=1):
+    # Lines with chosen batches first, so that an automatic line cannot take their batch.
+    for idx, ln_in in sorted(
+        enumerate(payload.lines, start=1), key=lambda numbered: numbered[1].batches is None
+    ):
         item = items_by_id[ln_in.item_id]
 
         rl_id = ln_in.po_receipt_line_id
@@ -1025,6 +1114,7 @@ def create_purchase_return(
             db, item, quantity=ln_in.quantity, entry=ln_in.entry, sources=sources
         )
         quantity = entered.quantity
+        chosen = batch_service.chosen_parts(db, item, ln_in.batches, entered)
         returned_before = Decimal("0")
         earlier: list[ReturnedPart] = []
         if bill is not None:
@@ -1032,7 +1122,15 @@ def create_purchase_return(
                 db, bill, candidates, item=item, quantity=quantity, pending=ret_lines
             )
         if bill is None and rl_id is None and po is not None:
-            rl_id = _infer_receipt_line(db, po, item=item, quantity=quantity)
+            rl_id = _infer_receipt_line(
+                db,
+                po,
+                item=item,
+                quantity=quantity,
+                chosen=chosen,
+                location_id=loc.id,
+                pending=ret_lines,
+            )
 
         rl: PurchaseOrderReceiptLine | None = None
         po_item: PurchaseOrderItem | None = None
@@ -1183,6 +1281,24 @@ def create_purchase_return(
             requested_serials=ln_in.serial_numbers,
         )
         serial_strs = [su.serial_number for su in picked_serials]
+        batches = batch_service.plan_out(
+            db,
+            location_id=loc.id,
+            demands=[
+                batch_service.Demand(
+                    key=idx,
+                    item=item,
+                    quantity=quantity,
+                    chosen=chosen,
+                    expired=batch_service.Expired.ALSO,
+                    limits=(
+                        _receipt_batches(db, rl, ret_lines)[0]
+                        if rl is not None and item.tracks_batches
+                        else None
+                    ),
+                )
+            ],
+        ).get(idx)
 
         movement = apply_stock_movement(
             db,
@@ -1198,6 +1314,7 @@ def create_purchase_return(
             total_cost=inv_val,
             reason=payload.reason.strip(),
             lock_already_held=True,
+            batches=batches,
         )
         db.flush()
         created_movements.append(movement)

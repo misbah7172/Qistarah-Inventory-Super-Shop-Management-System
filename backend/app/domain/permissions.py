@@ -71,6 +71,14 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("stock:reverse", "Reverse stock movements", sensitive=True),
     _p("stock:count", "Count stock", "স্টক গণনা"),
     _p("stock:count_approve", "Approve stock counts", sensitive=True),
+    _p("stock:batches", "Move goods between batches", "ব্যাচ বদল", sensitive=True),
+    # Owner decision: owner_admin and super_admin only. A later date makes expired goods sellable.
+    _p(
+        "stock:batch_correct",
+        "Correct batch numbers and dates",
+        "ব্যাচ সংশোধন",
+        sensitive=True,
+    ),
     _p("stock:negative_allow", "Allow negative stock", sensitive=True),
     _p("opening:import", "Import opening balances", sensitive=True),
     # Manufacturing (hidden module)
@@ -251,6 +259,7 @@ _BRANCH_MANAGER = frozenset(
         "stock:transfer",
         "stock:transfer_shortfall",
         "stock:adjust_request",
+        "stock:batches",  # phase 37: move quantity between batches of their own branch
         "movements:read",
         "boms:read",
         "boms:write",

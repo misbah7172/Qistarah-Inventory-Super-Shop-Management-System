@@ -30,6 +30,7 @@ from app.domain.enums import (
 )
 from app.domain.pricing import business_today
 from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, StockBatchEntry
 from app.models.bom import BomHeader, BomLine, FactoryModuleComposition
 from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, ItemUnit
@@ -901,6 +902,36 @@ def assert_can_be_whole(db: Session, item: InventoryItem) -> None:
     ):
         raise ConflictError(
             f"'{item.sku}' has stock that is not a whole number; adjust the stock first"
+        )
+    # 0.5 + 0.5 is a whole total. Goods on the way count too: they arrive in the same batches.
+    on_the_way = (
+        select(StockTransferLine.dispatch_movement_id)
+        .join(StockTransfer, StockTransfer.id == StockTransferLine.transfer_id)
+        .where(
+            StockTransferLine.item_id == item.id,
+            StockTransfer.status.in_(
+                [
+                    StockTransferStatus.IN_TRANSIT.value,
+                    StockTransferStatus.PARTIALLY_RECEIVED.value,
+                ]
+            ),
+        )
+    )
+    if db.scalar(
+        select(BatchBalance.batch_id)
+        .where(BatchBalance.item_id == item.id, BatchBalance.quantity % 1 != 0)
+        .limit(1)
+    ) or db.scalar(
+        select(StockBatchEntry.id)
+        .where(
+            StockBatchEntry.stock_movement_id.in_(on_the_way),
+            StockBatchEntry.quantity_delta % 1 != 0,
+        )
+        .limit(1)
+    ):
+        raise ConflictError(
+            f"'{item.sku}' has a batch that is not a whole number; move stock between its "
+            "batches first"
         )
     branch = db.scalar(
         select(Branch.code)

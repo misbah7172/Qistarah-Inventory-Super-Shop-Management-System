@@ -1,7 +1,7 @@
 """Transactional inventory ledger, balance projection, and reconciliation service."""
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -24,8 +24,10 @@ from app.domain.barcodes import (
     scale_formats,
     scan_key,
 )
+from app.domain.batches import Part
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
+    BatchEntryType,
     ItemType,
     JournalSourceType,
     JournalStatus,
@@ -34,26 +36,30 @@ from app.domain.enums import (
     NegativeStockPolicy,
     SerialStatus,
 )
-from app.domain.permissions import has_permission
+from app.domain.permissions import PermissionHolder, has_permission
 from app.domain.stock_rules import NEGATIVE_STOCK_TYPES
 from app.models.accounting import Account, JournalEntry
 from app.models.auth import User
 from app.models.barcode import Barcode
+from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.settings import SystemSetting
 from app.models.stock_rules import StockCostSettlement
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchIn, BatchQuantityOut
 from app.schemas.inventory import (
     AdjustStockRequest,
     BalanceOut,
+    BatchDiscrepancy,
     ReceiveStockRequest,
     ReconciliationDiscrepancy,
     ReconciliationResponse,
     StockMovementOut,
     TransferStockRequest,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
@@ -66,6 +72,7 @@ from app.services.branch_guard import (
     default_location_for_branch,
     location_branch_id,
 )
+from app.services.expired_stock import expired_stmt
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 
@@ -281,8 +288,12 @@ def validate_quantity_for_item(item: InventoryItem, quantity: Decimal) -> None:
 
 def may_go_negative(item: InventoryItem) -> bool:
     """Items whose stock may ever go below zero, whatever the settings say. A serial number is
-    a real unit that must be there."""
-    return item.item_type in NEGATIVE_STOCK_TYPES and not item.is_serialized
+    a real unit that must be there, and so is a batch."""
+    return (
+        item.item_type in NEGATIVE_STOCK_TYPES
+        and not item.is_serialized
+        and not item.tracks_batches
+    )
 
 
 def policy_allows(item_policy: str, company_allows: bool) -> bool:
@@ -660,6 +671,7 @@ def apply_stock_movement(
     allow_negative: bool = False,
     settlement_lines: list[JournalLineInput] | None = None,
     settlement_in_journal: Decimal = Decimal("0"),
+    batches: Sequence[Part] | None = None,
 ) -> StockMovement:
     """Append a ledger movement and update balance within the caller's DB transaction.
 
@@ -676,6 +688,10 @@ def apply_stock_movement(
     the cost they have now, and the difference to the value in the journal goes the same way.
     ``settlement_in_journal``: the part of it the caller's journal already has, because it mirrors
     the lines of the original.
+
+    ``batches``: for an item that tracks batches or expiry dates, the batches the document planned
+    (``batch_service.plan_out`` / ``arrivals``, after the locks). Without them a reversal takes the
+    batches of the original, goods out follow the automatic order, and goods in are refused.
     """
     if quantity_delta == Decimal("0"):
         raise ValidationDomainError("Movement delta cannot be zero")
@@ -692,6 +708,9 @@ def apply_stock_movement(
     )
     if balance is None:
         balance = lock_or_create_balance(db, item_id=item.id, location_id=location_id)
+    if item.item_type == ItemType.GOODS.value:
+        # The flags as they are now: tracking may have been switched on since the item was read.
+        lock_item_costs(db, [item.id])
 
     old_on_hand = balance.quantity_on_hand
     new_on_hand = old_on_hand + quantity_delta
@@ -708,6 +727,18 @@ def apply_stock_movement(
                 f"requested deduction {abs(quantity_delta)}",
                 code="insufficient_stock",
             )
+
+    parts = batch_service.parts_for_movement(
+        db,
+        item=item,
+        location_id=location_id,
+        quantity_delta=quantity_delta,
+        movement_type=movement_type,
+        reference_type=reference_type,
+        reversed_movement_id=reversed_movement_id,
+        batches=batches,
+        actor_id=performed_by,
+    )
 
     fallback_cost = (
         balance.unit_cost
@@ -778,6 +809,17 @@ def apply_stock_movement(
     )
     db.add(movement)
     db.flush()
+    batch_service.write_entries(
+        db,
+        item=item,
+        location_id=location_id,
+        branch_id=movement.branch_id,
+        parts=parts,
+        sign=1 if quantity_delta > Decimal("0") else -1,
+        entry_type=BatchEntryType.MOVEMENT,
+        actor_id=performed_by,
+        stock_movement_id=movement.id,
+    )
     settled = min(quantity_delta, -old_on_hand) if quantity_delta > 0 else -quantity_delta
     if settlement != Decimal("0"):
         db.add(
@@ -878,9 +920,17 @@ def _resolve_active_item_and_location(
 
 
 def receive_stock(
-    db: Session, payload: ReceiveStockRequest, *, actor_id: uuid.UUID, scope: BranchScope
+    db: Session,
+    payload: ReceiveStockRequest,
+    *,
+    actor_id: uuid.UUID,
+    scope: BranchScope,
+    actor_role: PermissionHolder | None = None,
 ) -> StockMovementOut:
-    """Record incoming stock (opening balance, purchase receipt, or return to stock)."""
+    """Record incoming stock (opening balance, purchase receipt, or return to stock).
+
+    Goods in batches need ``stock:batches`` too, because nothing else says which batch came:
+    there is no order, bill or approval. ``actor_role=None``: a call of the system itself."""
     allowed_receive_types = {
         MovementType.OPENING_BALANCE,
         MovementType.PURCHASE_RECEIVE,
@@ -917,6 +967,25 @@ def receive_stock(
             f"Stock of '{item.sku}' is below zero; receive it on a purchase order or correct it "
             "with a stock adjustment"
         )
+    lock_item_costs(db, [item.id])
+    if (
+        item.tracks_batches
+        and actor_role is not None
+        and not has_permission(actor_role, "stock:batches")
+    ):
+        raise ForbiddenError(
+            f"'{item.sku}' tracks batches or expiry dates. Receive it against a purchase order, "
+            "or ask a manager"
+        )
+    batches = batch_service.arrivals(
+        db,
+        item,
+        payload.batches,
+        batch_service.BaseLine(payload.quantity),
+        actor_id=actor_id,
+        # Expired goods can be counted in at the start, to be written off properly.
+        allow_expired=payload.movement_type == MovementType.OPENING_BALANCE,
+    )
     eff_unit_cost = (
         quantize_cost(payload.unit_cost)
         if payload.unit_cost is not None
@@ -945,6 +1014,7 @@ def receive_stock(
         unit_cost=eff_unit_cost,
         total_cost=quantize_cost(payload.quantity * eff_unit_cost),
         lock_already_held=True,
+        batches=batches,
     )
     db.flush()
     create_received_serial_units(
@@ -1005,6 +1075,7 @@ def post_adjustment_line_with_serials(
     scanned_barcode: str | None = None,
     lock_already_held: bool = False,
     settlement_lines: list[JournalLineInput] | None = None,
+    batches: Sequence[Part] | None = None,
 ) -> tuple[StockMovement, list[str]]:
     """Apply an adjustment movement and return (movement, affected_serial_numbers)."""
     ensure_stock_tracked_item(item, "stock adjustment")
@@ -1079,6 +1150,7 @@ def post_adjustment_line_with_serials(
         reason=reason,
         lock_already_held=True,
         settlement_lines=settlement_lines,
+        batches=batches,
     )
     db.flush()
     recorded_serial_numbers: list[str] = []
@@ -1108,6 +1180,26 @@ def post_adjustment_line_with_serials(
     return movement, recorded_serial_numbers
 
 
+def _planned_decrease(
+    db: Session,
+    item: InventoryItem,
+    location_id: uuid.UUID,
+    batches: list[BatchIn] | None,
+    line: batch_service.BaseLine,
+) -> list[Part] | None:
+    chosen = batch_service.chosen_parts(db, item, batches, line)
+    if chosen is None:
+        return None  # the automatic order
+    demand = batch_service.Demand(
+        key=0,
+        item=item,
+        quantity=line.quantity,
+        chosen=chosen,
+        expired=batch_service.Expired.ALSO,
+    )
+    return batch_service.plan_out(db, location_id=location_id, demands=[demand])[0]
+
+
 def adjust_stock(
     db: Session, payload: AdjustStockRequest, *, actor_id: uuid.UUID, scope: BranchScope
 ) -> StockMovementOut:
@@ -1134,6 +1226,17 @@ def adjust_stock(
             "Default Inventory Adjustment & Shrinkage account not configured"
         )
 
+    # Balance before item, as everywhere; the batches are read and made under both locks.
+    lock_or_create_balance(db, item_id=item.id, location_id=location.id)
+    lock_item_costs(db, [item.id])
+    line = batch_service.BaseLine(payload.quantity)
+    batches = (
+        batch_service.arrivals(
+            db, item, payload.batches, line, actor_id=actor_id, allow_expired=True
+        )
+        if payload.direction == "increase"
+        else _planned_decrease(db, item, location.id, payload.batches, line)
+    )
     settlement_lines: list[JournalLineInput] = []
     movement, _serials = post_adjustment_line_with_serials(
         db,
@@ -1146,6 +1249,7 @@ def adjust_stock(
         actor_id=actor_id,
         scanned_barcode=payload.scanned_barcode,
         settlement_lines=settlement_lines,
+        batches=batches,
     )
     amt = quantize_money(abs(movement.total_cost or Decimal("0")))
     if amt > Decimal("0") and offset_acc_id is not None:
@@ -1268,6 +1372,21 @@ def transfer_stock(
     ordered_loc_ids = sorted([source_loc.id, dest_loc.id])
     for loc_id in ordered_loc_ids:
         lock_or_create_balance(db, item_id=item.id, location_id=loc_id)
+    lock_item_costs(db, [item.id])
+    line = batch_service.BaseLine(payload.quantity)
+    plan = batch_service.plan_out(
+        db,
+        location_id=source_loc.id,
+        demands=[
+            batch_service.Demand(
+                key=0,
+                item=item,
+                quantity=payload.quantity,
+                chosen=batch_service.chosen_parts(db, item, payload.batches, line),
+                expired=batch_service.Expired.CHOSEN,
+            )
+        ],
+    ).get(0)
 
     moved_serials = pick_in_stock_serials_for_location(
         db,
@@ -1294,6 +1413,7 @@ def transfer_stock(
         total_cost=quantize_cost(-payload.quantity * src_unit_cost),
         reason=payload.reason,
         lock_already_held=True,
+        batches=plan,
     )
     update_weighted_average_cost(
         db,
@@ -1317,6 +1437,7 @@ def transfer_stock(
         total_cost=quantize_cost(payload.quantity * src_unit_cost),
         reason=payload.reason,
         lock_already_held=True,
+        batches=plan,
     )
     for su in moved_serials:
         su.current_location_id = dest_loc.id
@@ -1584,6 +1705,7 @@ def delete_movement(
             "Cannot delete this movement because that stock has already been used or reserved."
         )
 
+    lock_item_costs(db, [movement.item_id])
     del_item = db.get(InventoryItem, movement.item_id)
     if (
         del_item is not None
@@ -1667,6 +1789,7 @@ def delete_movement(
 
     bal.quantity_on_hand = new_on_hand
     if del_item is not None:
+        batch_service.undo_deleted_movement(db, del_item, movement)
         sync_item_blended_unit_cost(db, del_item)
     delta_str = str(movement.quantity_delta)
     item_id_str = str(movement.item_id)
@@ -1705,6 +1828,18 @@ def list_item_balances(
         stmt = stmt.where(InventoryBalance.location_id == location_id)
 
     rows = db.execute(stmt).all()
+    tracked = {item.id for _bal, item, _loc in rows if item.tracks_batches}
+    expired: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
+    if tracked:
+        expired_rows = db.execute(
+            expired_stmt(
+                BatchBalance.item_id,
+                BatchBalance.location_id,
+                location_id=location_id,
+                item_ids=tracked,
+            )
+        )
+        expired = {(r.item_id, r.location_id): r.quantity for r in expired_rows}
     return [
         BalanceOut(
             item_id=item.id,
@@ -1718,7 +1853,8 @@ def list_item_balances(
             branch_id=loc.branch_id,
             quantity_on_hand=bal.quantity_on_hand,
             quantity_reserved=bal.quantity_reserved,
-            quantity_available=bal.quantity_on_hand - bal.quantity_reserved,
+            quantity_expired=quantity_expired,
+            quantity_available=bal.quantity_on_hand - bal.quantity_reserved - quantity_expired,
             quantity_quarantined=bal.quantity_quarantined,
             quantity_in_transit=bal.quantity_in_transit,
             unit_cost=bal.unit_cost,
@@ -1726,6 +1862,7 @@ def list_item_balances(
             updated_at=bal.updated_at,
         )
         for bal, item, loc in rows
+        for quantity_expired in [expired.get((item.id, loc.id), Decimal("0"))]
     ]
 
 
@@ -1737,6 +1874,7 @@ def list_movements(
     movement_type: str | None = None,
     performed_by: uuid.UUID | None = None,
     reference_id: str | None = None,
+    batch_id: uuid.UUID | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = 1,
@@ -1757,6 +1895,15 @@ def list_movements(
         filters.append(StockMovement.performed_by == performed_by)
     if reference_id and reference_id.strip():
         filters.append(StockMovement.reference_id.ilike(f"%{reference_id.strip()}%"))
+    if batch_id is not None:
+        filters.append(
+            StockMovement.id.in_(
+                select(StockBatchEntry.stock_movement_id).where(
+                    StockBatchEntry.batch_id == batch_id,
+                    StockBatchEntry.stock_movement_id.is_not(None),
+                )
+            )
+        )
     if date_from is not None:
         filters.append(StockMovement.created_at >= date_from)
     if date_to is not None:
@@ -1784,7 +1931,11 @@ def list_movements(
         .limit(page_size)
     ).all()
 
-    return [_row_to_movement_out(m, item, loc, user) for m, item, loc, user in rows], total
+    batches = batch_service.describe_movements(db, (row[0].id for row in rows))
+    return [
+        _row_to_movement_out(m, item, loc, user, batches.get(m.id))
+        for m, item, loc, user in rows
+    ], total
 
 
 def reconcile_balances(
@@ -1843,11 +1994,118 @@ def reconcile_balances(
                 )
             )
 
+    batch_discrepancies = _check_batches(db, scope, balance_map, items_by_id, locs_by_id)
     return ReconciliationResponse(
-        is_reconciled=len(discrepancies) == 0,
+        is_reconciled=not discrepancies and not batch_discrepancies,
         checked_pairs=len(all_keys),
         discrepancies=discrepancies,
+        batch_discrepancies=batch_discrepancies,
     )
+
+
+def _check_batches(
+    db: Session,
+    scope: BranchScope | None,
+    on_hand: dict[tuple[uuid.UUID, uuid.UUID], Decimal],
+    items: dict[uuid.UUID, InventoryItem],
+    locations: dict[uuid.UUID, Location],
+) -> list[BatchDiscrepancy]:
+    """The batches of a tracked item add up to on hand (of another item: to nothing), every batch
+    quantity is the sum of its entries, and the batches of a movement add up to the movement."""
+    out: list[BatchDiscrepancy] = []
+    zero = Decimal("0")
+
+    def add(
+        check: str,
+        item_id: uuid.UUID,
+        location_id: uuid.UUID,
+        expected: Decimal,
+        actual: Decimal,
+        *,
+        batch_id: uuid.UUID | None = None,
+        movement_id: uuid.UUID | None = None,
+    ) -> None:
+        location = locations.get(location_id)
+        if expected == actual or location is None:
+            return
+        if scope is not None and not scope.is_visible(location.branch_id):
+            return
+        out.append(
+            BatchDiscrepancy(
+                check=check,
+                item_id=item_id,
+                item_sku=items[item_id].sku if item_id in items else "UNKNOWN",
+                location_id=location_id,
+                location_code=location.code,
+                batch_no=(
+                    db.scalar(select(ItemBatch.batch_no).where(ItemBatch.id == batch_id))
+                    if batch_id is not None
+                    else None
+                ),
+                movement_id=movement_id,
+                expected=expected,
+                actual=actual,
+            )
+        )
+
+    in_batches: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
+        (r[0], r[1]): r[2]
+        for r in db.execute(
+            select(
+                BatchBalance.item_id, BatchBalance.location_id, func.sum(BatchBalance.quantity)
+            ).group_by(BatchBalance.item_id, BatchBalance.location_id)
+        )
+    }
+    tracked = {i.id for i in items.values() if i.tracks_batches}
+    pairs = set(in_batches) | {key for key in on_hand if key[0] in tracked}
+    for item_id, location_id in sorted(pairs, key=str):
+        key = (item_id, location_id)
+        expected = on_hand.get(key, zero) if item_id in tracked else zero
+        add("balance", item_id, location_id, expected, in_batches.get(key, zero))
+
+    entries = (
+        select(
+            StockBatchEntry.batch_id,
+            StockBatchEntry.location_id,
+            StockBatchEntry.item_id,
+            func.sum(StockBatchEntry.quantity_delta).label("quantity"),
+        )
+        .group_by(StockBatchEntry.batch_id, StockBatchEntry.location_id, StockBatchEntry.item_id)
+        .subquery()
+    )
+    for r in db.execute(
+        select(
+            func.coalesce(BatchBalance.item_id, entries.c.item_id).label("item_id"),
+            func.coalesce(BatchBalance.location_id, entries.c.location_id).label("location_id"),
+            func.coalesce(BatchBalance.batch_id, entries.c.batch_id).label("batch_id"),
+            func.coalesce(entries.c.quantity, 0).label("expected"),
+            func.coalesce(BatchBalance.quantity, 0).label("actual"),
+        )
+        .select_from(BatchBalance)
+        .join(
+            entries,
+            and_(
+                entries.c.batch_id == BatchBalance.batch_id,
+                entries.c.location_id == BatchBalance.location_id,
+            ),
+            full=True,
+        )
+        .where(
+            func.coalesce(entries.c.quantity, 0) != func.coalesce(BatchBalance.quantity, 0)
+        )
+    ):
+        add("entries", r.item_id, r.location_id, r.expected, r.actual, batch_id=r.batch_id)
+
+    parts = func.sum(StockBatchEntry.quantity_delta)
+    for r in db.execute(
+        select(StockMovement.id, StockMovement.item_id, StockMovement.location_id,
+               StockMovement.quantity_delta, parts.label("parts"))
+        .join(StockBatchEntry, StockBatchEntry.stock_movement_id == StockMovement.id)
+        .group_by(StockMovement.id)
+        .having(parts != StockMovement.quantity_delta)
+    ):
+        add("movement", r.item_id, r.location_id, r.quantity_delta, r.parts, movement_id=r.id)
+    return out
 
 
 def _load_movement_out(db: Session, movement_id: uuid.UUID) -> StockMovementOut:
@@ -1858,11 +2116,17 @@ def _load_movement_out(db: Session, movement_id: uuid.UUID) -> StockMovementOut:
         .join(User, StockMovement.performed_by == User.id)
         .where(StockMovement.id == movement_id)
     ).one()
-    return _row_to_movement_out(*row)
+    m, item, loc, user = row
+    batches = batch_service.describe_movements(db, [m.id])
+    return _row_to_movement_out(m, item, loc, user, batches.get(m.id))
 
 
 def _row_to_movement_out(
-    m: StockMovement, item: InventoryItem, loc: Location, user: User
+    m: StockMovement,
+    item: InventoryItem,
+    loc: Location,
+    user: User,
+    batches: list[BatchQuantityOut] | None,
 ) -> StockMovementOut:
     return StockMovementOut(
         id=m.id,
@@ -1887,4 +2151,5 @@ def _row_to_movement_out(
         performed_by=m.performed_by,
         performed_by_username=user.username,
         created_at=m.created_at,
+        batches=batches or [],
     )

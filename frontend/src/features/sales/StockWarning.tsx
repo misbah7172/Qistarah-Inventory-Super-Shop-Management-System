@@ -53,6 +53,7 @@ export function useStockProblems(
     if (!balance && !locationId && balances.length > 0) return;
     const available = Number(balance?.quantity_available ?? 0);
     const reserved = Number(balance?.quantity_reserved ?? 0);
+    const expired = Number(balance?.quantity_expired ?? 0);
     const left = available - quantity;
     if (left >= 0) return;
     // Reserved stock is never sold below zero; the flag is missing on some lookups.
@@ -61,7 +62,11 @@ export function useStockProblems(
       allowed,
       text: allowed
         ? `Stock will go below zero (${formatNumber(left)} ${item.unit_of_measure})`
-        : `Not enough stock: ${formatNumber(available)} ${item.unit_of_measure} available here`,
+        : `Not enough stock: ${formatNumber(available)} ${item.unit_of_measure} available here${
+            expired > 0
+              ? `. ${formatNumber(expired)} ${item.unit_of_measure} are expired and cannot be sold`
+              : ""
+          }`,
     });
   });
   return problems;

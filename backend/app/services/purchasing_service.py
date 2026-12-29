@@ -38,6 +38,7 @@ from app.models.purchasing import (
 )
 from app.models.shipment import Recipient
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchIn
 from app.schemas.purchasing import (
     PurchaseOrderCancelRequest,
     PurchaseOrderCreateRequest,
@@ -51,6 +52,7 @@ from app.schemas.purchasing import (
     PurchaseOrderUpdateDraftRequest,
     ReorderSuggestionOut,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
@@ -559,6 +561,7 @@ def receive_purchase_order_items(
 
     seen_lines: set[uuid.UUID] = set()
     validated_lines: list[tuple[PurchaseOrderItem, LineEntry, list[str]]] = []
+    typed_batches: dict[uuid.UUID, list[BatchIn] | None] = {}
     has_over_receive = False
     for req_line in payload.lines:
         if req_line.po_item_id in seen_lines:
@@ -593,6 +596,10 @@ def receive_purchase_order_items(
                 raise ValidationDomainError(
                     f"Service item '{po_item.item.sku}' cannot accept serial numbers"
                 )
+            if req_line.batches:
+                raise ValidationDomainError(
+                    f"Service item '{po_item.item.sku}' cannot accept batches"
+                )
             cleaned_serials: list[str] = []
         else:
             cleaned_serials = validate_received_serials(
@@ -603,6 +610,7 @@ def receive_purchase_order_items(
                 actor_id=actor_id,
             )
         validated_lines.append((po_item, entered, cleaned_serials))
+        typed_batches[po_item.id] = req_line.batches
 
     over_receive_reason_clean: str | None = None
     if has_over_receive:
@@ -708,6 +716,9 @@ def receive_purchase_order_items(
                 )
             debit_acc_id = item.expense_account_id or op_exp_acc_id
         else:
+            batches = batch_service.arrivals(
+                db, item, typed_batches[po_item.id], entered, actor_id=actor_id
+            )
             update_weighted_average_cost(
                 db,
                 item=item,
@@ -730,6 +741,7 @@ def receive_purchase_order_items(
                 reason=payload.notes or f"Received via {receipt_number} on {po.po_number}",
                 lock_already_held=True,
                 settlement_lines=settlement_lines,
+                batches=batches,
             )
             db.flush()
             movement_id = movement.id
@@ -991,6 +1003,9 @@ def get_purchase_order_detail(
     summary = _to_po_summary(po, branch_codes(db))
     totals = po_advance_totals(db, {po.id: summary.total_cost or Decimal("0")})
     summary = summary.model_copy(update=totals[po.id].model_dump())
+    batches = batch_service.describe_movements(
+        db, (rl.stock_movement_id for rec in po.receipts for rl in rec.lines)
+    )
 
     return PurchaseOrderDetailOut(
         **summary.model_dump(),
@@ -1009,6 +1024,8 @@ def get_purchase_order_detail(
                 unit_of_measure=pi.item.unit_of_measure,
                 whole_units_only=pi.item.whole_units_only,
                 is_serialized=pi.item.is_serialized,
+                track_batch=pi.item.track_batch,
+                track_expiry=pi.item.track_expiry,
                 quantity_ordered=pi.quantity_ordered,
                 quantity_received=pi.quantity_received,
                 quantity_remaining=max(Decimal("0"), pi.quantity_ordered - pi.quantity_received),
@@ -1067,6 +1084,9 @@ def get_purchase_order_detail(
                         unit_cost=rl.unit_cost,
                         line_cost=quantize_cost(rl.quantity_received * rl.unit_cost),
                         entry=cost_out(rl),
+                        batches=(
+                            batches.get(rl.stock_movement_id, []) if rl.stock_movement_id else []
+                        ),
                     )
                     for rl in rec.lines
                 ],

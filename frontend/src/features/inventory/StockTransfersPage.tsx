@@ -17,6 +17,7 @@ import { useMemo, useState } from "react";
 import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
+import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { UnitPicker, useItemUnits } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +54,7 @@ import { useAuth } from "@/features/auth/useAuth";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
+import { chosenBody, chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import {
   addScan,
@@ -74,6 +76,7 @@ import {
   lineFields,
   maxInUnit,
   quantityInUnit,
+  quantityText,
   stepQuantity,
   type LineUnit,
   unitKey,
@@ -96,6 +99,8 @@ interface DraftTransferLine {
   quantity: string;
   unit: LineUnit;
   serial_numbers: string[];
+  /** Null: the system chooses. */
+  batches: ChosenBatches;
 }
 
 interface ReceiveLineState {
@@ -103,6 +108,8 @@ interface ReceiveLineState {
   quantity_received: string;
   unit: LineUnit;
   serial_numbers: string[];
+  /** Null: the system chooses. */
+  batches: ChosenBatches;
 }
 
 /** Everything still in transit, in the unit of the transfer when that is exact. */
@@ -112,6 +119,11 @@ function allRemaining(line: StockTransferLineOut): { quantity_received: string; 
   return quantity !== null && unit
     ? { quantity_received: quantity, unit }
     : { quantity_received: line.quantity_remaining, unit: null };
+}
+
+/** Expired goods are not available for sale, but they can be sent when their batch is chosen. */
+function canSend(balance: Balance | undefined): number {
+  return Number(balance?.quantity_available ?? 0) + Number(balance?.quantity_expired ?? 0);
 }
 
 function transferStatusBadge(
@@ -286,7 +298,7 @@ export function StockTransfersPage() {
     if (!srcBalancesQuery.data) {
       return { kind: "destructive", text: `${item.sku}: stock is still loading, scan again.` };
     }
-    const avail = srcBalanceByItem.get(itemId)?.quantity_available ?? "0";
+    const avail = String(canSend(srcBalanceByItem.get(itemId)));
     if (Number(avail) <= 0) {
       return {
         kind: "destructive",
@@ -314,7 +326,13 @@ export function StockTransfersPage() {
         text: `${item.sku}: not added. Only ${formatNumber(avail)} ${item.unit_of_measure} available at the source.`,
       };
     }
-    const line = { item_id: itemId, ...next, serial_numbers: serials };
+    const sameUnit = unitKey(existing?.unit ?? null) === unitKey(next.unit);
+    const line = {
+      item_id: itemId,
+      ...next,
+      serial_numbers: serials,
+      batches: existing && sameUnit ? existing.batches : null,
+    };
     setDraftLines((prev) =>
       existing ? prev.map((l) => (l.item_id === itemId ? line : l)) : [...prev, line]
     );
@@ -357,6 +375,7 @@ export function StockTransfersPage() {
             item_id: l.item_id,
             ...lineFields(l, { quantity: "quantity", price: "unit_price" }),
             serial_numbers: l.serial_numbers,
+            batches: chosenBody(l.batches),
           })),
         }),
       }),
@@ -400,6 +419,7 @@ export function StockTransfersPage() {
           transfer_line_id: l.id,
           ...(l.is_serialized ? { quantity_received: "0", unit: null } : allRemaining(l)),
           serial_numbers: [],
+          batches: null,
         }))
     );
   };
@@ -418,7 +438,13 @@ export function StockTransfersPage() {
       setReceiveLines((prev) =>
         prev.map((rl) =>
           rl.transfer_line_id === trLine.id
-            ? { ...rl, quantity_received: next.quantity, unit: next.unit, serial_numbers: serials }
+            ? {
+                ...rl,
+                quantity_received: next.quantity,
+                unit: next.unit,
+                serial_numbers: serials,
+                batches: unitKey(rl.unit) === unitKey(next.unit) ? rl.batches : null,
+              }
             : rl
         )
       );
@@ -485,6 +511,7 @@ export function StockTransfersPage() {
               { quantity: "quantity_received", price: "unit_price" }
             ),
             serial_numbers: l.serial_numbers,
+            batches: chosenBody(l.batches),
           })),
         }),
       });
@@ -590,7 +617,7 @@ export function StockTransfersPage() {
   const stockedPickerItems = physicalItems.filter((it) => {
     if (selectedCreateItemIds.has(it.id)) return false;
     const bal = srcBalanceByItem.get(it.id);
-    return bal && Number(bal.quantity_available) > 0;
+    return canSend(bal) > 0;
   });
 
   return (
@@ -857,6 +884,16 @@ export function StockTransfersPage() {
                                   S/Ns: {ln.dispatched_serials.join(", ")}
                                 </div>
                               )}
+                              <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
+                              {tr.status !== "draft" && tr.status !== "received" && (
+                                <BatchSummary
+                                  label={
+                                    tr.status === "shortfall_closed" ? "Lost" : "Still on the way"
+                                  }
+                                  batches={ln.batches_remaining}
+                                  unit={ln.unit_of_measure}
+                                />
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs">
                               {formatQuantity(
@@ -996,7 +1033,7 @@ export function StockTransfersPage() {
                 >
                   <option value="">Select stocked item at source...</option>
                   {stockedPickerItems.map((it) => {
-                    const avail = srcBalanceByItem.get(it.id)?.quantity_available ?? "0";
+                    const avail = String(canSend(srcBalanceByItem.get(it.id)));
                     return (
                       <option key={it.id} value={it.id}>
                         {it.sku} — {it.name} (Avail: {formatNumber(avail)})
@@ -1052,7 +1089,7 @@ export function StockTransfersPage() {
                       const item = itemById.get(line.item_id);
                       if (!item) return null;
                       const bal = srcBalanceByItem.get(line.item_id);
-                      const avail = Number(bal?.quantity_available ?? "0");
+                      const avail = canSend(bal);
                       const unitCost = Number(bal?.unit_cost ?? item.unit_cost ?? "0");
                       const qtyNum = Number(line.quantity) || 0;
                       const availSerials =
@@ -1065,6 +1102,25 @@ export function StockTransfersPage() {
                               {item.sku}
                             </div>
                             <div className="text-xs">{item.name}</div>
+                            {tracksBatches(item) && (
+                              <StockBatchChooser
+                                itemId={item.id}
+                                locationId={effectiveSourceLocId}
+                                expired="show"
+                                automatic="Batch: earliest expiry first, without expired goods"
+                                chosen={line.batches}
+                                onChange={(batches) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((l) =>
+                                      l.item_id === line.item_id ? { ...l, batches } : l
+                                    )
+                                  )
+                                }
+                                quantity={line.quantity}
+                                unit={line.unit}
+                                baseUnit={item.unit_of_measure}
+                              />
+                            )}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs">
                             {formatNumber(String(avail))} {item.unit_of_measure}
@@ -1129,7 +1185,7 @@ export function StockTransfersPage() {
                                   setDraftLines((prev) =>
                                     prev.map((l) =>
                                       l.item_id === line.item_id
-                                        ? { ...l, quantity: String(next) }
+                                        ? { ...l, quantity: quantityText(next) }
                                         : l
                                     )
                                   );
@@ -1146,7 +1202,7 @@ export function StockTransfersPage() {
                               onChange={(unit) =>
                                 setDraftLines((prev) =>
                                   prev.map((l) =>
-                                    l.item_id === line.item_id ? { ...l, unit } : l
+                                    l.item_id === line.item_id ? { ...l, unit, batches: null } : l
                                   )
                                 )
                               }
@@ -1255,6 +1311,7 @@ export function StockTransfersPage() {
                 !effectiveDestLocId ||
                 effectiveSourceLocId === effectiveDestLocId ||
                 draftLines.length === 0 ||
+                draftLines.some((l) => chosenProblem(l.batches, l.quantity) !== null) ||
                 createScan.busy ||
                 createMut.isPending
               }
@@ -1342,6 +1399,27 @@ export function StockTransfersPage() {
                                 {trLine.item_sku}
                               </div>
                               <div className="text-xs">{trLine.item_name}</div>
+                              {state && trLine.batches_remaining.length > 0 && qtyVal > 0 && (
+                                <BatchChooser
+                                  options={trLine.batches_remaining}
+                                  automatic={
+                                    trLine.batches_remaining.length === 1
+                                      ? `Batch: ${trLine.batches_remaining[0].batch_no}`
+                                      : "Batch: as sent, earliest expiry first"
+                                  }
+                                  chosen={state.batches}
+                                  onChange={(batches) =>
+                                    setReceiveLines((prev) =>
+                                      prev.map((rl) =>
+                                        rl.transfer_line_id === trLine.id ? { ...rl, batches } : rl
+                                      )
+                                    )
+                                  }
+                                  quantity={state.quantity_received}
+                                  unit={state.unit}
+                                  baseUnit={trLine.unit_of_measure}
+                                />
+                              )}
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs">
                               {formatNumber(trLine.quantity_remaining)}{" "}
@@ -1361,7 +1439,7 @@ export function StockTransfersPage() {
                                         rl.transfer_line_id === trLine.id
                                           ? {
                                               ...rl,
-                                              quantity_received: String(next),
+                                              quantity_received: quantityText(next),
                                               serial_numbers: rl.serial_numbers.slice(
                                                 0,
                                                 next
@@ -1401,7 +1479,7 @@ export function StockTransfersPage() {
                                     setReceiveLines((prev) =>
                                       prev.map((rl) =>
                                         rl.transfer_line_id === trLine.id
-                                          ? { ...rl, quantity_received: String(next) }
+                                          ? { ...rl, quantity_received: quantityText(next) }
                                           : rl
                                       )
                                     );
@@ -1418,7 +1496,9 @@ export function StockTransfersPage() {
                                 onChange={(unit) =>
                                   setReceiveLines((prev) =>
                                     prev.map((rl) =>
-                                      rl.transfer_line_id === trLine.id ? { ...rl, unit } : rl
+                                      rl.transfer_line_id === trLine.id
+                                        ? { ...rl, unit, batches: null }
+                                        : rl
                                     )
                                   )
                                 }
@@ -1520,7 +1600,11 @@ export function StockTransfersPage() {
               Cancel
             </Button>
             <Button
-              disabled={receiveScan.busy || receiveMut.isPending}
+              disabled={
+                receiveScan.busy ||
+                receiveMut.isPending ||
+                receiveLines.some((l) => chosenProblem(l.batches, l.quantity_received) !== null)
+              }
               onClick={() => receiveMut.mutate()}
             >
               <CheckCircle2 className="h-4 w-4" />

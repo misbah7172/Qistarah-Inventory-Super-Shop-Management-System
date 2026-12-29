@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { BatchEntry } from "@/components/common/BatchPicker";
 import {
   BrandSelectField,
   CategorySelectField,
@@ -47,6 +48,14 @@ import {
   type PackUnitDraft,
 } from "@/features/items/PackUnitsEditor";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  useCanReceive,
+  type TypedBatch,
+} from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import { trimDecimal } from "@/lib/prices";
 import type { QrItemPrefill } from "@/lib/qrItemParser";
@@ -141,6 +150,8 @@ const itemSchema = z.object({
     .optional()
     .refine((v) => !v || (!Number.isNaN(Number(v)) && Number(v) >= 0), "Must be >= 0"),
   is_serialized: z.boolean(),
+  track_batch: z.boolean(),
+  track_expiry: z.boolean(),
   is_recurring: z.boolean(),
   billing_period_months: z
     .string()
@@ -247,6 +258,7 @@ export function ItemFormModal({
   const [withBom, setWithBom] = useState(false);
   const [bomInStockOnly, setBomInStockOnly] = useState(false);
   const [initialSerials, setInitialSerials] = useState<string[]>([]);
+  const [initialBatches, setInitialBatches] = useState<TypedBatch[]>([newTypedBatch()]);
   const [bomLines, setBomLines] = useState<Array<{ child_item_id: string; quantity_per_unit: string }>>([
     { child_item_id: "", quantity_per_unit: "1" },
   ]);
@@ -258,6 +270,7 @@ export function ItemFormModal({
   const canWriteBarcodes = hasPermission("barcodes:write");
   const canScanBarcodes = hasPermission("barcodes:scan");
   const canReceiveStock = hasPermission("stock:receive");
+  const canReceive = useCanReceive();
   const canWriteBoms = hasPermission("boms:write");
   // Without costs:read the cost field is hidden and never sent (the API would answer 403).
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
@@ -350,6 +363,8 @@ export function ItemFormModal({
       unit_cost: "0",
       selling_price: "",
       is_serialized: defaultItemType === "custom_module" || defaultItemType === "finished_device",
+      track_batch: false,
+      track_expiry: false,
       is_recurring: false,
       billing_period_months: "12",
       barcode: "",
@@ -364,6 +379,13 @@ export function ItemFormModal({
   // Until the user decides: as the edited or cloned item, else whole for pcs (as the API does).
   const sourceItem = existingItem ?? cloneFromItem;
   const isSerialized = selectedType !== "service" && watch("is_serialized");
+  const canTrackBatches = selectedType === "goods" && !isSerialized;
+  // Switched on the item page later, where the stock that exists is dealt with.
+  const batchFlags = {
+    track_batch: canTrackBatches && watch("track_batch"),
+    track_expiry: canTrackBatches && watch("track_expiry"),
+  };
+  const canReceiveFirst = canReceive(batchFlags);
   // A serial number is one whole unit.
   const wholeUnitsOnly =
     isSerialized ||
@@ -461,6 +483,8 @@ export function ItemFormModal({
           unit_cost: existingItem.unit_cost ?? "0",
           selling_price: trimDecimal(existingItem.selling_price),
           is_serialized: existingItem.is_serialized,
+          track_batch: existingItem.track_batch,
+          track_expiry: existingItem.track_expiry,
           is_recurring: existingItem.is_recurring ?? false,
           billing_period_months: String(existingItem.billing_period_months ?? 12),
           description: existingItem.description ?? "",
@@ -493,6 +517,8 @@ export function ItemFormModal({
           unit_cost: cloneFromItem.unit_cost ?? "0",
           selling_price: trimDecimal(cloneFromItem.selling_price),
           is_serialized: cloneFromItem.is_serialized,
+          track_batch: cloneFromItem.track_batch,
+          track_expiry: cloneFromItem.track_expiry,
           is_recurring: cloneFromItem.is_recurring ?? false,
           billing_period_months: String(cloneFromItem.billing_period_months ?? 12),
           description: cloneFromItem.description ?? "",
@@ -528,6 +554,8 @@ export function ItemFormModal({
           unit_cost: "0",
           selling_price: "",
           is_serialized: preType === "custom_module" || preType === "finished_device",
+          track_batch: false,
+          track_expiry: false,
           is_recurring: initialPrefill?.is_recurring ?? false,
           billing_period_months: initialPrefill?.billing_period_months ?? "12",
           description: initialPrefill?.description ?? "",
@@ -564,6 +592,7 @@ export function ItemFormModal({
       setWithBom(false);
       setBomInStockOnly(false);
       setInitialSerials([]);
+      setInitialBatches([newTypedBatch()]);
       setBomLines([{ child_item_id: "", quantity_per_unit: "1" }]);
       setBomNotes("");
       setPhotoFile(null);
@@ -805,6 +834,11 @@ export function ItemFormModal({
         };
       }
 
+      if (canReceiveFirst) {
+        const problem = typedProblem(initialBatches, batchFlags, values.initial_quantity ?? "");
+        if (problem) throw new Error(`Initial stock: ${problem}.`);
+      }
+
       const validBomLines = withBom
         ? bomLines
             .filter((l) => l.child_item_id)
@@ -845,6 +879,8 @@ export function ItemFormModal({
             : {}),
           selling_price: values.selling_price?.trim() ? values.selling_price.trim() : null,
           is_serialized: values.is_serialized,
+          track_batch: canTrackBatches && values.track_batch,
+          track_expiry: canTrackBatches && values.track_expiry,
           is_recurring: values.item_type === "service" ? values.is_recurring : false,
           billing_period_months:
             values.item_type === "service" && values.is_recurring
@@ -866,7 +902,7 @@ export function ItemFormModal({
       let receivedQuantity: string | undefined;
       let receiveError: string | undefined;
       const initQty = Number(values.initial_quantity || "0");
-      if (values.item_type !== "service" && initQty > 0 && canReceiveStock) {
+      if (values.item_type !== "service" && initQty > 0 && canReceiveFirst) {
         try {
           await apiRequest("/inventory/receive", {
             method: "POST",
@@ -878,6 +914,7 @@ export function ItemFormModal({
                 canSeeCosts && values.unit_cost?.trim() ? values.unit_cost.trim() : null,
               scanned_barcode: barcodeLinked ?? null,
               serial_numbers: values.is_serialized ? initialSerials : [],
+              batches: typedBody(initialBatches, batchFlags, String(values.initial_quantity)),
               reason: initialPrefill ? "Initial stock via QR item scan" : "Initial stock",
             }),
           });
@@ -928,6 +965,7 @@ export function ItemFormModal({
         });
         setBarcodeCheck(null);
         setInitialSerials([]);
+        setInitialBatches([newTypedBatch()]);
         setPhotoFile(null);
         if (photoInputRef.current) photoInputRef.current.value = "";
         setSimilarAddedCount((prev) => prev + 1);
@@ -1394,6 +1432,35 @@ export function ItemFormModal({
                     Individually Serialized
                   </label>
                 </div>
+                {canTrackBatches && (
+                  <div className="space-y-1 self-end pb-2 text-sm">
+                    <div className="flex flex-wrap gap-4 font-medium">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input"
+                          disabled={Boolean(existingItem)}
+                          {...register("track_batch")}
+                        />
+                        Batch numbers
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input"
+                          disabled={Boolean(existingItem)}
+                          {...register("track_expiry")}
+                        />
+                        Expiry dates
+                      </label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {existingItem
+                        ? "Change this on the item page, under Batch tracking."
+                        : "Every delivery then needs them. Expired goods are not sold."}
+                    </p>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1811,7 +1878,13 @@ export function ItemFormModal({
             </div>
           </div>
 
-          {!existingItem && canReceiveStock && !isService && (
+          {!existingItem && canReceiveStock && !canReceiveFirst && !isService && (
+            <p className="text-xs text-muted-foreground">
+              Receive the first stock of an item with batches or expiry dates against a purchase
+              order, or ask a manager.
+            </p>
+          )}
+          {!existingItem && canReceiveFirst && !isService && (
             <div className="space-y-3 rounded-md border p-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -1841,6 +1914,15 @@ export function ItemFormModal({
                   />
                 </div>
               </div>
+              {tracksBatches(batchFlags) && Number(watch("initial_quantity")) > 0 && (
+                <BatchEntry
+                  rows={initialBatches}
+                  flags={batchFlags}
+                  quantity={watch("initial_quantity") ?? ""}
+                  unit={currentUnit}
+                  onChange={setInitialBatches}
+                />
+              )}
               {watch("is_serialized") && (
                 <SerialInputList
                   serials={initialSerials}

@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { tracksBatches } from "@/lib/batches";
 import type { ItemWithStock } from "@/types/api";
 
 /** Same permission as the server: only the super admin holds it. */
@@ -145,7 +146,8 @@ export function ItemNegativeStockControl({ item }: { item: ItemWithStock }) {
   const canChange = useAuth().hasPermission(NEGATIVE_STOCK_PERMISSION);
   const [next, setNext] = useState<Policy | null>(null);
   if (!canChange) return null;
-  const canGoNegative = item.item_type === "goods" && !item.is_serialized;
+  const canGoNegative =
+    item.item_type === "goods" && !item.is_serialized && !tracksBatches(item);
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <Label htmlFor="negative_stock_policy" className="font-normal text-muted-foreground">

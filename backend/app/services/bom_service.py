@@ -28,6 +28,7 @@ from app.schemas.bom import (
     FactoryCompositionSetRequest,
 )
 from app.services.audit_service import record_audit
+from app.services.expired_stock import expired_per_item
 from app.services.inventory_service import validate_quantity_for_item
 
 ALLOWED_BOM_OUTPUT_TYPES = {ItemType.CUSTOM_MODULE.value, ItemType.FINISHED_DEVICE.value}
@@ -477,8 +478,9 @@ def get_component_accounting_summary(db: Session) -> list[ComponentAccountingOut
         ).group_by(InventoryBalance.item_id)
     ).all()
     on_hand_map: dict[uuid.UUID, Decimal] = {r[0]: Decimal(r[1]) for r in bal_rows}
+    expired = expired_per_item(db, [i.id for i in items if i.tracks_batches])
     available_map: dict[uuid.UUID, Decimal] = {
-        r[0]: Decimal(r[1]) - Decimal(r[2]) for r in bal_rows
+        r[0]: Decimal(r[1]) - Decimal(r[2]) - expired.get(r[0], Decimal("0")) for r in bal_rows
     }
 
     active_boms = {

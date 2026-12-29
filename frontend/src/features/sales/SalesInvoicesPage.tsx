@@ -17,6 +17,7 @@ import { useSearchParams } from "react-router-dom";
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentsPanel } from "@/components/common/Attachments";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
+import { BatchSummary } from "@/components/common/BatchPicker";
 import {
   AccountQuickAddSelect,
   LocationQuickAddSelect,
@@ -52,6 +53,7 @@ import { useAuth } from "@/features/auth/useAuth";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import {
   SalesLineEditor,
+  hasBatchProblem,
   hasMissingPrice,
   newSalesLine,
   salesLineBody,
@@ -60,6 +62,7 @@ import {
 } from "@/features/sales/SalesLineEditor";
 import { SaleError } from "@/features/sales/SaleError";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import { businessToday, minPriceOverride, useListPrices } from "@/lib/prices";
 import { formatQuantity } from "@/lib/units";
@@ -269,6 +272,7 @@ export function SalesInvoicesPage() {
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean),
+            batches: chosenBody(l.batches),
           })),
         }),
       }),
@@ -722,7 +726,14 @@ export function SalesInvoicesPage() {
               </div>
               <div className="space-y-1">
                 <Label>Dispatch Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                <LocationQuickAddSelect
+                  value={locationId}
+                  onChange={(v) => {
+                    setLocationId(v);
+                    // Chosen batches belong to the stock of the old location.
+                    setLines((all) => all.map((l) => ({ ...l, batches: null })));
+                  }}
+                >
                   {(locationsQuery.data ?? []).map((loc) => (
                     <option key={loc.id} value={loc.id}>
                       {loc.code} — {loc.name}
@@ -798,6 +809,7 @@ export function SalesInvoicesPage() {
                 lines.some((l) => !l.item_id || (Number(l.quantity) || 0) <= 0) ||
                 prices.pending ||
                 hasMissingPrice(pricedLines) ||
+                hasBatchProblem(lines) ||
                 scanBusy ||
                 createInvMut.isPending
               }
@@ -1117,6 +1129,7 @@ export function SalesInvoicesPage() {
                             Serials: {ln.serial_numbers.join(", ")}
                           </div>
                         )}
+                        <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
                         {formatQuantity(ln.quantity, ln.unit_of_measure, ln.entry)}

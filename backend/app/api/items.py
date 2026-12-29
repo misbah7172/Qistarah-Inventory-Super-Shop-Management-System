@@ -16,6 +16,7 @@ from app.domain.enums import ItemStatus, ItemType, VariantAxis
 from app.domain.permissions import has_permission
 from app.models.auth import User
 from app.reports.inventory_reports import dict_rows_to_csv
+from app.schemas.batches import BatchTrackingRequest
 from app.schemas.catalogue import (
     ItemCreateRequest,
     ItemOut,
@@ -30,6 +31,7 @@ from app.schemas.catalogue import (
 from app.schemas.common import PaginatedResponse
 from app.schemas.settings import ItemNegativeStockRequest
 from app.schemas.units import ItemUnitCreateRequest, ItemUnitOut, ItemUnitUpdateRequest
+from app.services.batch_tracking_service import set_batch_tracking
 from app.services.catalogue_service import (
     create_item,
     delete_item,
@@ -319,6 +321,23 @@ def set_item_negative_stock_endpoint(
     set_item_negative_stock(
         db, item_id, policy=payload.policy, reason=payload.reason, actor_id=current_user.id
     )
+    return get_item_with_stock(db, item_id, scope=scope)
+
+
+@router.put("/{item_id}/batch-tracking", response_model=ItemWithStockOut)
+def set_batch_tracking_endpoint(
+    item_id: uuid.UUID,
+    payload: BatchTrackingRequest,
+    current_user: User = Depends(require_permission("items:write")),  # noqa: B008
+    _batches: User = Depends(require_permission("stock:batches")),  # noqa: B008
+    _correct: User = Depends(require_permission("stock:batch_correct")),  # noqa: B008
+    # The switch changes the stock of the item in every branch.
+    _group: User = Depends(require_permission("branches:all")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ItemWithStockOut:
+    """Track batch numbers and expiry dates of this item from now on, or stop doing so."""
+    set_batch_tracking(db, item_id, payload, actor_id=current_user.id)
     return get_item_with_stock(db, item_id, scope=scope)
 
 

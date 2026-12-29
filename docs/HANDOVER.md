@@ -192,7 +192,29 @@ Last updated: 2026-12-26.
     - Purchase order receipts and vendor bills lock the order lines first and then stock; purchase returns do it the other way round, so the two at the same moment for one order can end in a database deadlock: one of them fails with an error and rolls back, the books stay right. Lock the order lines first in `expense_return_service` too. Rarer cases of the same kind: switching off a branch, or force-deleting an item, during a posting.
   - Fixed after the reviews (`test_stock_rules_review_fixes.py`): reversal and transfer movements can no longer be deleted, or transfer legs reversed alone; every reversal movement links its journal (older rows are not filled in; the cost difference report shows such a row on the day it was made, without a journal number); offset accounts of adjustments are limited to expense and COGS, plus other income when stock is only added; a new variant copies the policy `block`; documents with several lines lock balances and then items in item order; the item list computes levels only for the page.
   - Tests: `test_reorder_settings.py`, `test_adjustment_reasons.py`, `test_negative_stock.py`, `test_concurrent_stock.py` (two sessions), `test_stock_rules_migration.py`, `test_stock_rules_review_fixes.py`.
-- Alembic head `d8b5f2c4e917` (phase 36, stock rules; previous `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 2 part 7 (batch numbers and expiry dates, step 2e) is built** on branch `phase-2/batch-expiry`; the findings of the accounting and security reviews are fixed (`test_batch_review_fixes.py`); browser checks done 2026-12-29, except customer returns, transfers and label printing with batches:
+  - Migration `a4e7c1d9b536` (phase 37): `item_batches`, `batch_balances`, `stock_batch_entries`, item flags `track_batch` / `track_expiry`, `system_settings.near_expiry_days` (30), batch columns on document lines, permission `stock:batches` for branch managers and owner admins. Nothing is tracked after the upgrade. The downgrade refuses while batches would be lost, unless `alembic -x drop_batches=yes`; stock, costs and journals stay right either way.
+  - Migration `c6d2f9a8e314` (phase 38): permission `stock:batch_correct` for owner admins and super admins only: correct a batch, switch tracking, move dated goods to a later expiry date or to a batch without one. Branch managers keep `stock:batches`: move goods to an equal or earlier date, give older stock its real batch, and use Receive Stock for tracked items (cashiers and warehouse keepers receive those against a purchase order).
+  - Tracking is switched per item on the item page. The stock of that day goes into one batch "No batch (older stock)", which is sold first. The switch is refused while the item is below zero, reserved or on the way on a transfer, and it cannot be switched off while any branch has expired stock of the item.
+  - Goods in need their batch (purchase receipt, Receive Stock, opening import, adjustment increase). Goods out take the earliest expiry; a batch can be chosen on every line. Reversals and returns take the batches of the original document.
+  - Expired goods stay in stock and in its value until they are written off (Stock Adjustments, reason Expired), but are not "available" any more: item list, dashboard, reorder levels and purchase suggestions count without them.
+  - Known limits:
+    - Goods of a purchase receipt that were moved to another batch can go back with a return linked to that receipt, but only the quantity that was moved (`follow_moves`), so other goods in that batch are not taken. When the user picks a batch that can hold goods of several receipts of the order, the user chooses the delivery, because the price can differ.
+    - Undoing a document whose goods went into "No batch (older stock)" takes them from there and from the batches they were moved to since. When they were sold, it is refused (409); other batches are never used instead, because expired goods would then stay for sale under a later date.
+    - The delivery selector on the purchase return screen needs `purchase_orders:read`. No default role with `purchase_returns:write` lacks it; a custom role without it sees no purchase orders there.
+    - Goods cannot be moved into the batch "No batch (older stock)", because that would take away their expiry date.
+    - Switching tracking off and on again puts all stock into the older-stock batch; the dates are then no longer known.
+    - A batch number that is already known for the item must come with the same expiry date (409). Check the label, or have the batch corrected.
+    - Quotations and recurring drafts have no batch. An invoice draft keeps a chosen batch; posting is refused when it is sold out by then.
+    - `/api/inventory/receive` still posts no journal (older defect), also with batches.
+    - Barcodes do not carry batch or date (GS1); labels can print them as text.
+  - Open points:
+    - **Owner question:** a branch manager may receive a tracked item without a purchase order (`stock:receive` + `stock:batches`) and type a new date, which could cover expired goods. Kept for now; the alternative is `stock:batch_correct` there.
+    - The second round of review fixes was checked in the main session, not by a second independent review.
+    - Older: the default roles cashier and branch_manager lack `sales:post`, so they cannot complete a Quick Sale. Decide before the shop opens (Roles page, or the Phase 3 POS).
+    - Older: the Transfer button on the item page (`StockActionModal`) posts to `/inventory/transfer`, which answers 410. Remove it or link it to Stock Transfers.
+  - Tests: `test_batch_rules.py`, `test_batches.py`, `test_concurrent_batches.py` (two sessions), `test_expiry_lists.py`, `test_batches_migration.py`, `test_batch_review_fixes.py`.
+- Alembic head `c6d2f9a8e314` (phase 38, right to correct batches; previous `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -202,12 +224,18 @@ Last updated: 2026-12-26.
 - D3 Sales masking is deferred until the PM gives a business and legal reason.
 - No bin, rack or shelf location per product (owner decision, 2026-12-26; removed from SRS and ROADMAP). New locations no longer offer rack or shelf.
 - Cashiers do not add, change, generate or delete product barcodes (owner decision, 2026-12-26).
+- Batches and expiry dates (owner decisions, 2026-12-27):
+  - Nobody sells a product after its expiry date, the Super Admin included.
+  - The system picks the batch with the earliest expiry at a sale; choosing a batch by hand is possible.
+  - Older stock without a date is sold first.
+  - The expiry warning is 30 days, changeable in Settings.
+  - Only `owner_admin` and `super_admin` correct a batch number or date (own permission `stock:batch_correct`), and so only they move goods to a later expiry date.
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 4 (product master, variants, units, prices) 6 (barcodes), 5, 8 and 9 (stock rules) are done; next is part 7, batch and expiry (extend `may_go_negative` there) (`docs/ROADMAP.md` → "Phase 2").
+**Phase 2 — Catalogue, barcodes and stock control**: parts 1 to 9 are done; next is part 10, stock take, with a count per batch for items that track them (`docs/ROADMAP.md` → "Phase 2").
 
 From Phase 1:
 
@@ -225,13 +253,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-27, Phase 2 parts 1-6, 8 and 9)
+## Verification baseline (2026-12-27, Phase 2 parts 1-9)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 169 source files |
-| `uv run python tests/run_parallel.py` | 632 passed, collected = executed = 632 |
+| `uv run mypy app` | Success, 175 source files |
+| `uv run python tests/run_parallel.py` | 707 passed, collected = executed = 707 (2026-12-29) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 ## Open items outside the code

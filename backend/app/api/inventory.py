@@ -9,9 +9,17 @@ from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.core.exceptions import AppError
-from app.domain.enums import StockAdjustmentStatus
+from app.domain.enums import BatchStatus, StockAdjustmentStatus
 from app.domain.permissions import has_permission
 from app.models.auth import User
+from app.schemas.batches import (
+    BatchCorrectRequest,
+    BatchMoveOut,
+    BatchMoveRequest,
+    BatchOut,
+    BatchStockOut,
+    BatchSummaryOut,
+)
 from app.schemas.common import PaginatedResponse
 from app.schemas.inventory import (
     BalanceOut,
@@ -32,6 +40,12 @@ from app.schemas.reorder import (
     ReorderSettingOut,
     ReorderSettingsRequest,
     ReorderSettingsSavedOut,
+)
+from app.services.batch_tracking_service import (
+    batch_summary,
+    correct_batch,
+    list_batches,
+    move_between_batches,
 )
 from app.services.cost_redaction import assert_can_write_costs
 from app.services.inventory_service import (
@@ -78,7 +92,9 @@ def receive_stock_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> StockMovementOut:
     assert_can_write_costs(payload, current_user)
-    return receive_stock(db, payload, actor_id=current_user.id, scope=scope)
+    return receive_stock(
+        db, payload, actor_id=current_user.id, actor_role=current_user, scope=scope
+    )
 
 
 @router.get("/adjustments", response_model=list[StockAdjustmentOut])
@@ -220,6 +236,76 @@ def transfer_stock_endpoint(
         "use POST /api/transfers Dispatch -> In-Transit -> Receive workflow.",
         status_code=410,
     )
+
+
+@router.get("/batches", response_model=PaginatedResponse[BatchStockOut])
+def list_batches_endpoint(
+    item_id: uuid.UUID | None = None,
+    location_id: uuid.UUID | None = None,
+    status: list[BatchStatus] = Query(default=[], max_length=4),  # noqa: B008
+    search: str | None = Query(default=None, max_length=160),
+    in_stock: bool = True,
+    page: int = Query(default=1, ge=1, le=100_000),
+    page_size: int = Query(default=25, ge=1, le=200),
+    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> PaginatedResponse[BatchStockOut]:
+    """Batches per location, in the order in which they are sold."""
+    rows, total = list_batches(
+        db,
+        scope=scope,
+        item_id=item_id,
+        location_id=location_id,
+        statuses=status,
+        search=search,
+        in_stock=in_stock,
+        page=page,
+        page_size=page_size,
+    )
+    return PaginatedResponse(items=rows, total=total, page=page, page_size=page_size)
+
+
+@router.get("/batches/summary", response_model=BatchSummaryOut)
+def batch_summary_endpoint(
+    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BatchSummaryOut:
+    return batch_summary(db, scope=scope)
+
+
+@router.post("/batches/move", response_model=BatchMoveOut, status_code=201)
+def move_between_batches_endpoint(
+    payload: BatchMoveRequest,
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key", max_length=128
+    ),
+    current_user: User = Depends(require_permission("stock:batches")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BatchMoveOut:
+    """Put goods of one location into the batch they really belong to."""
+    return move_between_batches(
+        db,
+        payload,
+        actor_id=current_user.id,
+        actor_role=current_user,
+        scope=scope,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.patch("/batches/{batch_id}", response_model=BatchOut)
+def correct_batch_endpoint(
+    batch_id: uuid.UUID,
+    payload: BatchCorrectRequest,
+    current_user: User = Depends(require_permission("stock:batch_correct")),  # noqa: B008
+    # One batch is the same in every branch; a later date makes expired goods sellable.
+    _group: User = Depends(require_permission("branches:all")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BatchOut:
+    return correct_batch(db, batch_id, payload, actor_id=current_user.id)
 
 
 @router.get("/low-stock", response_model=PaginatedResponse[LowStockRowOut])

@@ -10,6 +10,7 @@ import {
 } from "@/components/common/QuickAddEntity";
 import { QUICK_ADD_SUBTYPES } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
+import { StockBatchChooser } from "@/components/common/BatchPicker";
 import { UnitPicker } from "@/components/common/UnitPicker";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +39,8 @@ import { SaleError } from "@/features/sales/SaleError";
 import { ListPriceHint } from "@/features/sales/SalesLineEditor";
 import { StockWarning, useStockProblems } from "@/features/sales/StockWarning";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody, chosenProblem, tracksBatches, type ChosenBatches } from "@/lib/batches";
+import { useOnBranchSwitch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride, trimDecimal, useListPrices } from "@/lib/prices";
 import {
@@ -87,6 +90,8 @@ interface CartLine {
   unit_price: string | null;
   unit: LineUnit;
   serials: string;
+  /** Null: the system takes the earliest expiry. */
+  batches?: ChosenBatches;
   /** From a scale label: always its own line. */
   isLabel?: boolean;
 }
@@ -292,6 +297,22 @@ export function QuickSalePage() {
     searchRef.current?.focus();
   };
 
+  const activeLocations = (locationsQuery.data ?? []).filter((l) => l.is_active);
+  // Where the API sells from when no warehouse is chosen; unknown with several and no MAIN.
+  const saleLocationId =
+    locationId ||
+    (activeLocations.find((l) => l.code === "MAIN") ??
+      (activeLocations.length === 1 ? activeLocations[0] : undefined)
+    )?.id ||
+    "";
+  const changeLocation = (id: string) => {
+    setLocationId(id);
+    // Chosen batches belong to the stock of the old location.
+    setCart((c) => c.map((l) => ({ ...l, batches: null })));
+  };
+
+  useOnBranchSwitch(() => changeLocation(""));
+
   const updateLine = (idx: number, patch: Partial<CartLine>) =>
     setCart((c) => c.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
 
@@ -330,6 +351,7 @@ export function QuickSalePage() {
             serial_numbers: l.item.is_serialized
               ? splitSerials(l.serials)
               : [],
+            batches: chosenBody(l.batches ?? null),
           })),
         }),
       }),
@@ -346,6 +368,8 @@ export function QuickSalePage() {
     },
   });
 
+  const batchProblems = cart.filter((l) => chosenProblem(l.batches ?? null, l.quantity) !== null);
+
   const canCheckout =
     canSell &&
     cart.length > 0 &&
@@ -357,6 +381,7 @@ export function QuickSalePage() {
     missingPrices.length === 0 &&
     !prices.pending &&
     serialProblems.length === 0 &&
+    batchProblems.length === 0 &&
     (!tendered || (tenderedAmount !== null && change >= 0n)) &&
     !saleMut.isPending;
 
@@ -448,6 +473,18 @@ export function QuickSalePage() {
                         <div className="font-medium">{l.item.name}</div>
                         <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
                         <StockWarning problem={stockProblems.get(l.item.id)} />
+                        {tracksBatches(l.item) && (
+                          <StockBatchChooser
+                            itemId={l.item.id}
+                            locationId={saleLocationId}
+                            expired="hide"
+                            chosen={l.batches ?? null}
+                            onChange={(batches) => updateLine(idx, { batches })}
+                            quantity={l.quantity}
+                            unit={l.unit}
+                            baseUnit={l.item.unit_of_measure}
+                          />
+                        )}
                         {l.item.is_serialized && (
                           <Input
                             className="mt-1 h-8 text-xs"
@@ -501,6 +538,7 @@ export function QuickSalePage() {
                           onChange={(unit) =>
                             updateLine(idx, {
                               unit,
+                              batches: null,
                               unit_price:
                                 draftCart[idx].unit_price === null
                                   ? null
@@ -570,7 +608,7 @@ export function QuickSalePage() {
               </div>
               <div className="space-y-1">
                 <Label>Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                <LocationQuickAddSelect value={locationId} onChange={changeLocation}>
                   <option value="">Default warehouse</option>
                   {(locationsQuery.data ?? [])
                     .filter((l) => l.is_active)
@@ -653,6 +691,12 @@ export function QuickSalePage() {
                 <Alert variant="destructive">
                   Enter exactly one serial number per unit for:{" "}
                   {serialProblems.map((l) => l.item.sku).join(", ")}
+                </Alert>
+              )}
+              {batchProblems.length > 0 && (
+                <Alert variant="destructive">
+                  The chosen batches do not add up to the quantity of:{" "}
+                  {batchProblems.map((l) => l.item.sku).join(", ")}
                 </Alert>
               )}
               {missingPrices.length > 0 && !prices.pending && (

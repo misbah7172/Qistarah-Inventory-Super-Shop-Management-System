@@ -33,6 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
+import { ItemBatchesCard, ItemTrackingControl } from "@/features/inventory/ItemBatches";
 import { ItemNegativeStockControl } from "@/features/inventory/NegativeStockSettings";
 import { ItemReorderCard } from "@/features/inventory/ReorderLevels";
 import { ItemBarcodeDialog } from "@/features/items/ItemBarcodeDialog";
@@ -53,6 +54,7 @@ import {
 } from "@/features/items/ServicesPage";
 import { SpecValue } from "@/components/SpecValue";
 import { apiRequest } from "@/lib/api";
+import { useCanReceive } from "@/lib/batches";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { buildItemQrPayload } from "@/lib/qrItemParser";
@@ -77,6 +79,7 @@ export function ItemDetailPage() {
   const { itemId } = useParams<{ itemId: string }>();
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
+  const canReceive = useCanReceive();
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
@@ -207,7 +210,7 @@ export function ItemDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {!isService && hasPermission("stock:receive") && (
+          {!isService && canReceive(item) && (
             <Button
               size="sm"
               onClick={() => setStockModal({ open: true, mode: "receive" })}
@@ -365,6 +368,11 @@ export function ItemDetailPage() {
               <CardTitle className="text-2xl font-mono">
                 {formatNumber(item.total_available)} {item.unit_of_measure}
               </CardTitle>
+              {Number(item.total_expired) > 0 && (
+                <p className="text-xs text-destructive">
+                  {formatNumber(item.total_expired)} {item.unit_of_measure} expired, not counted
+                </p>
+              )}
             </CardHeader>
           </Card>
           <Card>
@@ -528,6 +536,7 @@ export function ItemDetailPage() {
                     : "Quantity-based"}
               </span>
             </div>
+            <ItemTrackingControl item={item} />
             {!isService && <ItemNegativeStockControl item={item} />}
             {attrEntries.map(([k, v]) => (
               <div key={k} className="flex items-center justify-between gap-3">
@@ -650,6 +659,11 @@ export function ItemDetailPage() {
                         </TableCell>
                         <TableCell className="text-right font-mono font-medium">
                           {formatNumber(b.quantity_available)}
+                          {Number(b.quantity_expired) > 0 && (
+                            <div className="text-xs font-normal text-destructive">
+                              {formatNumber(b.quantity_expired)} expired
+                            </div>
+                          )}
                         </TableCell>
                         {canSeeCosts && (
                           <TableCell className="text-right font-mono text-xs">
@@ -670,6 +684,8 @@ export function ItemDetailPage() {
           </Card>
         )}
       </div>
+
+      <ItemBatchesCard item={item} />
 
       {!isService && (item.is_serialized || (itemSerialsQuery.data ?? []).length > 0) && (
         <Card>

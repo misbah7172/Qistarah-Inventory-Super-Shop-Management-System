@@ -310,6 +310,8 @@ def _clone_item(
         hs_code=source.hs_code,
         vat_rate=source.vat_rate,
         is_serialized=source.is_serialized,
+        track_batch=source.track_batch,
+        track_expiry=source.track_expiry,
         # A stricter rule is copied; permission to go below zero is given per item.
         negative_stock_policy=(
             NegativeStockPolicy.BLOCK.value

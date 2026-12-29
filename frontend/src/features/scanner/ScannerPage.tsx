@@ -50,6 +50,7 @@ import {
   type PrintableLabelItem,
 } from "@/features/scanner/LabelPrintDialog";
 import { apiRequest } from "@/lib/api";
+import { useCanReceive } from "@/lib/batches";
 import { scannedQuantity, scanText, useScan } from "@/lib/scan";
 import { useCurrency } from "@/lib/currency";
 import {
@@ -198,7 +199,7 @@ export function ScannerPage() {
 
   const canWriteItems = hasPermission("items:write");
   const canWriteBarcodes = hasPermission("barcodes:write");
-  const canReceive = hasPermission("stock:receive");
+  const canReceive = useCanReceive();
   const canReprint = hasPermission("labels:reprint");
 
   // Codes looked up again after a save: these must not open the item form.
@@ -758,7 +759,7 @@ export function ScannerPage() {
                   Edit Info
                 </Button>
               )}
-              {!isServiceItem && canReceive && (
+              {!isServiceItem && canReceive(activeItem) && (
                 <Button
                   size="sm"
                   onClick={() =>

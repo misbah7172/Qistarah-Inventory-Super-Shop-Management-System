@@ -404,6 +404,9 @@ export function ItemQuickAddSelect({
   const [cost, setCost] = useState("");
   const [price, setPrice] = useState("");
   const [serialized, setSerialized] = useState(false);
+  const [trackBatch, setTrackBatch] = useState(false);
+  const [trackExpiry, setTrackExpiry] = useState(false);
+  const canTrack = itemType === "goods" && !serialized;
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -424,6 +427,8 @@ export function ItemQuickAddSelect({
           ...(canSeeCosts ? { unit_cost: cost.trim() || "0" } : {}),
           selling_price: price.trim() || null,
           is_serialized: itemType === "service" ? false : serialized,
+          track_batch: canTrack && trackBatch,
+          track_expiry: canTrack && trackExpiry,
         }),
       }),
     onSuccess: async (record) => {
@@ -442,6 +447,8 @@ export function ItemQuickAddSelect({
     setCost("");
     setPrice("");
     setSerialized(false);
+    setTrackBatch(false);
+    setTrackExpiry(false);
     mut.reset();
     setOpen(true);
   };
@@ -511,6 +518,26 @@ export function ItemQuickAddSelect({
             />
             Track individual serial numbers
           </label>
+        )}
+        {canTrack && (
+          <div className="flex flex-wrap gap-4 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={trackBatch}
+                onChange={(e) => setTrackBatch(e.target.checked)}
+              />
+              Batch numbers
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={trackExpiry}
+                onChange={(e) => setTrackExpiry(e.target.checked)}
+              />
+              Expiry dates
+            </label>
+          </div>
         )}
       </QuickAddDialog>
     </>

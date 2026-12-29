@@ -37,6 +37,7 @@ import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type {
+  BatchSummaryCounts,
   ItemWithStock,
   LowStockRow,
   LowStockSummary,
@@ -119,6 +120,11 @@ export function DashboardPage() {
     queryFn: () => apiRequest<LowStockSummary>("/inventory/low-stock/summary"),
   });
   const lowSummary = lowStockSummaryQuery.data;
+  const batchSummaryQuery = useQuery({
+    queryKey: ["items", "batches", "summary"],
+    queryFn: () => apiRequest<BatchSummaryCounts>("/inventory/batches/summary"),
+  });
+  const batchSummary = batchSummaryQuery.data;
   const allBranches = getActiveBranch() === ALL_BRANCHES;
 
   const movementsQuery = useQuery({
@@ -200,7 +206,7 @@ export function DashboardPage() {
         />
         <StatCard
           label="Units in Stock"
-          hint="Available units (on hand − reserved) of all items except services"
+          hint="Available units (on hand − reserved − expired) of all items except services"
           value={formatNumber(
             items
               .filter((i) => i.item_type !== "service")
@@ -268,6 +274,17 @@ export function DashboardPage() {
           hint="Sold before the stock was entered"
           value={lowSummary ? formatNumber(lowSummary.negative) : "—"}
           to="/inventory?stock_status=negative"
+        />
+        <StatCard
+          size="sm"
+          label="Expired / Expiring Batches"
+          hint={`Batches with stock that are expired, and batches that expire within ${batchSummary?.near_expiry_days ?? 30} days`}
+          value={
+            batchSummary
+              ? `${formatNumber(batchSummary.expired)} / ${formatNumber(batchSummary.soon)}`
+              : "—"
+          }
+          to="/expiry-dates"
         />
         {showShipments && (
           <>

@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -181,6 +182,10 @@ class StockTransferLine(EnteredQuantity, Base):
     )
     requested_serials: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
+    )
+    # Batches chosen for the dispatch, as on ``sales_invoice_lines``.
+    batch_choices: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
     )
     dispatched_serials: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list

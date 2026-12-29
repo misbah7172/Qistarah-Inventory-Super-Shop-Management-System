@@ -1,6 +1,7 @@
 """Inter-warehouse stock transfer service: Dispatch -> In-Transit (1210) -> Receive / Shortfall."""
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -9,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.domain.batches import Part, plain, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
     AccountSubtype,
@@ -33,6 +35,7 @@ from app.models.transfer import (
     StockTransferReceiptLine,
 )
 from app.schemas.accounting import JournalLineInput
+from app.schemas.batches import BatchQuantityOut
 from app.schemas.transfer import (
     InTransitQtyDiscrepancy,
     StockTransferCancelRequest,
@@ -46,6 +49,7 @@ from app.schemas.transfer import (
     TransferDestinationOut,
     TransferReconciliationOut,
 )
+from app.services import batch_service
 from app.services.accounting_service import (
     create_and_post_journal_entry,
     get_settings_for_account_resolution,
@@ -167,6 +171,58 @@ def _load_transfer(db: Session, transfer_id: uuid.UUID) -> StockTransfer:
     return transfer
 
 
+def _open_batches(
+    db: Session, lines: Iterable[StockTransferLine]
+) -> dict[uuid.UUID, list[Part]]:
+    """Dispatched and not received, per line of goods with batches."""
+    by_line = {ln.id: ln.dispatch_movement_id for ln in lines if ln.dispatch_movement_id}
+    receipts = db.execute(
+        select(
+            StockTransferReceiptLine.transfer_line_id, StockTransferReceiptLine.stock_movement_id
+        ).where(StockTransferReceiptLine.transfer_line_id.in_(by_line))
+    ).all()
+    parts = batch_service.parts_of_movements(
+        db, [*by_line.values(), *(r.stock_movement_id for r in receipts)]
+    )
+    received: dict[uuid.UUID, list[Part]] = {}
+    for r in receipts:
+        received.setdefault(r.transfer_line_id, []).extend(parts.get(r.stock_movement_id, []))
+    return {
+        line_id: [
+            Part(b, q)
+            for b, q in remaining(parts[movement_id], received.get(line_id, [])).items()
+        ]
+        for line_id, movement_id in by_line.items()
+        if movement_id in parts
+    }
+
+
+def _transfer_batches(
+    db: Session, transfer: StockTransfer
+) -> tuple[dict[Any, list[BatchQuantityOut]], dict[Any, list[BatchQuantityOut]]]:
+    """Batches of the lines and receipt lines (by their id), and what is still open per line."""
+    movements = {
+        ln.id: ln.dispatch_movement_id for ln in transfer.lines if ln.dispatch_movement_id
+    } | {
+        rl.id: rl.stock_movement_id
+        for rec in transfer.receipts
+        for rl in rec.lines
+        if rl.stock_movement_id
+    }
+    moved = batch_service.parts_of_movements(db, movements.values())
+    parts = {
+        ln.id: batch_service.from_json(ln.batch_choices)
+        for ln in transfer.lines
+        if ln.dispatch_movement_id is None
+    } | {key: moved.get(movement_id) for key, movement_id in movements.items()}
+    left = (
+        {}
+        if transfer.status == StockTransferStatus.CANCELLED.value
+        else _open_batches(db, transfer.lines)
+    )
+    return batch_service.describe(db, parts), batch_service.describe(db, left)
+
+
 def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
     loc_ids = {transfer.source_location_id, transfer.dest_location_id}
     locs = {
@@ -216,6 +272,7 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
         for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()
     }
 
+    batches, batches_open = _transfer_batches(db, transfer)
     lines_out: list[StockTransferLineOut] = []
     for ln in transfer.lines:
         item = items.get(ln.item_id)
@@ -245,6 +302,9 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                 dispatched_serials=list(ln.dispatched_serials or []),
                 received_serials=list(ln.received_serials or []),
                 shortfall_serials=list(ln.shortfall_serials or []),
+                tracks_batches=item.tracks_batches if item else False,
+                batches=batches.get(ln.id, []),
+                batches_remaining=batches_open.get(ln.id, []),
                 dispatch_movement_id=ln.dispatch_movement_id,
             )
         )
@@ -266,6 +326,7 @@ def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
                     entry=quantity_out(rl),
                     unit_cost=rl.unit_cost,
                     received_serials=list(rl.received_serials or []),
+                    batches=batches.get(rl.id, []),
                     stock_movement_id=rl.stock_movement_id,
                 )
             )
@@ -470,6 +531,9 @@ def create_transfer(
                 **entered.columns(),
                 unit_cost=get_warehouse_unit_cost(db, item=item, location_id=source_loc.id),
                 requested_serials=cleaned_serials,
+                batch_choices=batch_service.to_json(
+                    batch_service.chosen_parts(db, item, ln_in.batches, entered)
+                ),
             )
         )
 
@@ -566,6 +630,21 @@ def _dispatch_transfer_tx(
             if lid == dest_loc.id:
                 dest_balances[line.item_id] = bal
     lock_item_costs(db, (line.item_id for line in lines))
+    demands = []
+    for line in lines:
+        item = db.get(InventoryItem, line.item_id)
+        if item is None:
+            raise NotFoundError("Referenced item no longer exists")
+        demands.append(
+            batch_service.Demand(
+                key=line.id,
+                item=item,
+                quantity=line.quantity_requested,
+                chosen=batch_service.from_json(line.batch_choices),
+                expired=batch_service.Expired.CHOSEN,
+            )
+        )
+    batches = batch_service.plan_out(db, location_id=source_loc.id, demands=demands)
 
     total_dispatched_val = Decimal("0")
     je_lines: list[JournalLineInput] = []
@@ -601,6 +680,7 @@ def _dispatch_transfer_tx(
             total_cost=quantize_cost(-qty_disp * src_unit_cost),
             reason=f"Transfer dispatch {transfer.transfer_number} -> {dest_loc.code}",
             lock_already_held=True,
+            batches=batches.get(line.id),
         )
         db.flush()
         created_movements.append(out_mov)
@@ -836,6 +916,7 @@ def receive_transfer(
             db, item_id=ln.item_id, location_id=dest_loc.id
         )
     lock_item_costs(db, dest_balances)
+    open_batches = _open_batches(db, lines_by_id.values())
 
     receipt_number = next_sequence_codes(db, prefix="QST-XFR-RCV", count=1, width=5)[0]
     receipt_date = payload.received_date or utcnow().date()
@@ -932,6 +1013,18 @@ def receive_transfer(
                 f"Item '{item.sku}' is not individually serialized and cannot accept serial numbers"
             )
 
+        chosen = batch_service.chosen_parts(db, item, rl_in.batches, entered)
+        batches: list[Part] | None = None
+        if ln.id in open_batches and item.tracks_batches:
+            batches = batch_service.pick_from_line(
+                db,
+                item,
+                {part.batch_id: part.quantity for part in open_batches[ln.id]},
+                quantity,
+                chosen,
+                what="on the way on this transfer",
+            )
+
         dest_bal = dest_balances[ln.item_id]
         if dest_bal.quantity_in_transit < quantity:
             raise ConflictError(
@@ -980,6 +1073,7 @@ def receive_transfer(
             ),
             lock_already_held=True,
             settlement_lines=settlement_lines,
+            batches=batches,
         )
         db.flush()
         created_movements.append(in_mov)
@@ -1205,6 +1299,7 @@ def close_shortfall(
         ln.item_id: lock_or_create_balance(db, item_id=ln.item_id, location_id=dest_loc.id)
         for ln in open_lines
     }
+    lost_batches = batch_service.describe(db, _open_batches(db, open_lines))
 
     je_lines: list[JournalLineInput] = []
     shortfall_summary: list[dict[str, str]] = []
@@ -1297,6 +1392,9 @@ def close_shortfall(
                 "shortfall_qty": str(rem_qty),
                 "shortfall_value": str(short_val),
                 "shortfall_serials": ",".join(short_sns),
+                "shortfall_batches": ", ".join(
+                    f"{b.batch_no}: {plain(b.quantity)}" for b in lost_batches.get(ln.id, [])
+                ),
             }
         )
 

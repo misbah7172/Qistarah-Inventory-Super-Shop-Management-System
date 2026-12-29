@@ -6,14 +6,17 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.batches import BatchList, BatchQuantityOut
 from app.schemas.units import UnitQuantityIn, UnitQuantityOut, check_one_form
 
 
 class StockTransferLineCreate(BaseModel):
     item_id: uuid.UUID
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(default=None, gt=Decimal("0"), max_digits=14, decimal_places=4)
     entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    # Only when the user picked batches; an expired batch is sent only when it is picked.
+    batches: BatchList | None = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "StockTransferLineCreate":
@@ -32,9 +35,12 @@ class StockTransferCreateRequest(BaseModel):
 
 class StockTransferReceiveLineInput(BaseModel):
     transfer_line_id: uuid.UUID
-    quantity_received: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity_received: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
     entry: UnitQuantityIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    batches: BatchList | None = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "StockTransferReceiveLineInput":
@@ -75,6 +81,11 @@ class StockTransferLineOut(BaseModel):
     dispatched_serials: list[str]
     received_serials: list[str]
     shortfall_serials: list[str]
+    tracks_batches: bool = False
+    # Dispatched batches; on a draft the ones the user picked (none = automatic).
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
+    # Batches on the way, or lost when the shortfall was closed.
+    batches_remaining: list[BatchQuantityOut] = Field(default_factory=list)
     dispatch_movement_id: uuid.UUID | None = None
 
 
@@ -89,6 +100,7 @@ class StockTransferReceiptLineOut(BaseModel):
     entry: UnitQuantityOut | None = None
     unit_cost: Decimal | None
     received_serials: list[str]
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
     stock_movement_id: uuid.UUID | None = None
 
 

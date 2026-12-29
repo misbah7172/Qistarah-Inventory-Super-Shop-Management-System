@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
+import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { LocationQuickAddSelect } from "@/components/common/QuickAddEntity";
@@ -32,6 +33,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
 import { ApiError, apiRequest } from "@/lib/api";
+import { chosenBody, chosenProblem, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import { businessToday } from "@/lib/prices";
 import {
@@ -41,8 +43,10 @@ import {
   maxInUnit,
   priceInUnit,
   type LineUnit,
+  quantityText,
 } from "@/lib/units";
 import type {
+  BatchQuantity,
   CustomerSummary,
   Location,
   SalesInvoiceDetail,
@@ -57,6 +61,10 @@ interface SalesReturnRowDraft {
   item_id: string;
   base_unit: string;
   is_serialized: boolean;
+  tracks_batches: boolean;
+  /** What of the sale can still come back; empty for a sale from before batch tracking. */
+  batches_returnable: BatchQuantity[];
+  batches: ChosenBatches;
   /** Base units. */
   max_qty: number;
   /** Quantity and price in `unit`. */
@@ -132,6 +140,9 @@ export function SalesReturnsPage() {
           item_id: ln.item_id,
           base_unit: ln.unit_of_measure,
           is_serialized: ln.is_serialized,
+          tracks_batches: ln.tracks_batches,
+          batches_returnable: ln.batches_returnable,
+          batches: null,
           max_qty: Number(ln.quantity_returnable),
           qty: "0",
           return_unit_price: "",
@@ -181,6 +192,7 @@ export function SalesReturnsPage() {
                 .split(",")
                 .map((s) => s.trim())
                 .filter(Boolean),
+              batches: chosenBody(r.batches),
             })),
         }),
       }),
@@ -202,6 +214,21 @@ export function SalesReturnsPage() {
       invalidateAll();
     },
   });
+
+  const batchProps = (index: number) => {
+    const row = rows[index];
+    return {
+      chosen: row.batches,
+      onChange: (batches: ChosenBatches) =>
+        setRows((all) => all.map((r, i) => (i === index ? { ...r, batches } : r))),
+      quantity: row.qty,
+      unit: row.unit,
+      baseUnit: row.base_unit,
+    };
+  };
+  const batchProblem = rows.some(
+    (r) => Number(r.qty) > 0 && chosenProblem(r.batches, r.qty) !== null
+  );
 
   const eligibleInvoices = (invoicesQuery.data ?? []).filter(
     (inv) => inv.status === "posted" || inv.status === "partially_paid" || inv.status === "paid"
@@ -283,6 +310,7 @@ export function SalesReturnsPage() {
                               [{ln.serial_numbers.join(", ")}]
                             </span>
                           )}
+                          <BatchSummary batches={ln.batches} unit={ln.unit_of_measure} />
                         </div>
                       ))}
                     </TableCell>
@@ -363,7 +391,16 @@ export function SalesReturnsPage() {
               </div>
               <div className="space-y-1">
                 <Label>Restock Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={(v) => setLocationId(v)}>
+                <LocationQuickAddSelect
+                  value={locationId}
+                  onChange={(v) => {
+                    setLocationId(v);
+                    // For a sale from before tracking the choice came from the old location.
+                    setRows((all) =>
+                      all.map((r) => (r.batches_returnable.length ? r : { ...r, batches: null }))
+                    );
+                  }}
+                >
                   {(locationsQuery.data ?? []).map((loc) => (
                     <option key={loc.id} value={loc.id}>
                       {loc.code} — {loc.name}
@@ -414,6 +451,23 @@ export function SalesReturnsPage() {
                           <span className="font-mono">{r.item_sku}</span> — {r.item_name} (Max:{" "}
                           {r.max_qty})
                         </div>
+                        {r.tracks_batches &&
+                          Number(r.qty) > 0 &&
+                          (r.batches_returnable.length > 0 ? (
+                            <BatchChooser
+                              options={r.batches_returnable}
+                              automatic="Batch: as sold"
+                              {...batchProps(i)}
+                            />
+                          ) : (
+                            <StockBatchChooser
+                              itemId={r.item_id}
+                              locationId={locationId}
+                              expired="show"
+                              automatic="Batch: older stock without a batch number"
+                              {...batchProps(i)}
+                            />
+                          ))}
                         {r.is_serialized && (
                           <Input
                             className="h-7 font-mono text-xs"
@@ -442,7 +496,7 @@ export function SalesReturnsPage() {
                                   idx === i
                                     ? {
                                         ...x,
-                                        qty: String(Math.max(0, (Number(x.qty) || 0) - 1)),
+                                        qty: quantityText(Math.max(0, (Number(x.qty) || 0) - 1)),
                                       }
                                     : x
                                 )
@@ -475,7 +529,7 @@ export function SalesReturnsPage() {
                                   idx === i
                                     ? {
                                         ...x,
-                                        qty: String(
+                                        qty: quantityText(
                                           Math.min(
                                             maxInUnit(x.max_qty, x.unit),
                                             (Number(x.qty) || 0) + 1
@@ -502,6 +556,7 @@ export function SalesReturnsPage() {
                                   ? {
                                       ...x,
                                       unit,
+                                      batches: null,
                                       return_unit_price: priceInUnit(
                                         x.return_unit_price,
                                         x.unit,
@@ -571,6 +626,7 @@ export function SalesReturnsPage() {
                 !invoiceId ||
                 reason.trim().length < 3 ||
                 rows.every((r) => (Number(r.qty) || 0) <= 0) ||
+                batchProblem ||
                 createMut.isPending
               }
               onClick={() => createMut.mutate()}

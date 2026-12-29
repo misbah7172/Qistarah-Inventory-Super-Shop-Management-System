@@ -1,7 +1,8 @@
-"""Low stock, stock adjustments by reason, and stock below zero."""
+"""Low stock, stock adjustments by reason, stock below zero, and batches with their expiry."""
 
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -11,13 +12,14 @@ from sqlalchemy import Date, and_, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.domain.branch_scope import BranchScope
-from app.domain.enums import MovementType, StockAdjustmentStatus
+from app.domain.enums import BatchStatus, MovementType, StockAdjustmentStatus
 from app.models.accounting import Account, JournalEntry
 from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import InventoryBalance, StockMovement
 from app.models.stock_adjustment import StockAdjustment, StockAdjustmentLine
 from app.models.stock_rules import StockCostSettlement
+from app.services.batch_tracking_service import list_batches
 from app.services.inventory_service import quantize_cost
 from app.services.reorder_service import list_low_stock
 
@@ -216,4 +218,29 @@ def report_cost_settlements(
         for row, item, location_code, branch_code, movement, entry_number, posted_on in db.execute(
             scope.filter(stmt, StockCostSettlement.branch_id)
         )
+    ]
+
+
+def report_batch_expiry(
+    db: Session, *, scope: BranchScope, statuses: Sequence[BatchStatus] = ()
+) -> list[dict[str, Any]]:
+    """Batches with stock per location, earliest expiry first; batches without a date last."""
+    rows, _total = list_batches(db, scope=scope, statuses=statuses, page_size=None)
+    rows.sort(key=lambda r: (r.expiry_date is None, r.expiry_date or date.max, r.item_sku))
+    return [
+        {
+            "branch": r.branch_code,
+            "location": r.location_code,
+            "sku": r.item_sku,
+            "name": r.item_name,
+            "batch_no": r.batch_no,
+            "mfg_date": r.mfg_date.isoformat() if r.mfg_date else "",
+            "expiry_date": r.expiry_date.isoformat() if r.expiry_date else "",
+            "days_left": r.days_left,
+            "status": r.status.value,
+            "quantity": str(r.quantity),
+            "unit_of_measure": r.unit_of_measure,
+            "stock_value": str(r.stock_value),
+        }
+        for r in rows
     ]

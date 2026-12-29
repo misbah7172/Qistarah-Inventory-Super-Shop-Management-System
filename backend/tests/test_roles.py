@@ -47,6 +47,14 @@ LATER_SEED_MIGRATIONS = [
     / "alembic"
     / "versions"
     / "c3e8a1f5d702_phase35_cashier_barcodes.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "a4e7c1d9b536_phase37_batches.py",
+    Path(__file__).resolve().parents[1]
+    / "alembic"
+    / "versions"
+    / "c6d2f9a8e314_phase38_batch_correct.py",
 ]
 
 

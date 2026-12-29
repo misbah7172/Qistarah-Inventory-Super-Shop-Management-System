@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { BatchEntry, StockBatchChooser } from "@/components/common/BatchPicker";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
 import { SerialInputList } from "@/components/common/SerialInputList";
 import { formatCurrency } from "@/components/common/StockStatusBadge";
@@ -22,6 +23,16 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  chosenBody,
+  chosenProblem,
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  type ChosenBatches,
+  type TypedBatch,
+} from "@/lib/batches";
 import { useCanSeeCosts } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import type { ItemWithStock, Location } from "@/types/api";
@@ -71,6 +82,8 @@ export function StockActionModal({
   const locations = useMemo(() => locationsQuery.data ?? [], [locationsQuery.data]);
   const mainLocation = locations.find((l) => l.code === "MAIN") ?? locations[0];
   const [serialNumbers, setSerialNumbers] = useState<string[]>([]);
+  const [typedBatches, setTypedBatches] = useState<TypedBatch[]>([newTypedBatch()]);
+  const [chosen, setChosen] = useState<ChosenBatches>(null);
 
   const {
     register,
@@ -93,6 +106,8 @@ export function StockActionModal({
   useEffect(() => {
     if (open && mainLocation) {
       setSerialNumbers([]);
+      setTypedBatches([newTypedBatch()]);
+      setChosen(null);
       reset({
         location_id: mainLocation.id,
         source_location_id: mainLocation.id,
@@ -130,6 +145,7 @@ export function StockActionModal({
             movement_type: values.movement_type,
             reference_id: values.reference_id || null,
             serial_numbers: item.is_serialized ? serialNumbers : [],
+            batches: typedBody(typedBatches, item, values.quantity),
             reason: values.reason || null,
           }),
         });
@@ -142,6 +158,7 @@ export function StockActionModal({
           dest_location_id: values.dest_location_id,
           quantity: values.quantity,
           serial_numbers: item.is_serialized ? serialNumbers : [],
+          batches: chosenBody(chosen),
           reason: values.reason || null,
         }),
       });
@@ -158,6 +175,11 @@ export function StockActionModal({
 
   if (!item) return null;
 
+  const quantity = watch("quantity");
+  const batchProblem =
+    mode === "receive"
+      ? typedProblem(typedBatches, item, quantity)
+      : chosenProblem(chosen, quantity);
   const title =
     mode === "receive"
       ? `Receive Stock — ${item.sku}`
@@ -210,9 +232,10 @@ export function StockActionModal({
                 <LocationSelectField
                   id="source_location_id"
                   value={watch("source_location_id") ?? ""}
-                  onChange={(val) =>
-                    setValue("source_location_id", val, { shouldDirty: true })
-                  }
+                  onChange={(val) => {
+                    setValue("source_location_id", val, { shouldDirty: true });
+                    setChosen(null);
+                  }}
                   locations={locations}
                 />
               </div>
@@ -287,6 +310,29 @@ export function StockActionModal({
             />
           )}
 
+          {tracksBatches(item) &&
+            (mode === "receive" ? (
+              <BatchEntry
+                rows={typedBatches}
+                flags={item}
+                quantity={quantity}
+                unit={item.unit_of_measure}
+                onChange={setTypedBatches}
+              />
+            ) : (
+              <StockBatchChooser
+                itemId={item.id}
+                locationId={watch("source_location_id") ?? ""}
+                expired="show"
+                chosen={chosen}
+                onChange={setChosen}
+                quantity={quantity}
+                unit={null}
+                baseUnit={item.unit_of_measure}
+              />
+            ))}
+          {batchProblem && <p className="text-xs text-destructive">{batchProblem}</p>}
+
           <div className="space-y-1.5">
             <Label htmlFor="reason">Notes / Reason</Label>
             <Textarea
@@ -300,7 +346,7 @@ export function StockActionModal({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={mutation.isPending}>
+            <Button type="submit" disabled={mutation.isPending || batchProblem !== null}>
               {mutation.isPending ? "Recording..." : "Confirm Stock Movement"}
             </Button>
           </DialogFooter>

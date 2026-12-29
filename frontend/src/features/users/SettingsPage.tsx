@@ -77,6 +77,8 @@ export function SettingsPage() {
   const [currencyCode, setCurrencyCode] = useState("BDT");
   const [currencySymbol, setCurrencySymbol] = useState("৳");
   const [fiscalStartMonth, setFiscalStartMonth] = useState("1");
+  const [nearExpiryDays, setNearExpiryDays] = useState("30");
+  const nearExpiryValid = /^\d{1,3}$/.test(nearExpiryDays) && Number(nearExpiryDays) <= 365;
   const [goLiveDate, setGoLiveDate] = useState("");
   const [newUnit, setNewUnit] = useState("");
   const [unitError, setUnitError] = useState<string | null>(null);
@@ -117,6 +119,7 @@ export function SettingsPage() {
       setCurrencyCode(s.currency_code || "BDT");
       setCurrencySymbol(s.currency_symbol || "৳");
       setFiscalStartMonth(String(s.fiscal_year_start_month || 1));
+      setNearExpiryDays(String(s.near_expiry_days));
       setGoLiveDate(s.accounting_go_live_date || "");
       setIdleMinutes(String(s.idle_timeout_minutes));
       setSingleSession(s.single_active_session);
@@ -263,11 +266,13 @@ export function SettingsPage() {
           currency_code: currencyCode.trim().toUpperCase(),
           currency_symbol: currencySymbol.trim() || "৳",
           fiscal_year_start_month: Number(fiscalStartMonth) || 1,
+          near_expiry_days: Number(nearExpiryDays),
           accounting_go_live_date: goLiveDate.trim() || null,
         }),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
+      queryClient.invalidateQueries({ queryKey: ["items", "batches"] });
     },
   });
 
@@ -685,6 +690,21 @@ export function SettingsPage() {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="near_expiry_days">Warn this many days before expiry</Label>
+                  <Input
+                    id="near_expiry_days"
+                    type="number"
+                    min={0}
+                    max={365}
+                    disabled={!canManageSettings}
+                    value={nearExpiryDays}
+                    onChange={(e) => setNearExpiryDays(e.target.value)}
+                  />
+                  {!nearExpiryValid && (
+                    <p className="text-xs text-destructive">Enter 0 to 365 days</p>
+                  )}
+                </div>
+                <div className="space-y-1.5">
                   <Label htmlFor="go_live_date">Accounting Go-Live Date</Label>
                   <Input
                     id="go_live_date"
@@ -697,7 +717,7 @@ export function SettingsPage() {
               </div>
               {canManageSettings && (
                 <Button
-                  disabled={updateSettingsMut.isPending}
+                  disabled={updateSettingsMut.isPending || !nearExpiryValid}
                   onClick={() => updateSettingsMut.mutate()}
                 >
                   Save Settings

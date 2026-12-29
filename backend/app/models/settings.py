@@ -36,6 +36,7 @@ class SystemSetting(Base):
         CheckConstraint(
             "idle_timeout_minutes BETWEEN 5 AND 1440", name="idle_timeout_minutes"
         ),
+        CheckConstraint("near_expiry_days BETWEEN 0 AND 365", name="near_expiry_days"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -125,6 +126,10 @@ class SystemSetting(Base):
     # Changed only by ``stock_policy_service`` (``stock:negative_allow``).
     allow_negative_stock: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Batches that expire within this many days are listed as "expiring soon".
+    near_expiry_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
     )
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(

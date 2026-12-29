@@ -5,7 +5,8 @@ row or a stock balance of the item, or is the head office. Otherwise a new branc
 whole catalogue as low. The item list, item detail, dashboard, low-stock report and purchase
 suggestions all read it, so they cannot disagree.
 
-Low = level > 0 and available <= level (zero and negative stock included). The level of a branch
+Low = level > 0 and available <= level (zero and negative stock included). Expired goods cannot be
+sold, so they are not available. The level of a branch
 is its own ``reorder_level``, else the item's ``min_stock_threshold``.
 """
 
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError, ValidationDomainError
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import ItemStatus, ItemType, PurchaseOrderStatus
+from app.models.batch import BatchBalance
 from app.models.branch import Branch
 from app.models.catalogue import InventoryItem, ItemUnit, Location
 from app.models.inventory import InventoryBalance
@@ -33,6 +35,7 @@ from app.schemas.reorder import (
     ReorderSettingRow,
 )
 from app.services.audit_service import record_audit
+from app.services.expired_stock import expired_stmt
 from app.services.inventory_service import quantize_cost
 from app.services.unit_service import hold_items, units_of_items
 
@@ -44,17 +47,29 @@ DRAFT_PO = (PurchaseOrderStatus.DRAFT.value,)
 def _branch_stock(
     location_id: uuid.UUID | None, item_ids: Collection[uuid.UUID] | None
 ) -> Subquery:
+    expired = expired_stmt(
+        BatchBalance.item_id, BatchBalance.location_id, location_id=location_id, item_ids=item_ids
+    ).subquery("expired")
     stmt = (
         select(
             InventoryBalance.item_id,
             Location.branch_id,
             func.sum(InventoryBalance.quantity_on_hand).label("on_hand"),
             func.sum(
-                InventoryBalance.quantity_on_hand - InventoryBalance.quantity_reserved
+                InventoryBalance.quantity_on_hand
+                - InventoryBalance.quantity_reserved
+                - func.coalesce(expired.c.quantity, 0)
             ).label("available"),
             func.sum(InventoryBalance.quantity_in_transit).label("in_transit"),
         )
         .join(Location, Location.id == InventoryBalance.location_id)
+        .outerjoin(
+            expired,
+            and_(
+                expired.c.item_id == InventoryBalance.item_id,
+                expired.c.location_id == InventoryBalance.location_id,
+            ),
+        )
         .group_by(InventoryBalance.item_id, Location.branch_id)
     )
     if location_id is not None:

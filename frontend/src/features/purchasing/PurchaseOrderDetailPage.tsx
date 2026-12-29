@@ -11,6 +11,7 @@ import {
 import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { BatchEntry, BatchSummary } from "@/components/common/BatchPicker";
 import { ConfirmDeleteDialog } from "@/components/common/ConfirmDeleteDialog";
 import { LocationSelectField } from "@/components/common/QuickAddSelects";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
@@ -46,6 +47,13 @@ import { PoAdvancesCard } from "@/features/purchasing/PoAdvancesCard";
 import { PurchaseOrderPrintDialog } from "@/features/purchasing/PurchaseOrderPrintDialog";
 import { poStatusVariant } from "@/features/purchasing/PurchaseOrdersListPage";
 import { ApiError, apiRequest } from "@/lib/api";
+import {
+  newTypedBatch,
+  tracksBatches,
+  typedBody,
+  typedProblem,
+  type TypedBatch,
+} from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import {
   addScan,
@@ -82,6 +90,9 @@ interface ReceiveRowState {
   unit_of_measure: string;
   whole_units_only: boolean;
   is_serialized: boolean;
+  track_batch: boolean;
+  track_expiry: boolean;
+  batches: TypedBatch[];
   /** Base units. */
   remaining: number;
   /** Quantity and cost in `unit`. */
@@ -213,6 +224,7 @@ export function PurchaseOrderDetailPage() {
                 { quantity: "quantity_received", price: "unit_cost" }
               ),
               serial_numbers: r.is_serialized ? r.serial_numbers : [],
+              batches: typedBody(r.batches, r, r.qty),
             })),
         }),
       }),
@@ -294,6 +306,11 @@ export function PurchaseOrderDetailPage() {
   const canCreateBill = hasPermission("payables:write");
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
+  const batchProblem = recvRows.reduce<string | null>((found, r) => {
+    const problem = found === null ? typedProblem(r.batches, r, r.qty) : null;
+    return problem === null ? found : `${r.sku}: ${problem}`;
+  }, null);
+
   const openReceiveDialog = () => {
     setRecvLocationId(po.destination_location_id);
     setReceiptDate(new Date().toISOString().slice(0, 10));
@@ -311,6 +328,9 @@ export function PurchaseOrderDetailPage() {
         unit_of_measure: pi.unit_of_measure,
         whole_units_only: pi.whole_units_only,
         is_serialized: pi.is_serialized,
+        track_batch: pi.track_batch,
+        track_expiry: pi.track_expiry,
+        batches: [newTypedBatch()],
         remaining: Number(pi.quantity_remaining),
         qty: "0",
         unit_cost: typedPrice(pi.unit_cost, pi.entry) ?? "",
@@ -559,6 +579,7 @@ export function PurchaseOrderDetailPage() {
                         <TableCell>
                           <span className="font-mono text-xs font-semibold">{rl.item_sku}</span> —{" "}
                           {rl.item_name}
+                          <BatchSummary batches={rl.batches} />
                         </TableCell>
                         <TableCell className="text-right font-mono">
                           {formatQuantity(
@@ -762,6 +783,25 @@ export function PurchaseOrderDetailPage() {
                         </TableCell>
                       )}
                     </TableRow>
+                    {tracksBatches(row) && Number(row.qty) > 0 && (
+                      <TableRow className="bg-muted/20">
+                        <TableCell colSpan={canSeeCosts ? 4 : 3} className="py-2">
+                          <BatchEntry
+                            rows={row.batches}
+                            flags={row}
+                            quantity={row.qty}
+                            unit={row.unit?.unit_code ?? row.unit_of_measure}
+                            onChange={(batches) =>
+                              setRecvRows((prev) =>
+                                prev.map((x) =>
+                                  x.po_item_id === row.po_item_id ? { ...x, batches } : x
+                                )
+                              )
+                            }
+                          />
+                        </TableCell>
+                      </TableRow>
+                    )}
                     {row.is_serialized && (
                       <TableRow className="bg-muted/20">
                         <TableCell colSpan={canSeeCosts ? 4 : 3} className="py-2">
@@ -807,13 +847,17 @@ export function PurchaseOrderDetailPage() {
             </div>
           </div>
 
+          {batchProblem && <p className="text-xs text-destructive">{batchProblem}</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setReceiveOpen(false)}>
               Cancel
             </Button>
             <Button
               disabled={
-                recvRows.every((r) => Number(r.qty) <= 0) || scan.busy || receiveMut.isPending
+                recvRows.every((r) => Number(r.qty) <= 0) ||
+                batchProblem !== null ||
+                scan.busy ||
+                receiveMut.isPending
               }
               onClick={() => receiveMut.mutate()}
             >

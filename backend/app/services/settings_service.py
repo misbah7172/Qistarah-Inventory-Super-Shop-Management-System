@@ -180,6 +180,9 @@ def update_system_settings(
     if payload.fiscal_year_start_month is not None:
         settings.fiscal_year_start_month = payload.fiscal_year_start_month
         changes["fiscal_year_start_month"] = settings.fiscal_year_start_month
+    if payload.near_expiry_days is not None:
+        settings.near_expiry_days = payload.near_expiry_days
+        changes["near_expiry_days"] = settings.near_expiry_days
     if "accounting_go_live_date" in payload.model_fields_set:
         settings.accounting_go_live_date = payload.accounting_go_live_date
         changes["accounting_go_live_date"] = (

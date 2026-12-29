@@ -100,6 +100,8 @@ class SystemSettingOut(BaseModel):
     default_interbranch_clearing_account_id: uuid.UUID | None = None
     default_negative_stock_account_id: uuid.UUID | None = None
     default_samples_account_id: uuid.UUID | None = None
+    # Warn about batches that expire within this many days.
+    near_expiry_days: int = 30
     # Read-only here: PUT /settings/negative-stock changes it.
     allow_negative_stock: bool = False
     updated_at: datetime
@@ -180,6 +182,7 @@ class SystemSettingUpdateRequest(BaseModel):
         Annotated[list[ScaleBarcodeFormat], Field(max_length=MAX_SCALE_FORMATS)] | None
     ) = None
     fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
+    near_expiry_days: int | None = Field(default=None, ge=0, le=365)
     # Security settings: also need users:manage (settings_service).
     idle_timeout_minutes: int | None = Field(default=None, ge=5, le=1440)
     single_active_session: bool | None = None

@@ -2,11 +2,13 @@
 
 import csv
 import io
+import re
 import uuid
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
@@ -30,7 +32,9 @@ from app.schemas.accounting import (
     OpeningAccountRowInput,
     OpeningImportBatchOut,
 )
+from app.schemas.batches import BatchIn
 from app.schemas.catalogue import PRICE_LIMIT
+from app.services import batch_service
 from app.services.accounting_service import (
     SUBLEDGER_CONTROL_SUBTYPES,
     bootstrap_accounting_defaults,
@@ -86,16 +90,22 @@ ITEM_TYPE_ALIASES: dict[str, ItemType] = {
 TEMPLATES: dict[str, str] = {
     "products": (
         "sku,name,item_type,category,brand,supplier,part_number,unit_of_measure,"
-        "min_stock_threshold,unit_cost,selling_price,is_serialized,description,notes\n"
+        "min_stock_threshold,unit_cost,selling_price,is_serialized,track_batch,track_expiry,"
+        "description,notes\n"
         "PAN-FRY-24,Non-stick Frying Pan 24 cm,goods,Cookware,Kiam,Dhaka Cookware Supply,"
-        "KFP-24,pcs,5,650.00,950.00,false,Induction base,\n"
+        "KFP-24,pcs,5,650.00,950.00,false,false,false,Induction base,\n"
         "RICE-COOK-18,Rice Cooker 1.8 L,goods,Kitchen Appliances,Walton,Dhaka Cookware Supply,"
-        "WRC-18,pcs,2,1800.00,2600.00,true,,\n"
+        "WRC-18,pcs,2,1800.00,2600.00,true,false,false,,\n"
+        "OIL-1L,Soybean Oil 1 L,goods,Grocery,Teer,City Group,,pcs,20,160.00,185.00,false,"
+        "true,true,,\n"
     ),
     "opening_stock": (
-        "sku,warehouse_code,quantity,unit_cost,serial_numbers,notes\n"
-        "PAN-FRY-24,MAIN,50,650.00,,Initial shelf count in MAIN\n"
-        "RICE-COOK-18,MAIN,2,1800.00,WRC-SN-001;WRC-SN-002,Opening cookers with serials\n"
+        "sku,warehouse_code,quantity,unit_cost,serial_numbers,batch_no,mfg_date,expiry_date,"
+        "notes\n"
+        "PAN-FRY-24,MAIN,50,650.00,,,,,Initial shelf count in MAIN\n"
+        "RICE-COOK-18,MAIN,2,1800.00,WRC-SN-001;WRC-SN-002,,,,Opening cookers with serials\n"
+        "OIL-1L,MAIN,24,160.00,,LOT-7A,2026-09-01,2027-08-31,One row per batch\n"
+        "OIL-1L,MAIN,12,160.00,,LOT-8C,2026-11-01,2027-10-31,Second batch\n"
     ),
     "opening_accounts": (
         "account_code,debit,credit,description\n"
@@ -176,6 +186,35 @@ def _parse_bool(raw: str, default: bool = False) -> bool:
     if not raw:
         return default
     return raw.lower() in {"1", "true", "yes", "y"}
+
+
+def _parse_flag(r: dict[str, str], name: str, *, row_num: int) -> bool:
+    """Yes or no; a typing error must not switch a control off without a word."""
+    raw = r.get(name, "").lower()
+    if raw not in {"", "0", "1", "true", "false", "yes", "no", "y", "n"}:
+        raise ValidationDomainError(f"Row {row_num}: '{name}' must be true or false")
+    return _parse_bool(raw)
+
+
+def _parse_batch(r: dict[str, str], *, quantity: Decimal, row_num: int) -> list[BatchIn] | None:
+    """The batch of an opening stock row; None when the three columns are empty."""
+    typed = {name: r.get(name) or None for name in ("batch_no", "mfg_date", "expiry_date")}
+    if not any(typed.values()):
+        return None
+    for name in ("mfg_date", "expiry_date"):
+        value = typed[name]
+        if value is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value, re.ASCII):
+            raise ValidationDomainError(
+                f"Row {row_num}: '{name}' must be a date like 2027-03-31, not '{value[:40]}'"
+            )
+    try:
+        return [BatchIn.model_validate({**typed, "quantity": quantity})]
+    except ValidationError as exc:
+        error = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+        where = f"'{error['loc'][0]}': " if error["loc"] else ""
+        raise ValidationDomainError(
+            f"Row {row_num}: {where}{error['msg'].removeprefix('Value error, ')}"
+        ) from exc
 
 
 def _to_batch_out(
@@ -310,6 +349,16 @@ def import_products_csv(
             else _parse_bool(r.get("is_serialized", ""), default=default_ser)
         )
 
+        track_batch = _parse_flag(r, "track_batch", row_num=idx)
+        track_expiry = _parse_flag(r, "track_expiry", row_num=idx)
+        if (track_batch or track_expiry) and (
+            parsed_type is not ItemType.GOODS or is_serialized
+        ):
+            raise ValidationDomainError(
+                f"Row {idx}: only goods without serial numbers can track batches or expiry "
+                f"dates ('{sku}')"
+            )
+
         item = InventoryItem(
             sku=sku,
             name=name,
@@ -322,6 +371,8 @@ def import_products_csv(
             min_stock_threshold=min_thresh,
             unit_cost=unit_cost,
             is_serialized=is_serialized,
+            track_batch=track_batch,
+            track_expiry=track_expiry,
             description=r.get("description") or None,
             notes=r.get("notes") or None,
         )
@@ -421,6 +472,8 @@ def import_opening_stock_csv(
     }
 
     parsed_lines: list[tuple[InventoryItem, Location, Decimal, Decimal, list[str], str | None]] = []
+    # Row number and batch of each parsed line.
+    typed_batches: list[tuple[int, list[BatchIn] | None]] = []
     for idx, r in enumerate(rows, start=2):
         sku = r.get("sku", "").strip()
         raw_code = (r.get("warehouse_code") or r.get("location_code") or "").strip().upper()
@@ -472,6 +525,7 @@ def import_opening_stock_csv(
         parsed_lines.append(
             (item, loc, qty, quantize_cost(cost), cleaned_serials, r.get("notes") or None)
         )
+        typed_batches.append((idx, _parse_batch(r, quantity=qty, row_num=idx)))
 
     # Lock all balances deterministically
     for item, loc, _q, _c, _s, _n in sorted(
@@ -487,7 +541,22 @@ def import_opening_stock_csv(
     total_value = Decimal("0")
     created_movements = []
 
-    for item, loc, qty, cost, cleaned_serials, line_notes in parsed_lines:
+    for (item, loc, qty, cost, cleaned_serials, line_notes), (row_num, typed) in zip(
+        parsed_lines, typed_batches, strict=True
+    ):
+        try:
+            # Expired goods are counted in too, to be written off properly.
+            batches = batch_service.arrivals(
+                db,
+                item,
+                typed,
+                batch_service.BaseLine(qty),
+                actor_id=actor_id,
+                allow_expired=True,
+            )
+        except AppError as exc:
+            exc.message = f"Row {row_num}: {exc.message}"
+            raise
         update_weighted_average_cost(
             db, item=item, added_qty=qty, incoming_unit_cost=cost, location_id=loc.id
         )
@@ -506,6 +575,7 @@ def import_opening_stock_csv(
             total_cost=line_val,
             reason=line_notes or f"Opening stock setup {batch_code} at {loc.code}",
             lock_already_held=True,
+            batches=batches,
         )
         created_movements.append(movement)
         create_received_serial_units(

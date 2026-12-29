@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.batches import BatchList, BatchQuantityOut
 from app.schemas.units import UnitCostIn, UnitCostOut, check_one_form
 from app.schemas.vendor_advances import VendorAdvanceCreateRequest, VendorAdvanceOut
 
@@ -14,7 +15,9 @@ class PurchaseOrderItemInput(BaseModel):
     """Either ``entry`` (a pack unit as typed) or the quantity and cost per base unit."""
 
     item_id: uuid.UUID
-    quantity_ordered: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity_ordered: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
     unit_cost: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     entry: UnitCostIn | None = None
     notes: str | None = Field(default=None, max_length=500)
@@ -50,10 +53,14 @@ class PurchaseOrderUpdateDraftRequest(BaseModel):
 
 class PurchaseOrderReceiveLineInput(BaseModel):
     po_item_id: uuid.UUID
-    quantity_received: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity_received: Decimal | None = Field(
+        default=None, gt=Decimal("0"), max_digits=14, decimal_places=4
+    )
     unit_cost: Decimal | None = Field(default=None, ge=Decimal("0"))
     entry: UnitCostIn | None = None
     serial_numbers: list[str] = Field(default_factory=list)
+    # Required for items that track batches or expiry dates; quantities in the unit of the line.
+    batches: BatchList | None = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "PurchaseOrderReceiveLineInput":
@@ -84,6 +91,8 @@ class PurchaseOrderItemOut(BaseModel):
     unit_of_measure: str
     whole_units_only: bool = False
     is_serialized: bool = False
+    track_batch: bool = False
+    track_expiry: bool = False
     quantity_ordered: Decimal
     quantity_received: Decimal
     quantity_remaining: Decimal
@@ -112,6 +121,7 @@ class PurchaseOrderReceiptLineOut(BaseModel):
     unit_cost: Decimal | None
     line_cost: Decimal | None
     entry: UnitCostOut | None = None
+    batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
 class PurchaseOrderReceiptOut(BaseModel):

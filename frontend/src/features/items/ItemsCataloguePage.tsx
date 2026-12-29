@@ -56,6 +56,7 @@ import {
 } from "@/features/items/VariantGeneratorDialog";
 import { QrScanModal } from "@/features/scanner/QrScanModal";
 import { apiRequest } from "@/lib/api";
+import { useCanReceive } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import { parseQrItemPayload, type QrItemPrefill } from "@/lib/qrItemParser";
 import { getPrimaryReferenceUrl } from "@/lib/specUtils";
@@ -145,7 +146,7 @@ export function ItemsCataloguePage({
   });
 
   const canWriteItems = hasPermission("items:write");
-  const canReceive = hasPermission("stock:receive");
+  const canReceive = useCanReceive();
   const canTransfer = hasPermission("stock:transfer");
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
@@ -448,6 +449,11 @@ export function ItemsCataloguePage({
                         {formatNumber(item.total_available)} {item.unit_of_measure}
                       </span>
                     )}
+                    {Number(item.total_expired) > 0 && (
+                      <div className="text-xs text-destructive">
+                        {formatNumber(item.total_expired)} expired
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs">
                     {Number(item.total_on_order) > 0 ? (
@@ -479,7 +485,7 @@ export function ItemsCataloguePage({
                   </TableCell>
                   <TableCell className="sticky right-0 border-l bg-card text-right">
                     <div className="inline-flex items-center [&>button]:h-8 [&>button]:w-8 [&>button]:p-0">
-                      {!isService && canReceive && (
+                      {!isService && canReceive(item) && (
                         <Button
                           variant="outline"
                           size="sm"

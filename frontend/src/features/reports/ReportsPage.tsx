@@ -82,6 +82,7 @@ const CORE_REPORTS: ReportOption[] = [
     endpoint: "/reports/adjustments-by-reason",
     hasDates: true,
   },
+  { key: "batch-expiry", label: "Batch and Expiry", endpoint: "/reports/batch-expiry" },
   { key: "negative-stock", label: "Stock Below Zero", endpoint: "/reports/negative-stock" },
   {
     key: "negative-stock-costs",

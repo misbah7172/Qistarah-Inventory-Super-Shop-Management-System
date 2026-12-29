@@ -61,7 +61,8 @@ def set_item_negative_stock(
         raise NotFoundError("Inventory item not found")
     if policy is NegativeStockPolicy.ALLOW and not may_go_negative(item):
         raise ValidationDomainError(
-            f"'{item.sku}' cannot go below zero: only goods without serial numbers can"
+            f"'{item.sku}' cannot go below zero: only goods without serial numbers can, "
+            "and not when they track batches or expiry dates"
         )
     if item.negative_stock_policy != policy.value:
         before = item.negative_stock_policy
