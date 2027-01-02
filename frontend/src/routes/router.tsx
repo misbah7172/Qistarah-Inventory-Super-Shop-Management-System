@@ -10,6 +10,7 @@ import { OpeningSetupPage } from "@/features/accounting/OpeningSetupPage";
 import { ChangePasswordPage } from "@/features/auth/ChangePasswordPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { BankingPage } from "@/features/banking/BankingPage";
+import { CashBookPage } from "@/features/cash-book/CashBookPage";
 import { ReconcilePage } from "@/features/banking/ReconcilePage";
 import { ProtectedRoute } from "@/features/auth/useAuth";
 import { BomsPage } from "@/features/boms/BomsPage";
@@ -227,6 +228,10 @@ export const router = createBrowserRouter([
       {
         path: "banking",
         element: <BankingPage />,
+      },
+      {
+        path: "cash-book",
+        element: <CashBookPage />,
       },
       {
         path: "reconcile",

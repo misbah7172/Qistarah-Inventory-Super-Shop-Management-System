@@ -429,7 +429,7 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
 9. **Prints.** Built (step 3f, phase 47, migration `f7c2a8e4b615`). Different from the first plan: React papers in `features/prints/`, prints counted in `document_prints`, the Bangla font is the one of the computer, and VAT lines are open until VAT is captured.
    - 80mm thermal and A4 invoice templates in `lib/printHtml.ts`, with branch logo, BIN, VAT lines and Bangla font.
    - "COPY" watermark on reprint (`sales:print`; reprints counted on `sales_invoices.print_count`).
-10. **Cash book and bank book:** a report over `journal_lines` for cash/drawer/bank/MFS accounts with running balance, per branch.
+10. **Cash book and bank book.** Built (step 3f, second part), see HANDOVER. First plan: a report over `journal_lines` for cash/drawer/bank/MFS accounts with running balance, per branch.
 11. **Dashboard** (branch and consolidated): today's sales, cash in hand (drawer + safe), bank/MFS balances, AR, AP, low-stock count, top sellers, 14-day trend. There is no masking.
 12. **i18n:** POS, invoice prints and dashboard in Bangla.
 

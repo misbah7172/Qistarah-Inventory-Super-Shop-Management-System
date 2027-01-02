@@ -830,6 +830,17 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 
 **Minimum price:** a discount below the minimum price of a product is refused, also with an approval. Only the Super Admin can allow it, with a reason.
 
+**Cash and bank book (`Accounting → Cash & Bank Book`):** shows all money that came in and went out. It is for the branch manager, the accountant, the owner and the Super Admin, and changes nothing.
+
+1. Choose the days: *Today*, *Yesterday*, *Last 7 days*, *This month*, or your own dates (at most one year).
+2. The list shows every cash drawer, safe, bKash/Nagad/Rocket wallet and bank account with the money at the start, in, out and at the end.
+3. Click an account, or a whole group such as *All cash (drawers and safe)*. **Every entry** shows each bill, expense and payment with the balance after it. **Per day** and **What for** show totals.
+4. **Print** prints what you see on A4 paper. **CSV** opens in Excel and has every entry.
+
+- *All cash* leaves out money that only went from a drawer to the safe or back, so nothing counts twice. Click one account to see those moves. *Difference at closing* is cash that was missing or too much when a drawer was counted.
+- For bKash and similar you see the amount that arrives in the wallet, after the charge. Compare the reference with the transaction id in the app.
+- With one branch chosen you see only the entries of that branch. Choose *All branches* for the full balance of a shared bank account.
+
 **Offers (`Sales → Offers`):** the owner and the Super Admin make them; cashiers and managers can see them.
 
 1. Click **New offer** and enter the name as it should stand on the receipt.

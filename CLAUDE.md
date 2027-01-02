@@ -41,7 +41,7 @@ backend/
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
   alembic/versions/        48 migrations (through phase 47, prints);
                            head = f7c2a8e4b615.
-  tests/                   91 pytest files, 1,204 tests, real PostgreSQL test DB; run_parallel.py runs
+  tests/                   92 pytest files, 1,211 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -207,6 +207,10 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - The paper is built from the saved document each time: payments, returns and what is due are of now. `PaperOut` must never carry costs.
   - `sales_invoices.drawer_session_id`, `cash_tendered` and `change_given` are for the paper only; nothing is posted from them.
   - Words in both languages are in `paperText.ts`; digits stay English. Language, Bangla shop name and logo are settings; `branches.logo_id` wins over the logo of the shop. A logo id never gets another picture (it is cached).
+- **Cash & bank book (`app/reports/cash_book.py`, `/api/cash-book`, UI `features/cash-book/`):** read only, `banking:read`, branch of the journal lines.
+  - One row per journal entry with the net change of the chosen accounts. In the book of a group, moves between its own accounts are 0 and left out (`left_out`); `drawer_session` rows there are only the difference at closing.
+  - The group (cash, wallet, bank) comes from counters, `branches.safe_account_id`, the seeded account 1000 and `payment_modes`, never from a name.
+  - Lookups per entry go in portions (`PORTION`): a statement takes at most 65,535 values. Ranges are at most one year.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

@@ -3322,3 +3322,74 @@ export interface DayPreview {
   safe_expected: string | null;
   blockers: string[];
 }
+
+// --- Cash book and bank book (read only)
+
+export type BookGroup = "cash" | "wallet" | "bank";
+
+export interface BookFigures {
+  opening: string;
+  money_in: string;
+  money_out: string;
+  closing: string;
+}
+
+export interface BookAccount extends BookFigures {
+  account_id: string;
+  code: string;
+  name: string;
+  group: BookGroup;
+  drawer_branch: string | null;
+  is_active: boolean;
+}
+
+export interface CashBookOverview {
+  today: string;
+  date_from: string;
+  date_to: string;
+  accounts: BookAccount[];
+  groups: (BookFigures & { group: BookGroup })[];
+  /** False: entries of other branches are missing. */
+  whole_company: boolean;
+  branch_scope: ReportBranchScope;
+}
+
+export interface BookEntry {
+  journal_entry_id: string;
+  entry_number: string;
+  entry_date: string;
+  made_at: string;
+  made_by: string;
+  branch_code: string;
+  source_type: string;
+  /** For a reversal: what it takes back. */
+  undoes: string | null;
+  document: string | null;
+  bills: string[];
+  party: string | null;
+  reference: string | null;
+  note: string | null;
+  money_in: string;
+  money_out: string;
+  balance: string;
+}
+
+export interface CashBook extends BookFigures {
+  account_id: string | null;
+  group: BookGroup;
+  code: string | null;
+  name: string | null;
+  today: string;
+  date_from: string;
+  date_to: string;
+  /** Moves between the accounts of a group. */
+  left_out: number;
+  kinds: { source_type: string; money_in: string; money_out: string }[];
+  days: { day: string; money_in: string; money_out: string; balance: string }[];
+  entries: BookEntry[];
+  total: number;
+  page: number;
+  page_size: number;
+  whole_company: boolean;
+  branch_scope: ReportBranchScope;
+}

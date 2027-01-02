@@ -23,6 +23,7 @@ import {
   GitBranch,
   Landmark,
   LayoutDashboard,
+  NotebookText,
   Package,
   QrCode,
   Receipt,
@@ -193,6 +194,12 @@ const NAV_GROUPS: NavGroup[] = [
         label: "Accounting & GL",
         icon: BookOpen,
         permissions: ["accounting:read"],
+      },
+      {
+        to: "/cash-book",
+        label: "Cash & Bank Book",
+        icon: NotebookText,
+        permissions: ["banking:read"],
       },
       {
         to: "/banking",

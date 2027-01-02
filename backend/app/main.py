@@ -24,6 +24,7 @@ from app.api.cash import (
     drawers_router,
     payment_modes_router,
 )
+from app.api.cash_book import router as cash_book_router
 from app.api.categories import router as categories_router
 from app.api.dashboard import router as dashboard_router
 from app.api.disassembly import router as disassembly_router
@@ -179,6 +180,7 @@ def create_app() -> FastAPI:
     app.include_router(pos_router, prefix="/api")
     app.include_router(prints_router, prefix="/api")
     app.include_router(logos_router, prefix="/api")
+    app.include_router(cash_book_router, prefix="/api")
     return app
 
 
