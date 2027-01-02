@@ -216,7 +216,7 @@ export function PurchaseOrdersListPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>PO #</TableHead>
@@ -364,7 +364,7 @@ export function PurchaseOrdersListPage() {
               <Alert variant="destructive">{reorderQuery.error.message}</Alert>
             )}
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     {canWrite && <TableHead className="w-10" />}
@@ -443,7 +443,7 @@ export function PurchaseOrdersListPage() {
                         <TableCell className="text-right font-mono text-xs">
                           {formatNumber(s.reorder_level)}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs font-semibold">
+                        <TableCell data-sort={s.suggested_order_qty} className="text-right font-mono text-xs font-semibold">
                           {suggestedText(s)}
                           {s.over_max && (
                             <div className="font-sans font-normal text-amber-700">

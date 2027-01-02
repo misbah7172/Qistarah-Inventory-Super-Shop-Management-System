@@ -6,8 +6,21 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
-from sqlalchemy import and_, bindparam, column, delete, func, literal, or_, select
+from sqlalchemy import (
+    and_,
+    bindparam,
+    case,
+    cast,
+    column,
+    delete,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -33,6 +46,7 @@ from app.domain.barcodes import (
 from app.domain.batches import Part
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
+    AccountSubtype,
     BatchEntryType,
     ItemType,
     JournalSourceType,
@@ -44,7 +58,7 @@ from app.domain.enums import (
 )
 from app.domain.permissions import PermissionHolder, has_permission
 from app.domain.stock_rules import NEGATIVE_STOCK_TYPES
-from app.models.accounting import Account, JournalEntry
+from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.auth import User
 from app.models.barcode import Barcode
 from app.models.batch import BatchBalance, ItemBatch, StockBatchEntry
@@ -63,6 +77,7 @@ from app.schemas.inventory import (
     ReconciliationDiscrepancy,
     ReconciliationResponse,
     StockMovementOut,
+    StockValueCheck,
     TransferStockRequest,
 )
 from app.services import batch_service
@@ -81,6 +96,7 @@ from app.services.branch_guard import (
 from app.services.expired_stock import expired_stmt
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.sorting import order_by_sort
 from app.services.stock_count_guard import assert_not_being_counted
 
 RAW_REVERSAL_BLOCKED_TYPES = frozenset(
@@ -2025,6 +2041,8 @@ def list_movements(
     batch_id: uuid.UUID | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    sort: str | None = None,
+    can_see_costs: bool = True,
     page: int = 1,
     page_size: int = 25,
     scope: BranchScope,
@@ -2057,6 +2075,22 @@ def list_movements(
     if date_to is not None:
         filters.append(StockMovement.created_at <= date_to)
 
+    order = order_by_sort(
+        sort,
+        {
+            "created_at": StockMovement.created_at,
+            "item": InventoryItem.sku,
+            "movement_type": StockMovement.movement_type,
+            "location": Location.code,
+            "quantity": StockMovement.quantity_delta,
+            "unit_cost": StockMovement.unit_cost,
+            "total_cost": StockMovement.total_cost,
+            "reference": StockMovement.reference_id,
+            "user": User.username,
+        },
+        cost_keys=frozenset({"unit_cost", "total_cost"}),
+        can_see_costs=can_see_costs,
+    )
     count_stmt = scope.filter(
         select(func.count()).select_from(StockMovement), StockMovement.branch_id
     )
@@ -2074,7 +2108,7 @@ def list_movements(
     if filters:
         stmt = stmt.where(*filters)
     rows = db.execute(
-        stmt.order_by(StockMovement.created_at.desc())
+        stmt.order_by(*order, StockMovement.created_at.desc(), StockMovement.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
@@ -2091,125 +2125,191 @@ def reconcile_balances(
 ) -> ReconciliationResponse:
     """Verify every (item_id, location_id) balance matches SUM(stock_movements.quantity_delta).
 
-    With a scope only the scope's locations are checked and reported.
+    With a scope only the scope's locations are checked and reported. Balances and movements are
+    read in one statement: a sale that is booked meanwhile is in both or in none.
     """
-    ledger_rows = db.execute(
+    ledger = (
         select(
             StockMovement.item_id,
             StockMovement.location_id,
-            func.coalesce(func.sum(StockMovement.quantity_delta), 0).label("ledger_sum"),
-        ).group_by(StockMovement.item_id, StockMovement.location_id)
-    ).all()
-    ledger_map: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
-        (r[0], r[1]): Decimal(r[2]) for r in ledger_rows
-    }
-
-    balance_rows = db.scalars(select(InventoryBalance)).all()
-    balance_map: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
-        (b.item_id, b.location_id): b.quantity_on_hand for b in balance_rows
-    }
-
-    all_keys = set(ledger_map.keys()) | set(balance_map.keys())
-    items_by_id = {
-        i.id: i for i in db.scalars(select(InventoryItem)).all()
-    }
-    locs_by_id = {
-        loc.id: loc for loc in db.scalars(select(Location)).all()
-    }
+            func.sum(StockMovement.quantity_delta).label("quantity"),
+        )
+        .group_by(StockMovement.item_id, StockMovement.location_id)
+        .subquery()
+    )
+    balance_qty = func.coalesce(InventoryBalance.quantity_on_hand, 0)
+    ledger_qty = func.coalesce(ledger.c.quantity, 0)
+    joined = (
+        select()
+        .select_from(InventoryBalance)
+        .join(
+            ledger,
+            and_(
+                ledger.c.item_id == InventoryBalance.item_id,
+                ledger.c.location_id == InventoryBalance.location_id,
+            ),
+            full=True,
+        )
+        .join(
+            Location,
+            Location.id == func.coalesce(InventoryBalance.location_id, ledger.c.location_id),
+        )
+        .join(
+            InventoryItem,
+            InventoryItem.id == func.coalesce(InventoryBalance.item_id, ledger.c.item_id),
+        )
+    )
     if scope is not None:
-        all_keys = {
-            key
-            for key in all_keys
-            if key[1] in locs_by_id and scope.is_visible(locs_by_id[key[1]].branch_id)
-        }
-
-    discrepancies: list[ReconciliationDiscrepancy] = []
-    for key in sorted(all_keys, key=lambda pair: (str(pair[0]), str(pair[1]))):
-        bal_qty = balance_map.get(key, Decimal("0"))
-        ledger_qty = ledger_map.get(key, Decimal("0"))
-        if bal_qty != ledger_qty:
-            item = items_by_id.get(key[0])
-            loc = locs_by_id.get(key[1])
-            discrepancies.append(
-                ReconciliationDiscrepancy(
-                    item_id=key[0],
-                    item_sku=item.sku if item else "UNKNOWN",
-                    location_id=key[1],
-                    location_code=loc.code if loc else "UNKNOWN",
-                    balance_on_hand=bal_qty,
-                    ledger_sum=ledger_qty,
-                    difference=bal_qty - ledger_qty,
-                )
+        joined = scope.filter(joined, Location.branch_id)
+    checked, wrong = db.execute(
+        joined.add_columns(func.count(), func.count().filter(balance_qty != ledger_qty))
+    ).tuples().one()
+    discrepancies = (
+        [
+            ReconciliationDiscrepancy(
+                item_id=r.item_id,
+                item_sku=r.sku,
+                item_name=r.name,
+                unit_of_measure=r.unit_of_measure,
+                location_id=r.location_id,
+                location_code=r.code,
+                balance_on_hand=r.balance,
+                ledger_sum=r.ledger,
+                difference=r.balance - r.ledger,
             )
-
-    batch_discrepancies = _check_batches(db, scope, balance_map, items_by_id, locs_by_id)
+            for r in db.execute(
+                joined.add_columns(
+                    InventoryItem.id.label("item_id"),
+                    InventoryItem.sku,
+                    InventoryItem.name,
+                    InventoryItem.unit_of_measure,
+                    Location.id.label("location_id"),
+                    Location.code,
+                    balance_qty.label("balance"),
+                    ledger_qty.label("ledger"),
+                )
+                .where(balance_qty != ledger_qty)
+                .order_by(InventoryItem.sku, Location.code)
+            )
+        ]
+        if wrong
+        else []
+    )
+    batch_discrepancies = _check_batches(db, scope)
     return ReconciliationResponse(
         is_reconciled=not discrepancies and not batch_discrepancies,
-        checked_pairs=len(all_keys),
+        checked_pairs=checked,
         discrepancies=discrepancies,
         batch_discrepancies=batch_discrepancies,
     )
 
 
-def _check_batches(
-    db: Session,
-    scope: BranchScope | None,
-    on_hand: dict[tuple[uuid.UUID, uuid.UUID], Decimal],
-    items: dict[uuid.UUID, InventoryItem],
-    locations: dict[uuid.UUID, Location],
-) -> list[BatchDiscrepancy]:
+def stock_value_check(db: Session, scope: BranchScope) -> StockValueCheck:
+    """Stock at cost against the inventory accounts of the ledger, both for the scope's branches.
+    Only for users who may see the ledger and cost prices."""
+    stock = db.scalar(
+        scope.filter(
+            select(func.sum(InventoryBalance.quantity_on_hand * InventoryBalance.unit_cost))
+            .join(InventoryItem, InventoryItem.id == InventoryBalance.item_id)
+            .join(Location, Location.id == InventoryBalance.location_id)
+            .where(InventoryItem.item_type != ItemType.SERVICE.value),
+            Location.branch_id,
+        )
+    )
+    booked = db.scalar(
+        select(func.sum(JournalLine.debit - JournalLine.credit))
+        .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+        .join(Account, Account.id == JournalLine.account_id)
+        .where(
+            Account.account_subtype == AccountSubtype.INVENTORY.value,
+            JournalEntry.status.in_([JournalStatus.POSTED.value, JournalStatus.REVERSED.value]),
+            scope.clause(JournalLine.branch_id),
+        )
+    )
+    stock_value = quantize_money(Decimal(stock or 0))
+    ledger_value = quantize_money(Decimal(booked or 0))
+    return StockValueCheck(
+        stock_value=stock_value,
+        ledger_value=ledger_value,
+        difference=stock_value - ledger_value,
+    )
+
+
+def _check_batches(db: Session, scope: BranchScope | None) -> list[BatchDiscrepancy]:
     """The batches of a tracked item add up to on hand (of another item: to nothing), every batch
     quantity is the sum of its entries, and the batches of a movement add up to the movement."""
     out: list[BatchDiscrepancy] = []
-    zero = Decimal("0")
 
-    def add(
-        check: str,
-        item_id: uuid.UUID,
-        location_id: uuid.UUID,
-        expected: Decimal,
-        actual: Decimal,
-        *,
-        batch_id: uuid.UUID | None = None,
-        movement_id: uuid.UUID | None = None,
-    ) -> None:
-        location = locations.get(location_id)
-        if expected == actual or location is None:
-            return
-        if scope is not None and not scope.is_visible(location.branch_id):
-            return
-        out.append(
+    def add(check: str, stmt: Any) -> None:
+        """``stmt`` gives item, location, expected and actual quantity, batch and movement."""
+        found = stmt.subquery()
+        rows = (
+            select(found, InventoryItem.sku, Location.code, ItemBatch.batch_no)
+            .join(InventoryItem, InventoryItem.id == found.c.item_id)
+            .join(Location, Location.id == found.c.location_id)
+            .outerjoin(ItemBatch, ItemBatch.id == found.c.batch_id)
+            .where(found.c.expected != found.c.actual)
+            .order_by(InventoryItem.sku, Location.code, ItemBatch.batch_no)
+        )
+        if scope is not None:
+            rows = scope.filter(rows, Location.branch_id)
+        out.extend(
             BatchDiscrepancy(
                 check=check,
-                item_id=item_id,
-                item_sku=items[item_id].sku if item_id in items else "UNKNOWN",
-                location_id=location_id,
-                location_code=location.code,
-                batch_no=(
-                    db.scalar(select(ItemBatch.batch_no).where(ItemBatch.id == batch_id))
-                    if batch_id is not None
-                    else None
-                ),
-                movement_id=movement_id,
-                expected=expected,
-                actual=actual,
+                item_id=r.item_id,
+                item_sku=r.sku,
+                location_id=r.location_id,
+                location_code=r.code,
+                batch_no=r.batch_no,
+                movement_id=r.movement_id,
+                expected=r.expected,
+                actual=r.actual,
             )
+            for r in db.execute(rows)
         )
 
-    in_batches: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {
-        (r[0], r[1]): r[2]
-        for r in db.execute(
-            select(
-                BatchBalance.item_id, BatchBalance.location_id, func.sum(BatchBalance.quantity)
-            ).group_by(BatchBalance.item_id, BatchBalance.location_id)
+    nothing = cast(null(), PG_UUID(as_uuid=True))
+    in_batches = (
+        select(
+            BatchBalance.item_id,
+            BatchBalance.location_id,
+            func.sum(BatchBalance.quantity).label("quantity"),
         )
-    }
-    tracked = {i.id for i in items.values() if i.tracks_batches}
-    pairs = set(in_batches) | {key for key in on_hand if key[0] in tracked}
-    for item_id, location_id in sorted(pairs, key=str):
-        key = (item_id, location_id)
-        expected = on_hand.get(key, zero) if item_id in tracked else zero
-        add("balance", item_id, location_id, expected, in_batches.get(key, zero))
+        .group_by(BatchBalance.item_id, BatchBalance.location_id)
+        .subquery()
+    )
+    add(
+        "balance",
+        select(
+            InventoryItem.id.label("item_id"),
+            func.coalesce(InventoryBalance.location_id, in_batches.c.location_id).label(
+                "location_id"
+            ),
+            case(
+                (
+                    or_(InventoryItem.track_batch, InventoryItem.track_expiry),
+                    func.coalesce(InventoryBalance.quantity_on_hand, 0),
+                ),
+                else_=0,
+            ).label("expected"),
+            func.coalesce(in_batches.c.quantity, 0).label("actual"),
+            nothing.label("batch_id"),
+            nothing.label("movement_id"),
+        )
+        .select_from(InventoryBalance)
+        .join(
+            in_batches,
+            and_(
+                in_batches.c.item_id == InventoryBalance.item_id,
+                in_batches.c.location_id == InventoryBalance.location_id,
+            ),
+            full=True,
+        )
+        .join(
+            InventoryItem,
+            InventoryItem.id == func.coalesce(InventoryBalance.item_id, in_batches.c.item_id),
+        ),
+    )
 
     entries = (
         select(
@@ -2221,13 +2321,15 @@ def _check_batches(
         .group_by(StockBatchEntry.batch_id, StockBatchEntry.location_id, StockBatchEntry.item_id)
         .subquery()
     )
-    for r in db.execute(
+    add(
+        "entries",
         select(
             func.coalesce(BatchBalance.item_id, entries.c.item_id).label("item_id"),
             func.coalesce(BatchBalance.location_id, entries.c.location_id).label("location_id"),
-            func.coalesce(BatchBalance.batch_id, entries.c.batch_id).label("batch_id"),
             func.coalesce(entries.c.quantity, 0).label("expected"),
             func.coalesce(BatchBalance.quantity, 0).label("actual"),
+            func.coalesce(BatchBalance.batch_id, entries.c.batch_id).label("batch_id"),
+            nothing.label("movement_id"),
         )
         .select_from(BatchBalance)
         .join(
@@ -2237,22 +2339,24 @@ def _check_batches(
                 entries.c.location_id == BatchBalance.location_id,
             ),
             full=True,
-        )
-        .where(
-            func.coalesce(entries.c.quantity, 0) != func.coalesce(BatchBalance.quantity, 0)
-        )
-    ):
-        add("entries", r.item_id, r.location_id, r.expected, r.actual, batch_id=r.batch_id)
+        ),
+    )
 
     parts = func.sum(StockBatchEntry.quantity_delta)
-    for r in db.execute(
-        select(StockMovement.id, StockMovement.item_id, StockMovement.location_id,
-               StockMovement.quantity_delta, parts.label("parts"))
+    add(
+        "movement",
+        select(
+            StockMovement.item_id,
+            StockMovement.location_id,
+            StockMovement.quantity_delta.label("expected"),
+            parts.label("actual"),
+            nothing.label("batch_id"),
+            StockMovement.id.label("movement_id"),
+        )
         .join(StockBatchEntry, StockBatchEntry.stock_movement_id == StockMovement.id)
         .group_by(StockMovement.id)
-        .having(parts != StockMovement.quantity_delta)
-    ):
-        add("movement", r.item_id, r.location_id, r.quantity_delta, r.parts, movement_id=r.id)
+        .having(parts != StockMovement.quantity_delta),
+    )
     return out
 
 

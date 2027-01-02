@@ -183,6 +183,7 @@ class VendorBillLine(EnteredPrice, Base):
         UUID(as_uuid=True),
         ForeignKey("purchase_order_items.id", ondelete="RESTRICT"),
         nullable=True,
+        index=True,
     )
     item_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -325,6 +326,7 @@ class VendorPaymentAllocation(Base):
         UUID(as_uuid=True),
         ForeignKey("vendor_bills.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     amount_applied: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
 
@@ -548,6 +550,7 @@ class PurchaseReturnLine(EnteredPrice, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     po_receipt_line_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

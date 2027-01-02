@@ -43,6 +43,7 @@ import { downloadApiFile } from "@/lib/api";
 import { useCanSeeCosts } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
 import { printElementInIframe } from "@/lib/printHtml";
+import { useServerSort } from "@/lib/tableSort";
 import type { CountReview, CountReviewLine, StockCountDetail } from "@/types/api";
 
 const PAGE_SIZE = 50;
@@ -65,6 +66,7 @@ export function CountReviewPanel({
   const [typed, setTyped] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const sort = useServerSort(() => setPage(1));
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [dialog, setDialog] = useState<"send-back" | "leave-out" | "approve" | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -82,18 +84,19 @@ export function CountReviewPanel({
     return () => window.clearTimeout(timer);
   }, [typed]);
 
-  const load = (wanted: string, at: number, size: number, text = "") => {
+  const load = (wanted: string, at: number, size: number, text = "", order = "") => {
     const params = new URLSearchParams({
       filter: wanted,
       page: String(at),
       page_size: String(size),
     });
     if (text) params.set("search", text);
+    if (order) params.set("sort", order);
     return countGet<CountReview>(count, `/review?${params.toString()}`);
   };
   const query = useQuery({
-    queryKey: ["stock-counts", count.id, "review", count.revision, filter, search, page],
-    queryFn: () => load(filter, page, PAGE_SIZE, search),
+    queryKey: ["stock-counts", count.id, "review", count.revision, filter, search, sort.param, page],
+    queryFn: () => load(filter, page, PAGE_SIZE, search, sort.param),
     placeholderData: keepPreviousData,
   });
   const review = query.data;
@@ -296,7 +299,7 @@ export function CountReviewPanel({
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable={sort}>
             <TableHeader>
               <TableRow>
                 {isOpen && (
@@ -318,13 +321,13 @@ export function CountReviewPanel({
                     />
                   </TableHead>
                 )}
-                <TableHead>Product</TableHead>
-                <TableHead className="text-right">Expected</TableHead>
-                <TableHead className="text-right">Counted</TableHead>
-                <TableHead className="text-right">Difference</TableHead>
+                <TableHead sortKey="product">Product</TableHead>
+                <TableHead sortKey="expected" className="text-right">Expected</TableHead>
+                <TableHead sortKey="counted" className="text-right">Counted</TableHead>
+                <TableHead sortKey="difference" className="text-right">Difference</TableHead>
                 <TableHead className="text-right">Moved after</TableHead>
                 {canSeeCosts && (
-                  <TableHead className="text-right">
+                  <TableHead sortKey="cost_value" className="text-right">
                     {count.status === "posted" ? "Value" : "Value at today's cost"}
                   </TableHead>
                 )}

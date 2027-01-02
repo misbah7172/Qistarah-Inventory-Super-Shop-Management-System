@@ -15,7 +15,12 @@ from app.main import app
 from app.models.accounting import Account, JournalEntry, JournalLine
 from app.models.cash import DrawerSession, PaymentMode
 from app.services.accounting_service import reconcile_general_ledger
-from tests.conftest import login_client, make_user, set_role_permissions
+from tests.conftest import (
+    login_client,
+    make_user,
+    older_fiscal_years,
+    set_role_permissions,
+)
 from tests.test_document_posting_characterization import Shop
 
 DHAKA = ZoneInfo("Asia/Dhaka")
@@ -115,6 +120,7 @@ class Till:
         self.safe = self.account("1000")
         self.bank = self.account("1010")
         self.owner = self.new_account("3200", "Owner", "equity", "owner_equity")
+        older_fiscal_years(self.db)
         self.put_in_safe("10000", "2026-01-01")
         self.admin.ok("PUT", "/counters/safe-account", {"account_id": self.safe})
         made = self.admin.ok(

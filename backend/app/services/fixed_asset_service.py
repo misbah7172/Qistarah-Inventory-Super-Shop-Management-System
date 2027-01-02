@@ -19,6 +19,7 @@ Conventions
 import calendar
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -256,7 +257,15 @@ def _entry_out(e: DepreciationEntry) -> DepreciationEntryOut:
     )
 
 
-def _asset_out(db: Session, a: FixedAsset, *, with_entries: bool = False) -> FixedAssetOut:
+def _asset_out(
+    db: Session,
+    a: FixedAsset,
+    *,
+    with_entries: bool = False,
+    codes: dict[uuid.UUID, str] | None = None,
+    head_office_id: uuid.UUID | None = None,
+) -> FixedAssetOut:
+    """A list passes the branch codes and the head office, so they are read once."""
     entries: list[DepreciationEntryOut] = []
     if with_entries:
         entries = [
@@ -273,11 +282,11 @@ def _asset_out(db: Session, a: FixedAsset, *, with_entries: bool = False) -> Fix
     def label(acc: Account) -> str:
         return f"{acc.code} - {acc.name}"
 
-    branch_id = _effective_branch_id(db, a)
+    branch_id = a.branch_id or head_office_id or default_branch_id(db)
     return FixedAssetOut(
         id=a.id,
         branch_id=branch_id,
-        branch_code=branch_codes(db).get(branch_id, ""),
+        branch_code=(codes if codes is not None else branch_codes(db)).get(branch_id, ""),
         asset_number=a.asset_number,
         name=a.name,
         description=a.description,
@@ -319,23 +328,34 @@ def _asset_out(db: Session, a: FixedAsset, *, with_entries: bool = False) -> Fix
     )
 
 
-def _run_out(
+def _runs_out(
     db: Session,
-    r: DepreciationRun,
+    runs: Sequence[DepreciationRun],
     users: dict[uuid.UUID, str],
     scope: BranchScope | None = None,
-) -> DepreciationRunOut:
-    """A run; with a non-'all' scope only the entries of assets in scope (and their sum)."""
+) -> list[DepreciationRunOut]:
+    """Runs; with a non-'all' scope only the entries of assets in scope (and their sum)."""
     stmt = (
         select(DepreciationEntry)
         .options(selectinload(DepreciationEntry.run), selectinload(DepreciationEntry.asset))
-        .where(DepreciationEntry.run_id == r.id)
+        .where(DepreciationEntry.run_id.in_([r.id for r in runs]))
     )
     if scope is not None and not scope.is_all:
         stmt = stmt.join(FixedAsset, FixedAsset.id == DepreciationEntry.asset_id).where(
             _asset_branch_clause(db, scope)
         )
-    entries = db.scalars(stmt).all()
+    entries: dict[uuid.UUID, list[DepreciationEntry]] = {}
+    for entry in db.scalars(stmt):
+        entries.setdefault(entry.run_id, []).append(entry)
+    return [_run_out(r, entries.get(r.id, []), users, scope) for r in runs]
+
+
+def _run_out(
+    r: DepreciationRun,
+    entries: list[DepreciationEntry],
+    users: dict[uuid.UUID, str],
+    scope: BranchScope | None,
+) -> DepreciationRunOut:
     partial = scope is not None and not scope.is_all
     return DepreciationRunOut(
         id=r.id,
@@ -372,12 +392,24 @@ def list_assets(
 ) -> list[FixedAssetOut]:
     stmt = (
         select(FixedAsset)
+        .options(
+            selectinload(FixedAsset.location),
+            selectinload(FixedAsset.vendor),
+            selectinload(FixedAsset.asset_account),
+            selectinload(FixedAsset.accumulated_depreciation_account),
+            selectinload(FixedAsset.depreciation_expense_account),
+        )
         .where(_asset_branch_clause(db, scope))
         .order_by(FixedAsset.asset_number)
     )
     if status_filter:
         stmt = stmt.where(FixedAsset.status == status_filter)
-    return [_asset_out(db, a) for a in db.scalars(stmt).all()]
+    codes = branch_codes(db)
+    head_office_id = default_branch_id(db)
+    return [
+        _asset_out(db, a, codes=codes, head_office_id=head_office_id)
+        for a in db.scalars(stmt).all()
+    ]
 
 
 def get_asset(
@@ -857,11 +889,12 @@ def run_depreciation(
         run_ids.append(run_id)
     db.commit()
     users = _usernames(db)
-    return [_run_out(db, r, users) for r in db.scalars(
-        select(DepreciationRun).where(DepreciationRun.id.in_(run_ids)).order_by(
-            DepreciationRun.period_end
-        )
-    ).all()]
+    runs = db.scalars(
+        select(DepreciationRun)
+        .where(DepreciationRun.id.in_(run_ids))
+        .order_by(DepreciationRun.period_end)
+    ).all()
+    return _runs_out(db, runs, users)
 
 
 def list_runs(db: Session, *, limit: int = 100, scope: BranchScope) -> list[DepreciationRunOut]:
@@ -877,7 +910,7 @@ def list_runs(db: Session, *, limit: int = 100, scope: BranchScope) -> list[Depr
             .where(_asset_branch_clause(db, scope))
         )
         stmt = stmt.where(DepreciationRun.id.in_(visible_runs))
-    return [_run_out(db, r, users, scope) for r in db.scalars(stmt.limit(limit)).all()]
+    return _runs_out(db, db.scalars(stmt.limit(limit)).all(), users, scope)
 
 
 def reverse_run(
@@ -961,7 +994,7 @@ def reverse_run(
         details={"run_number": run.run_number, "reason": run.reversal_reason},
     )
     db.commit()
-    return _run_out(db, run, _usernames(db))
+    return _runs_out(db, [run], _usernames(db))[0]
 
 
 # ---------------------------------------------------------------------- disposal

@@ -530,6 +530,8 @@ def ensure_system_roles(db: Session) -> None:
                 is_active=True,
                 data_scope=seed.data_scope.value,
                 single_active_session=seed.single_active_session,
+                max_line_discount_pct=seed.max_discount_pct,
+                max_invoice_discount_pct=seed.max_discount_pct,
             )
             role.permissions = [RolePermission(permission=c) for c in sorted(seed.permissions)]
             db.add(role)

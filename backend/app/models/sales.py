@@ -197,6 +197,10 @@ class SalesInvoice(Base):
         CheckConstraint("subtotal >= 0", name="non_negative_inv_subtotal"),
         CheckConstraint("discount_total >= 0", name="non_negative_inv_discount"),
         CheckConstraint("total >= 0", name="non_negative_inv_total"),
+        CheckConstraint(
+            "bill_discount_total >= 0 AND bill_discount_total <= discount_total",
+            name="bill_discount_within_total",
+        ),
         CheckConstraint("amount_paid >= 0", name="non_negative_inv_amount_paid"),
         CheckConstraint("amount_credited >= 0", name="non_negative_inv_amount_credited"),
         CheckConstraint(
@@ -246,6 +250,10 @@ class SalesInvoice(Base):
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     discount_total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # Part of ``discount_total`` given on the whole bill (POS); it is spread over the lines.
+    bill_discount_total: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     total: Mapped[Decimal] = mapped_column(
@@ -330,6 +338,10 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
         CheckConstraint("discount_amount >= 0", name="non_negative_inv_line_disc_amt"),
         CheckConstraint("line_total >= 0", name="non_negative_inv_line_total"),
         CheckConstraint("quantity_returned >= 0", name="non_negative_inv_line_qty_returned"),
+        CheckConstraint(
+            "bill_discount_amount >= 0 AND bill_discount_amount <= discount_amount",
+            name="bill_discount_within_line",
+        ),
         CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
         *entry_checks("quantity", "entered_unit_price"),
     )
@@ -347,6 +359,7 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     shipment_item_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -368,6 +381,10 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
         Numeric(7, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # Share of the discount on the whole bill, included in ``discount_amount``.
+    bill_discount_amount: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
@@ -510,6 +527,7 @@ class CustomerPaymentAllocation(Base):
         UUID(as_uuid=True),
         ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     amount_applied: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
 
@@ -623,11 +641,13 @@ class SalesReturnLine(EnteredPrice, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     sales_invoice_line_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("sales_invoice_lines.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     stock_movement_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

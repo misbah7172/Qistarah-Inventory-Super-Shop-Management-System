@@ -465,7 +465,7 @@ export function ItemBatchesCard({ item }: { item: ItemWithStock }) {
             {query.error.message}
           </Alert>
         )}
-        <Table>
+        <Table sortable>
           <TableHeader>
             <TableRow>
               <TableHead>Batch</TableHead>

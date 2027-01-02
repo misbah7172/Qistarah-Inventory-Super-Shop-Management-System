@@ -131,7 +131,7 @@ function Drawers({ day, onCount, onReopen }: {
     return <p className="text-sm text-muted-foreground">No cash drawer was opened on this day.</p>;
   }
   return (
-    <Table>
+    <Table sortable>
       <TableHeader>
         <TableRow>
           <TableHead>Counter</TableHead>
@@ -155,7 +155,7 @@ function Drawers({ day, onCount, onReopen }: {
             <TableCell className="text-right tabular-nums">
               {s.counted_cash === null ? "–" : formatCurrency(s.counted_cash, symbol)}
             </TableCell>
-            <TableCell>
+            <TableCell data-sort={s.difference ?? ""}>
               {s.difference === null ? (
                 <Badge variant="success">Open</Badge>
               ) : (
@@ -334,7 +334,7 @@ export function DayClosePage() {
             <p className="text-sm text-muted-foreground">No day was closed yet.</p>
           )}
           {(historyQuery.data?.length ?? 0) > 0 && (
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>Day</TableHead>
@@ -353,7 +353,7 @@ export function DayClosePage() {
                     <TableCell className="text-right tabular-nums">
                       {formatCurrency(d.safe_counted, symbol)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-sort={d.difference}>
                       <DifferenceText value={d.difference} />
                       {d.note && <div className="text-xs text-muted-foreground">{d.note}</div>}
                     </TableCell>

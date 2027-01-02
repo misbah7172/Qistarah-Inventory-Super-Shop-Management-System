@@ -82,6 +82,7 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import lock_item_costs, lock_or_create_balance
 from app.services.sequence_service import next_sequence_codes
+from app.services.sorting import sort_rows
 from app.services.stock_adjustment_service import create_count_adjustment, other_checker_exists
 from app.services.stock_count_guard import OPEN_COUNT, open_count_at
 from app.services.stock_count_review import Evaluated
@@ -1755,6 +1756,8 @@ def review_count(
     scope: BranchScope,
     wanted: ReviewFilter = "all",
     search: str | None = None,
+    sort: str | None = None,
+    can_see_costs: bool = True,
     page: int = 1,
     page_size: int = 100,
 ) -> CountReviewOut:
@@ -1768,6 +1771,19 @@ def review_count(
             for r in shown
             if any(term in (text or "").casefold() for text in (r.sku, r.name, r.name_bn))
         ]
+    shown = sort_rows(
+        shown,
+        sort,
+        {
+            "product": lambda r: r.name.casefold(),
+            "expected": lambda r: r.expected,
+            "counted": lambda r: r.counted,
+            "difference": lambda r: r.difference,
+            "cost_value": lambda r: r.cost_value,
+        },
+        cost_keys=frozenset({"cost_value"}),
+        can_see_costs=can_see_costs,
+    )
     page_rows = shown[(page - 1) * page_size : page * page_size]
     stock_count_review.add_movements(db, count, page_rows)
     stock_count_review.add_voided(db, count, page_rows)

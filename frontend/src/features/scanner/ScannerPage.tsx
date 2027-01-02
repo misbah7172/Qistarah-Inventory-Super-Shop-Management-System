@@ -572,7 +572,7 @@ export function ScannerPage() {
 
             {(balancesQuery.data ?? []).length > 0 && (
               <div className="overflow-hidden rounded-md border">
-                <Table>
+                <Table sortable>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Location</TableHead>

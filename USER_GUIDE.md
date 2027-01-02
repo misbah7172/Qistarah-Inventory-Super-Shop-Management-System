@@ -26,7 +26,7 @@ This guide explains how to use every part of the platform in simple, everyday la
 > - **Super Admin** (was *Admin*): every permission, including reopening accounting periods and managing roles.
 > - **Owner / Admin:** everything except the super-admin-only controls.
 > - **Branch Manager** (was *Inventory Manager*): items, orders, receiving, transfers, sales and reports for their branches.
-> - **Cashier** (was *Operator*): sales, scanning, receiving and transfers. Cannot add or change product barcodes.
+> - **Cashier** (was *Operator*): selling at the counter, scanning, receiving and transfers. Cannot add or change product barcodes.
 > - **Warehouse Keeper:** receiving, transfers, stock counts and adjustment requests.
 > - **Accountant:** accounting, payables, banking, fixed assets, recurring templates and reports.
 > - **Viewer:** read-only.
@@ -39,10 +39,12 @@ This guide explains how to use every part of the platform in simple, everyday la
 
 Use the left sidebar to switch between areas:
 
-- **Dashboard:** Today's overview (Total Stock Value, Item counts, Open Purchase Orders, Shipments, Low-Stock warnings, Recent Activity).
+- **Dashboard:** Today's overview. You only see the cards that your role may see.
+  - **Total money in all accounts**, and how it is split: **Cash** (safes, cash drawers and Cash on Hand), **Mobile wallets** (bKash, Nagad, Rocket) and **Bank and other accounts**. When one branch is selected, the cards show what that branch received and paid; choose **All branches** for the real balances.
+  - **Sales today**, **Customers owe us**, **We owe suppliers**, **Stock value**, units, products, open purchase orders, items to reorder, items below zero and expiring batches. Cashiers do not see money or sales, because they count the cash first.
 - **Barcode Scanner** (also **Quick Scan** button at the top right): Instantly look up, edit, or add items by scanning barcodes or QR codes.
 - **Inventory:** Master list of every product and service you buy, build, or sell.
-- **Services** and other type pages: the same list, filtered by type.
+- **Sort any list:** click a column heading to sort, click again to turn the order around, a third time for the usual order. Lists with pages are sorted over all pages. Empty values and totals stay at the end.
 - **BOM / Composition:** Build lists (recipes) showing which parts make up a module or finished machine.
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
@@ -69,7 +71,7 @@ Older items may still have one of these assembly types. They keep working, but y
 2. **Factory-Made Module:** Ready-made assemblies you buy complete from a supplier. You can optionally list what is inside them for reference, without deducting your own loose parts.
 3. **Custom-Made Module:** Sub-assemblies that your team builds in-house using your own parts.
 4. **Finished Machine:** Complete final products built from your parts and/or modules, ready to deliver to customers.
-5. **Service:** Non-physical services you buy or sell (for example: domain registration, software subscriptions, cloud hosting, installation, maintenance, support). Services do not track warehouse stock or serial numbers and can be set as **One-Time** or **Recurring (e.g. 12-Month Period)**. When a recurring service is delivered on a Shipment or received on a Purchase Order, its renewal date (+12 months) is tracked under **Services → Recurring Renewals**, on the **Dashboard**, and in **Reports**.
+5. **Service:** Non-physical services you buy or sell (for example: domain registration, software subscriptions, cloud hosting, installation, maintenance, support). Services do not track warehouse stock or serial numbers and can be set as **One-Time** or **Recurring (e.g. 12-Month Period)**. When a recurring service is delivered on a Shipment or received on a Purchase Order, its renewal date (+12 months) is tracked in **Reports → Recurring Services & Renewals**.
 
 ### What does "Individually Serialized" mean?
 - **Checked (ON):** Every single unit gets its own unique serial number (either scanned from the manufacturer's `S/N:` sticker when receiving stock/POs, or auto-generated like `QST-FD-000001`). Use this for **printers, finished machines, or any component/module** where you need to know which exact serial number is in stock versus installed inside which module or machine.
@@ -81,7 +83,7 @@ For goods with a batch number or an expiry date (food, medicine, cosmetics), tic
 
 ## 4. Adding & Editing Items
 
-You can add items from **Inventory** or **Services**:
+You can add items from **Inventory**:
 
 ### Option A: Add a Basic Item (`+ New Item`)
 1. Click **+ New Item**.
@@ -445,13 +447,13 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 | Business / QuickBooks Tool | Where to Open in the Menu | What It Tracks |
 | :--- | :--- | :--- |
 | **Company Currency & Prefixes** | **Users & Settings → System & Scale** | Company name, currency code & symbol (`$`, `৳`, `€`), and code prefixes |
-| **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines / Services** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
+| **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
 | **Vendor & Customer Book** | **Recipients** | Saved supplier and customer contacts, emails, phones, and multiple addresses |
 | **Supplier Orders & Restock List** | **Purchase Orders** (**Purchase Orders** & **Low-Stock Reorder** tabs) | Low-stock auto-reorder list, Draft → Ordered → Received tracking, On-Order qty, printable PO |
 | **Delivery Pricing & Packing Slips** | **Shipments** | Line-item selling prices, printable A4 packing slips (with optional price toggle), and delivery tracking |
 | **Cost of Goods Sold (COGS) & Margin** | **Reports → Shipped COGS & Gross Margin** | Cost vs. billed revenue and gross profit margin on shipped products and services |
 | **Inventory Asset Valuation** | **Dashboard** & **Reports** | Total value of loose shelf stock plus parts built inside custom modules & machines |
-| **Recurring Service Renewals (12-Mo)** | **Services → Recurring Renewals** & **Dashboard** | 12-month & custom renewal dates for clients and vendors (`Active`, `Due Soon ≤ 30d`, `Overdue`) |
+| **Recurring Service Renewals (12-Mo)** | **Reports → Recurring Services & Renewals** | 12-month & custom renewal dates for clients and vendors (`Active`, `Due Soon ≤ 30d`, `Overdue`) |
 | **Financial Ledger & Reconciliation** | **Stock Movements** | Full journal of every stock/cost change, **Reverse** entries, and **Verify Ledger Reconciliation** |
 | **Accounting / Spreadsheet Export** | **Reports → Export CSV** | Downloads valuation, COGS, purchase orders, and renewals as `.csv` for Excel or bookkeeping |
 
@@ -470,7 +472,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Selling Price (optional)** (or **Service Price / Rate** for services). This is the head-office retail price. Other prices are in **Sales → Price List**.
 2. As you receive new stock at updated supplier prices (**Receive Stock** or **Purchase Orders → Receive Goods**), the system recalculates the item's **weighted-average unit cost** automatically.
 3. When creating a BOM in **With BOM** or **BOM / Composition**, click **Use as Unit Cost** to roll up the exact parts cost into the finished module or machine.
-4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
+4. Check live totals anytime on the **Dashboard** (**Stock value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
 
 #### C. Order From Suppliers & Prevent Stockouts (`Purchase Orders`)
 1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose stock, open orders and incoming transfers are at or below its **reorder level**.
@@ -494,12 +496,12 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 - **Inventory Valuation (Loose Assets):** In **Reports**, shows current shelf quantity, unit cost, total asset value, and potential retail value per item.
 - **Loose vs. Embedded Component Valuation:** Shows both loose shelf stock value AND value currently sitting inside custom-made modules and finished machines.
 - **Auditable Journal & Reversals (`Stock Movements`):** Every receipt, build, adjustment, return, and shipment is recorded in an append-only ledger with value impact. To fix a past mistake without erasing history, click **Reverse** on a row and enter a reason. Movements created by a document (PO receipts, stock adjustments, transfers, shipments, sales, purchase returns) cannot be reversed here — use that document's own reverse/return action so the document and the General Ledger stay in sync.
-- **Verify Ledger Reconciliation:** Click **Verify Ledger Reconciliation** at the top right of **Stock Movements** to double-check that every warehouse balance matches the ledger sum with zero discrepancies.
+- **Verify Ledger Reconciliation:** Click **Verify Ledger Reconciliation** at the top right of **Stock Movements** to check that the stock of every item in every location equals the sum of its movements, and that batches add up. It only reads; nothing is changed. Every difference is listed with the item, the location and both quantities. People who may see costs and accounting also see the stock value next to the Inventory account. Goods received without a purchase order are not booked in accounting, so they show up there as a difference.
 
-#### F. Manage 12-Month Recurring Services (`Services` & `Dashboard`)
-1. Under **Services** (or `+ New Item` → **Service**), turn on **Recurring service** and keep **12 months** (or pick another period).
-2. Confirming a client **Shipment** or receiving a supplier **Purchase Order** for that service automatically creates a renewal schedule under **Services → Recurring Renewals**.
-3. Check **Dashboard → Upcoming Service Renewals (Next 30 Days & Overdue)** for upcoming renewals, click **Renew (+12m)** after renewal, or export **Reports → Recurring Services & Renewals (12-Mo)**.
+#### F. Manage 12-Month Recurring Services (`Inventory` & `Reports`)
+1. Under **Inventory → + New Item → Service**, turn on **Recurring service** and keep **12 months** (or pick another period).
+2. Confirming a client **Shipment** or receiving a supplier **Purchase Order** for that service automatically creates a renewal schedule.
+3. See upcoming and overdue renewals in **Reports → Recurring Services & Renewals (12-Mo)**, where you can also export them. The separate Services page was removed.
 
 > **ERP Phase 1 Active:** Full double-entry Chart of Accounts, General Ledger Journals, Fiscal Period locking, per-warehouse Weighted Average Cost, and one-time CSV Opening Setup are now live under **Accounting & GL** and **Opening Setup**.
 
@@ -507,7 +509,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 1. Open **Accounting & GL**:
    - **Chart of Accounts:** Review seeded control accounts (`1000` Cash, `1010` Operating Bank, `1100` AR, `1200` Inventory Asset, `2000` AP, `2100` GRNI, `3000` Opening Balance Equity, `4000` Sales Revenue, `5000` COGS, `6000` Operating Expenses) or add custom accounts (`+ New Account`).
    - **Journal Entries:** Create balanced double-entry journals (Debits must equal Credits before posting), save drafts, post, or **Reverse** posted entries without deleting history. Only manual and opening-balance journals can be reversed from this screen; journals created by bills, payments, invoices, receipts, returns, transfers or adjustments must be reversed from that document.
-   - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
+   - **Fiscal Years & Periods:** A new fiscal year is added by itself when the last one has ended; you can also create one earlier by hand. **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
 2. Open **Opening Setup** to bring your data in at the start (next section).
 
@@ -586,6 +588,7 @@ If the connection breaks during an import, the page says *We do not know if it w
 1. **Customers Directory (`Customers`):** Maintain customer payment terms, optional Credit Limits, and live **Open AR** balances.
 2. **Quotations / Estimates (`Quotations`):** Build proposals using QuickBooks-style **`+/-`** line controls and line discounts (`-`). Quotations have zero stock/GL impact and convert in one click into Sales Invoices without retyping.
 3. **Sales Invoices & Collections (`Sales Invoices`):**
+   - **Find an invoice or a payment:** type the number, or the customer's name or phone. The list shows 50 per page; search and sorting work over all of them.
    - **Standalone / Quote Invoice:** Posting deducts warehouse stock & serials and posts **Dr Accounts Receivable `1100` / Cr Sales Revenue `4000`** plus **Dr COGS `5000` / Cr Inventory `1200`**.
    - **Invoice from Confirmed Shipment:** Bills any dispatched shipment via **Invoice from Shipment** (clears `1400 Shipped Not Invoiced` into `5000 COGS` without deducting inventory a second time).
    - **Credit Limit & Collections:** Admin can override credit-limit blocks with a reason, collect partial or multi-invoice payments (**Dr Bank-Cash / Cr AR `1100`**), and monitor live **AR (1100)** and **SNI (1400)** reconciliation.
@@ -630,10 +633,9 @@ Bank feeds / online banking import and sales tax are **not** part of this phase 
 ---
 
 ### 11e. Quick Sale & Financial Reports (Phase 6)
-1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
+1. **Quick Sale (`Quick Sale`):** a counter checkout for walk-in or known customers. In a branch with counters it works as described in 11k, "Selling at the counter". The points below are for branches without counters; there the right *Post sales invoices* is needed.
    - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Pieces and cartons of the same item are separate lines. Items sold by weight can have a quantity below 1. Adjust quantity with **`+/-`** and edit the price if needed. The price comes from the Price List for the customer's price group; if it is empty, type one. Serialized items need one serial number per unit.
    - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due. For weighed goods the total is rounded to 2 decimals for this. While a sale is being saved the cart is locked; scan the next item when it is done.
-   - In a branch with counters you need an open cash drawer (see 11k). You choose a payment method, and the system chooses the account.
    - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
    - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
 2. **Financial Reports (`Financial Reports`):** computed live from posted journals; each report has **CSV** and **Print**.
@@ -657,7 +659,7 @@ If what you need is not in a dropdown, you do not have to leave the screen:
 | --- | --- | --- |
 | Vendor dropdown (Bills, Bill Payments, Expenses, Purchase Orders, Purchase Returns, Fixed Assets, Recurring) | **Vendors** | Admin, Inventory Manager, Operator |
 | Customer dropdown (Quotations, Sales Invoices, Customer Payments, Quick Sale, Recurring) | **Customers** | Admin, Inventory Manager, Operator |
-| Item dropdown (Purchase Orders, Quotations / Invoices lines, Stock Adjustments, BOMs, Services, Recurring) | **Inventory** (item catalogue), with zero stock | Users with item edit rights |
+| Item dropdown (Purchase Orders, Quotations / Invoices lines, Stock Adjustments, BOMs, Recurring) | **Inventory** (item catalogue), with zero stock | Users with item edit rights |
 | Account dropdown (Journal Entries, Banking, Expenses, Bills, Stock Adjustments, Fixed Assets, Recurring, payment / deposit accounts) | **Chart of Accounts** | Admin |
 | Warehouse / location dropdown (Invoices, Quotations, Quick Sale, Sales Returns, Expenses, Transfers destination, Fixed Assets) | **Users & Settings → Locations** | Users with location edit rights |
 
@@ -736,7 +738,7 @@ Only the **Super Admin** (or a role holding *Manage roles*) sees this page.
 - The list shows every role, its code, data scope, number of permissions and number of users. **System** roles are built in: they can be edited but not deleted. The **Super Admin** role is read-only apart from its name, description and discount limits: it always holds every permission.
 - **New Role / Edit:** give a code (lower-case letters, digits and `_`, fixed once saved), a name, an optional Bangla name and description, the **data scope** and the permissions. The permission matrix is grouped by module; the module checkbox ticks or clears the whole module. Permissions marked **Sensitive** (posting, approvals, overrides, cost prices, user and role management...) deserve extra care. Permissions marked **Needs costs** (vendor bills and payments, purchase returns, recurring templates, PO advances) show supplier prices and require *View cost prices and margins* on the same role: if one is ticked without it, a red message explains why Save is disabled and an **Add costs:read** button fixes it.
 - **Data scope:** *Assigned branches* (default) lets users switch between the branches assigned to them; *Default branch only* locks users to their default branch; *All branches* is only allowed for roles that hold *Work across all branches*.
-- **Discount limits** (max line %, max invoice %, max amount) are stored on the role now and will be enforced at the POS in a later release.
+- **Discount limits** count at the counter (see 11k): the highest discount on one product (%), on the whole bill with all its discounts together (%), and the highest amount per bill. Empty means no limit. They start with 5% for Cashier and 15% for Branch Manager; Owner and Super Admin have no limit. A role with *Override discount limit* has no limit either. They do not count on the Sales Invoices page.
 - **Allow only one signed-in device per user:** signing in on a new device signs the user out of the others. It is on for **Cashier** and off for the other roles; a change works from the user's next sign-in. If the same rule is switched on in *Users & Settings*, it applies to everybody whatever the role says.
 - Changes to permissions and data scope apply on the user's next action; no new login is needed.
 - Safety rules: a role that users still hold cannot be deleted or deactivated (reassign them first); at least one active Super Admin must always remain, so the last one cannot be demoted or deactivated; you can only grant permissions you hold yourself, only a Super Admin can make someone a Super Admin, and a user who holds permissions you do not have cannot be edited by you. Every role change and every change of a user's role is written to the audit log.
@@ -759,6 +761,19 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 - **Open drawer:** choose the counter, count the change money from the safe and enter it. One person has one open drawer, and one counter is used by one person.
 - **Move cash to safe / Get change from safe:** use these when the drawer is too full or has no change.
 - **Close drawer:** count all cash in the drawer, by notes and coins or as one total, and put it all in the safe. Only then the page shows if it is short, over or exact. The difference is booked in *6400 Cash Over / Short*.
+
+**Selling at the counter (`Sales → Quick Sale`):**
+
+1. Scan or choose the products. The price comes from the Price List. Only a role with *Override selling price* can type another price.
+2. **Discount:** enter it next to a product, or under *Discount on the bill*. Click **%** to change to ৳ and back. The discount on the bill is shared over all products, so a product that comes back is refunded at the price that was really paid.
+3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
+4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
+
+**When a manager must approve:** a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
+
+**The customer pays later:** first choose the customer by name, then tick *The customer pays the rest later* and enter what is paid now (or nothing). A walk-in customer cannot pay later. The credit limit of the customer still counts. Receive the rest later under `Sales → Customer Payments`.
+
+**Minimum price:** a discount below the minimum price of a product is refused, also with an approval. Only the Super Admin can allow it, with a reason.
 
 **End of the day (`Sales → Day Close`, manager and owner):**
 

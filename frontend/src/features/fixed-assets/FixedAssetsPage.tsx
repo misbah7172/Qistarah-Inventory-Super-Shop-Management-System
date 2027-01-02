@@ -393,7 +393,7 @@ export function FixedAssetsPage() {
             <Alert variant="destructive">{(assetsQuery.error as Error).message}</Alert>
           )}
           <Card>
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>Asset</TableHead>
@@ -454,7 +454,7 @@ export function FixedAssetsPage() {
 
         <TabsContent value="runs">
           <Card>
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>Run</TableHead>

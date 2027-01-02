@@ -24,6 +24,7 @@ import { daysLeftText } from "@/lib/batches";
 import { ALL_BRANCHES, getActiveBranch, resolveWriteBranch, useOnBranchSwitch } from "@/lib/branch";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { useCurrency } from "@/lib/currency";
+import { useServerSort } from "@/lib/tableSort";
 import type { BatchStock, BatchSummaryCounts, PaginatedResponse } from "@/types/api";
 
 /** Value of the select -> statuses of the API. */
@@ -65,6 +66,7 @@ export function ExpiryDatesPage() {
   const search = searchParams.get("search") ?? "";
   const [typed, setTyped] = useState(search);
   const [page, setPage] = useState(1);
+  const sort = useServerSort(() => setPage(1));
   useOnBranchSwitch(() => setPage(1));
   const setParam = (key: string, value: string) => {
     setPage(1);
@@ -86,11 +88,12 @@ export function ExpiryDatesPage() {
   }, [typed, search]);
 
   const listQuery = useQuery({
-    queryKey: ["items", "batches", "list", filter.statuses, search, page],
+    queryKey: ["items", "batches", "list", filter.statuses, search, sort.param, page],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
       filter.statuses.forEach((s) => params.append("status", s));
       if (search) params.set("search", search);
+      if (sort.param) params.set("sort", sort.param);
       return apiRequest<PaginatedResponse<BatchStock>>(`/inventory/batches?${params.toString()}`);
     },
     placeholderData: keepPreviousData,
@@ -145,17 +148,17 @@ export function ExpiryDatesPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable={sort}>
             <TableHeader>
               <TableRow>
-                <TableHead>Item</TableHead>
-                <TableHead>Batch</TableHead>
-                {allBranches && <TableHead>Branch</TableHead>}
-                <TableHead>Location</TableHead>
-                <TableHead>Expiry date</TableHead>
+                <TableHead sortKey="item">Item</TableHead>
+                <TableHead sortKey="batch">Batch</TableHead>
+                {allBranches && <TableHead sortKey="branch">Branch</TableHead>}
+                <TableHead sortKey="location">Location</TableHead>
+                <TableHead sortKey="expiry_date">Expiry date</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Quantity</TableHead>
-                {canSeeCosts && <TableHead className="text-right">Value</TableHead>}
+                <TableHead sortKey="quantity" className="text-right">Quantity</TableHead>
+                {canSeeCosts && <TableHead sortKey="stock_value" className="text-right">Value</TableHead>}
                 <TableHead />
               </TableRow>
             </TableHeader>

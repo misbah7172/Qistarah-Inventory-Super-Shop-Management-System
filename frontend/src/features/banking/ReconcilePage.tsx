@@ -311,7 +311,7 @@ export function ReconcilePage() {
               </div>
             )}
 
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10" />
@@ -390,7 +390,7 @@ export function ReconcilePage() {
             <CardTitle className="text-base">Reconciliation history</CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>Statement date</TableHead>
@@ -434,7 +434,7 @@ export function ReconcilePage() {
                           {r.status.replace("_", " ")}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-xs">
+                      <TableCell data-sort={r.completed_at ?? ""} className="text-xs">
                         {r.completed_at
                           ? `${r.completed_by_username ?? ""} ${r.completed_at.slice(0, 10)}`
                           : r.void_reason ?? "—"}

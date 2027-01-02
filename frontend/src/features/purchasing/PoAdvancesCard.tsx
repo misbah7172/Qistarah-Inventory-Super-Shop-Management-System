@@ -167,7 +167,7 @@ export function PoAdvancesCard({
         </dl>
 
         {po.advances.length > 0 && (
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Advance</TableHead>
@@ -244,7 +244,7 @@ export function PoAdvancesCard({
                       </TableCell>
                     </TableRow>
                     {adv.applications.map((ap) => (
-                      <TableRow key={ap.id} className="bg-muted/30 text-xs">
+                      <TableRow key={ap.id} data-detail="" className="bg-muted/30 text-xs">
                         <TableCell colSpan={3} className="pl-8 text-muted-foreground">
                           Applied to bill{" "}
                           <Link to={`/bills?billId=${ap.bill_id}`} className="font-mono hover:underline">

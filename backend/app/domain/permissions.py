@@ -9,6 +9,7 @@ deltas (checked by ``tests/test_roles.py``).
 """
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Protocol
 
 from app.domain.enums import RoleDataScope, UserRole
@@ -128,6 +129,7 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("sales_returns:write", "Record sales returns", "বিক্রয় ফেরত"),
     _p("wholesale:write", "Wholesale sales", "পাইকারি"),
     _p("pos:sell", "Sell at POS", "পিওএস বিক্রয়"),
+    _p("pos:approve", "Approve discounts and due bills at the counter", "অনুমোদন", sensitive=True),
     _p("pos:hold", "Hold POS bills", "বিল হোল্ড"),
     _p("pos:open_drawer", "Open cash drawer", "ড্রয়ার খোলা", sensitive=True),
     _p("pos:close_drawer", "Close cash drawer", "ড্রয়ার বন্ধ"),
@@ -242,6 +244,7 @@ _CASHIER = frozenset(
         "sales:read",
         "documents:read",
         "sales:write",
+        "pos:sell",  # phase 42: the counter only; other invoices still need sales:post
         "pos:open_drawer",  # phase 41: the own drawer
         "pos:close_drawer",
     }
@@ -300,6 +303,8 @@ _BRANCH_MANAGER = frozenset(
         "banking:read",
         "recurring:read",
         "fixed_assets:read",
+        "pos:sell",  # phase 42
+        "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",
         "pos:close_drawer",
         "pos:day_close",  # phase 41: every drawer and the day close of their own branch
@@ -373,6 +378,8 @@ class SystemRoleSeed:
     permissions: frozenset[str]
     # Used only when the role is first created; admins may change it afterwards.
     single_active_session: bool = False
+    # Discount at the counter without approval, per line and for the whole bill. None = no limit.
+    max_discount_pct: Decimal | None = None
 
 
 SYSTEM_ROLES: tuple[SystemRoleSeed, ...] = (
@@ -399,6 +406,7 @@ SYSTEM_ROLES: tuple[SystemRoleSeed, ...] = (
         "Runs a branch: stock, purchasing and sales.",
         RoleDataScope.ASSIGNED,
         _BRANCH_MANAGER,
+        max_discount_pct=Decimal("15"),
     ),
     SystemRoleSeed(
         CASHIER,
@@ -408,6 +416,7 @@ SYSTEM_ROLES: tuple[SystemRoleSeed, ...] = (
         RoleDataScope.ASSIGNED,
         _CASHIER,
         single_active_session=True,
+        max_discount_pct=Decimal("5"),
     ),
     SystemRoleSeed(
         WAREHOUSE_KEEPER,

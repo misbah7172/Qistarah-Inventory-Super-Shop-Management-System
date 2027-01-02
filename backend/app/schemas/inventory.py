@@ -107,6 +107,8 @@ class StockMovementOut(BaseModel):
 class ReconciliationDiscrepancy(BaseModel):
     item_id: uuid.UUID
     item_sku: str
+    item_name: str
+    unit_of_measure: str
     location_id: uuid.UUID
     location_code: str
     balance_on_hand: Decimal
@@ -129,11 +131,22 @@ class BatchDiscrepancy(BaseModel):
     actual: Decimal
 
 
+class StockValueCheck(BaseModel):
+    """Stock at cost and the inventory accounts of the ledger. Costs are rounded per receipt, so a
+    very small difference is normal."""
+
+    stock_value: Decimal
+    ledger_value: Decimal
+    difference: Decimal
+
+
 class ReconciliationResponse(BaseModel):
     is_reconciled: bool
     checked_pairs: int
     discrepancies: list[ReconciliationDiscrepancy]
     batch_discrepancies: list[BatchDiscrepancy] = Field(default_factory=list)
+    # Only with accounting:read and costs:read. Not part of ``is_reconciled``.
+    value: StockValueCheck | None = None
 
 
 class StockAdjustmentLineCreate(BaseModel):

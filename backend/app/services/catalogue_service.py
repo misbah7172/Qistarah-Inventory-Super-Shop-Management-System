@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Collection
 from decimal import Decimal
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import case, delete, func, literal, or_, select, text, update
 from sqlalchemy.orm import Session, aliased, contains_eager, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -69,6 +69,7 @@ from app.services.price_list_service import (
     set_central_retail_price,
 )
 from app.services.reorder_service import low_branches_per_item, low_item_ids
+from app.services.sorting import order_by_sort
 from app.services.stock_count_guard import open_count_at, open_count_of_item
 from app.services.unit_service import (
     assert_base_unit_can_change,
@@ -1040,6 +1041,8 @@ def list_items_with_stock(
     brand_id: uuid.UUID | None = None,
     status: ItemStatus | None = None,
     variant_group_id: uuid.UUID | None = None,
+    sort: str | None = None,
+    can_see_costs: bool = True,
     page: int = 1,
     page_size: int = 25,
     scope: BranchScope | None = None,
@@ -1103,11 +1106,12 @@ def list_items_with_stock(
     quarantined_expr = func.coalesce(bal_cte.c.quarantined, 0)
     stock_value_expr = func.coalesce(bal_cte.c.stock_value, 0)
     on_order_expr = func.coalesce(po_cte.c.on_order, 0)
-    # The filters on available need the expired quantity of all items; otherwise it is read for
-    # the tracked items of the page only.
+    # The filters and the order on available need the expired quantity of all items; otherwise it
+    # is read for the tracked items of the page only.
     expired_cte = (
         expired_stmt(BatchBalance.item_id, scope=scope, location_id=location_id).subquery()
         if stock_status in ("out_of_stock", "in_stock")
+        or sort in ("available", "-available")
         else None
     )
     available_expr: ColumnElement[Decimal] = on_hand_expr - reserved_expr
@@ -1218,9 +1222,28 @@ def list_items_with_stock(
     if filters:
         count_stmt = count_stmt.where(*filters)
 
+    is_service = InventoryItem.item_type == ItemType.SERVICE.value
+    order = order_by_sort(
+        sort,
+        {
+            "sku": InventoryItem.sku,
+            "name": InventoryItem.name,
+            "item_type": InventoryItem.item_type,
+            "category": func.coalesce(
+                parent_category.name + literal(" ") + Category.name, Category.name
+            ),
+            # A service has no stock: it stays at the end.
+            "available": case((is_service, None), else_=available_expr),
+            "on_order": on_order_expr,
+            "unit_cost": InventoryItem.unit_cost,
+            "stock_value": case((is_service, None), else_=stock_value_expr),
+        },
+        cost_keys=frozenset({"unit_cost", "stock_value"}),
+        can_see_costs=can_see_costs,
+    )
     total = int(db.scalar(count_stmt) or 0)
     rows = db.execute(
-        base_stmt.order_by(InventoryItem.name.asc(), InventoryItem.id.asc())
+        base_stmt.order_by(*order, InventoryItem.name.asc(), InventoryItem.id.asc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()

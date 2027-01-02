@@ -258,7 +258,7 @@ export function FinancialReportsPage() {
           Current open balances, aged by days past due as of {data.as_of}.
         </span>
       </div>
-      <Table>
+      <Table sortable>
         <TableHeader>
           <TableRow>
             <TableHead>{data.kind === "receivables" ? "Customer" : "Vendor"}</TableHead>
@@ -280,7 +280,7 @@ export function FinancialReportsPage() {
             </TableRow>
           )}
           {[...data.rows, data.totals].map((r, i) => (
-            <TableRow
+            <TableRow data-fixed={i === data.rows.length ? "" : undefined}
               key={r.party_id + i}
               className={i === data.rows.length ? "border-t-2 font-semibold" : undefined}
               title={r.documents.map((d) => `${d.document_number}: ${d.balance}`).join("\n")}
@@ -291,7 +291,7 @@ export function FinancialReportsPage() {
               <TableCell className={num}>{money(r.days_31_60)}</TableCell>
               <TableCell className={num}>{money(r.days_61_90)}</TableCell>
               <TableCell className={num}>{money(r.days_over_90)}</TableCell>
-              <TableCell className={num}>
+              <TableCell data-sort={r.unapplied_credits} className={num}>
                 {Number(r.unapplied_credits) ? `(${money(r.unapplied_credits)})` : money("0")}
               </TableCell>
               <TableCell className={`${num} font-medium`}>{money(r.total)}</TableCell>
@@ -438,7 +438,7 @@ export function FinancialReportsPage() {
 
               <TabsContent value="tb" className="mt-0">
                 {tb.data && (
-                  <Table>
+                  <Table sortable>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Code</TableHead>
@@ -458,7 +458,7 @@ export function FinancialReportsPage() {
                           <TableCell className={num}>{Number(l.credit) ? money(l.credit) : ""}</TableCell>
                         </TableRow>
                       ))}
-                      <TableRow className="border-t-2 font-semibold">
+                      <TableRow data-fixed="" className="border-t-2 font-semibold">
                         <TableCell colSpan={3}>
                           Total{" "}
                           <BalancedBadge ok={tb.data.is_balanced} label={tb.data.is_balanced ? "Balanced" : "Out of balance"} />
@@ -531,7 +531,7 @@ export function FinancialReportsPage() {
 
               <TabsContent value="by-customer" className="mt-0">
                 {byCustomer.data && (
-                  <Table>
+                  <Table sortable>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Customer</TableHead>
@@ -583,7 +583,7 @@ export function FinancialReportsPage() {
 
               <TabsContent value="by-item" className="mt-0">
                 {byItem.data && (
-                  <Table>
+                  <Table sortable>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Item</TableHead>
@@ -636,7 +636,7 @@ export function FinancialReportsPage() {
 
               <TabsContent value="by-vendor" className="mt-0">
                 {byVendor.data && (
-                  <Table>
+                  <Table sortable>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Vendor</TableHead>
@@ -659,11 +659,11 @@ export function FinancialReportsPage() {
                       {byVendor.data.map((r) => (
                         <TableRow key={r.vendor_id}>
                           <TableCell>{r.vendor_name}</TableCell>
-                          <TableCell className={num}>
+                          <TableCell data-sort={r.bills_total} className={num}>
                             {money(r.bills_total)}{" "}
                             <span className="text-xs text-muted-foreground">({r.bill_count})</span>
                           </TableCell>
-                          <TableCell className={num}>
+                          <TableCell data-sort={r.expenses_total} className={num}>
                             {money(r.expenses_total)}{" "}
                             <span className="text-xs text-muted-foreground">({r.expense_count})</span>
                           </TableCell>

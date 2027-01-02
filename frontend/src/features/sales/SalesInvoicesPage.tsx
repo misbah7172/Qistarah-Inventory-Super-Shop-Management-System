@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   CreditCard,
@@ -16,7 +16,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { BranchBadge } from "@/components/common/BranchBadge";
 import { AttachmentsPanel } from "@/components/common/Attachments";
-import { formatCurrency } from "@/components/common/StockStatusBadge";
+import { formatCurrency, formatNumber } from "@/components/common/StockStatusBadge";
 import { BatchSummary } from "@/components/common/BatchPicker";
 import {
   AccountQuickAddSelect,
@@ -61,11 +61,14 @@ import {
   withListPrices,
   type SalesDraftLine,
 } from "@/features/sales/SalesLineEditor";
+import { Pager } from "@/features/stock-counts/Pager";
 import { SaleError } from "@/features/sales/SaleError";
 import { ApiError, apiRequest } from "@/lib/api";
 import { chosenBody } from "@/lib/batches";
+import { useOnBranchSwitch } from "@/lib/branch";
 import { useCurrency } from "@/lib/currency";
 import { businessToday, minPriceOverride, useListPrices } from "@/lib/prices";
+import { useServerSort } from "@/lib/tableSort";
 import { formatQuantity } from "@/lib/units";
 import type {
   Account,
@@ -98,6 +101,14 @@ function invStatusVariant(
   }
 }
 
+const PAGE_SIZE = 50;
+
+function listUrl(path: string, filters: Record<string, string | number>): string {
+  const params = new URLSearchParams({ page_size: String(PAGE_SIZE) });
+  Object.entries(filters).forEach(([key, value]) => value && params.set(key, String(value)));
+  return `${path}?${params.toString()}`;
+}
+
 export function SalesInvoicesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { hasPermission, canViewAllBranches } = useAuth();
@@ -110,6 +121,25 @@ export function SalesInvoicesPage() {
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
   const [statusFilter, setStatusFilter] = useState("");
+  const [typed, setTyped] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const sort = useServerSort(() => setPage(1));
+  const [payPage, setPayPage] = useState(1);
+  const paySort = useServerSort(() => setPayPage(1));
+  const firstPages = () => {
+    setPage(1);
+    setPayPage(1);
+  };
+  useOnBranchSwitch(firstPages);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(typed.trim());
+      setPage(1);
+      setPayPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [typed]);
   const [createOpen, setCreateOpen] = useState(false);
   const [scanBusy, setScanBusy] = useState(false);
   const [fromShipOpen, setFromShipOpen] = useState(false);
@@ -156,16 +186,31 @@ export function SalesInvoicesPage() {
   const pricedLines = withListPrices(lines, prices);
 
   const invoicesQuery = useQuery({
-    queryKey: ["sales", "invoices", statusFilter],
+    queryKey: ["sales", "invoices", "page", { statusFilter, search, sort: sort.param, page }],
     queryFn: () =>
-      apiRequest<SalesInvoiceSummary[]>(
-        `/sales/invoices${statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : ""}`
+      apiRequest<PaginatedResponse<SalesInvoiceSummary>>(
+        listUrl("/sales/invoices/page", { status_filter: statusFilter, search, sort: sort.param, page })
       ),
+    placeholderData: keepPreviousData,
   });
 
   const paymentsQuery = useQuery({
-    queryKey: ["sales", "payments"],
-    queryFn: () => apiRequest<CustomerPaymentOut[]>("/sales/payments"),
+    queryKey: ["sales", "payments", "page", { search, sort: paySort.param, page: payPage }],
+    queryFn: () =>
+      apiRequest<PaginatedResponse<CustomerPaymentOut>>(
+        listUrl("/sales/payments/page", { search, sort: paySort.param, page: payPage })
+      ),
+    placeholderData: keepPreviousData,
+  });
+
+  // The oldest open invoices of the customer who pays.
+  const openInvoicesQuery = useQuery({
+    queryKey: ["sales", "invoices", "open", payCustId],
+    queryFn: () =>
+      apiRequest<SalesInvoiceSummary[]>(
+        `/sales/invoices?only_open=true&customer_id=${encodeURIComponent(payCustId)}`
+      ),
+    enabled: payOpen && Boolean(payCustId),
   });
 
   const reconcileQuery = useQuery({
@@ -375,14 +420,10 @@ export function SalesInvoicesPage() {
     setPayOpen(true);
   };
 
-  const invoices = invoicesQuery.data ?? [];
+  const invoices = invoicesQuery.data?.items ?? [];
+  const payments = paymentsQuery.data?.items ?? [];
   const rec = reconcileQuery.data;
-  const openCustInvs = invoices.filter(
-    (i) =>
-      i.customer_id === payCustId &&
-      (i.status === "posted" || i.status === "partially_paid") &&
-      Number(i.balance_due) > 0
-  );
+  const openCustInvs = openInvoicesQuery.data ?? [];
   const eligibleShipments = (shipmentsQuery.data ?? []).filter(
     (sh) => sh.status !== "draft" && sh.status !== "cancelled" && !sh.invoice_id
   );
@@ -450,17 +491,32 @@ export function SalesInvoicesPage() {
 
       <Tabs defaultValue="invoices">
         <TabsList>
-          <TabsTrigger value="invoices">Sales Invoices ({invoices.length})</TabsTrigger>
+          <TabsTrigger value="invoices">Sales Invoices ({formatNumber(invoicesQuery.data?.total ?? 0)})</TabsTrigger>
           <TabsTrigger value="payments">
-            Customer Payments ({(paymentsQuery.data ?? []).length})
+            Customer Payments ({formatNumber(paymentsQuery.data?.total ?? 0)})
           </TabsTrigger>
         </TabsList>
+        <Input
+          className="mt-3 max-w-md"
+          maxLength={160}
+          aria-label="Search"
+          placeholder="Search number, customer name or phone..."
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+        />
 
         <TabsContent value="invoices" className="space-y-4">
+          {invoicesQuery.isError && (
+            <Alert variant="destructive">{invoicesQuery.error.message}</Alert>
+          )}
           <Select
             className="w-48"
+            aria-label="Status"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
           >
             <option value="">All Statuses</option>
             <option value="draft">Draft</option>
@@ -472,18 +528,18 @@ export function SalesInvoicesPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable={sort}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Invoice #</TableHead>
-                    <TableHead>Customer / Source</TableHead>
-                    <TableHead>Dates</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Total</TableHead>
+                    <TableHead sortKey="invoice_number">Invoice #</TableHead>
+                    <TableHead sortKey="customer">Customer / Source</TableHead>
+                    <TableHead sortKey="invoice_date">Dates</TableHead>
+                    <TableHead sortKey="status">Status</TableHead>
+                    <TableHead sortKey="total" className="text-right">Total</TableHead>
                     {canSeeCosts && (
-                      <TableHead className="text-right">COGS</TableHead>
+                      <TableHead sortKey="total_cogs" className="text-right">COGS</TableHead>
                     )}
-                    <TableHead className="text-right">Balance Due</TableHead>
+                    <TableHead sortKey="balance_due" className="text-right">Balance Due</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -491,7 +547,11 @@ export function SalesInvoicesPage() {
                   {invoices.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={canSeeCosts ? 8 : 7} className="py-8 text-center text-muted-foreground">
-                        No sales invoices created yet.
+                        {invoicesQuery.isLoading
+                          ? "Loading..."
+                          : search || statusFilter
+                            ? "No sales invoices match."
+                            : "No sales invoices created yet."}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -606,33 +666,46 @@ export function SalesInvoicesPage() {
               </Table>
             </CardContent>
           </Card>
+          <Pager
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={invoicesQuery.data?.total ?? 0}
+            onPage={setPage}
+          />
         </TabsContent>
 
-        <TabsContent value="payments">
+        <TabsContent value="payments" className="space-y-4">
+          {paymentsQuery.isError && (
+            <Alert variant="destructive">{paymentsQuery.error.message}</Alert>
+          )}
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable={paySort}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Receipt #</TableHead>
-                    <TableHead>Customer</TableHead>
-                    <TableHead>Date / Method</TableHead>
-                    <TableHead>Deposited To</TableHead>
+                    <TableHead sortKey="payment_number">Receipt #</TableHead>
+                    <TableHead sortKey="customer">Customer</TableHead>
+                    <TableHead sortKey="payment_date">Date / Method</TableHead>
+                    <TableHead sortKey="deposit_account">Deposited To</TableHead>
                     <TableHead>Invoices</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead sortKey="status">Status</TableHead>
+                    <TableHead sortKey="total_amount" className="text-right">Amount</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {(paymentsQuery.data ?? []).length === 0 ? (
+                  {payments.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
-                        No customer payments collected yet.
+                        {paymentsQuery.isLoading
+                          ? "Loading..."
+                          : search
+                            ? "No customer payments match."
+                            : "No customer payments collected yet."}
                       </TableCell>
                     </TableRow>
                   ) : (
-                    (paymentsQuery.data ?? []).map((p) => (
+                    payments.map((p) => (
                       <TableRow key={p.id}>
                         <TableCell className="font-mono text-xs font-semibold">
                           {p.payment_number}
@@ -693,6 +766,12 @@ export function SalesInvoicesPage() {
               </Table>
             </CardContent>
           </Card>
+          <Pager
+            page={payPage}
+            pageSize={PAGE_SIZE}
+            total={paymentsQuery.data?.total ?? 0}
+            onPage={setPayPage}
+          />
         </TabsContent>
       </Tabs>
 
@@ -1017,7 +1096,11 @@ export function SalesInvoicesPage() {
                 {openCustInvs.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={3} className="py-4 text-center text-xs text-muted-foreground">
-                      No open posted invoices for selected customer.
+                      {openInvoicesQuery.isError
+                        ? openInvoicesQuery.error.message
+                        : openInvoicesQuery.isFetching
+                          ? "Loading..."
+                          : "No open posted invoices for selected customer."}
                     </TableCell>
                   </TableRow>
                 ) : (

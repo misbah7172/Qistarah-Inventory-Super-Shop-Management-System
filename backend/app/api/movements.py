@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.inventory import ReverseMovementRequest, StockMovementOut
+from app.services.cost_redaction import can_see_costs
 from app.services.inventory_service import delete_movement, list_movements, reverse_movement
 
 router = APIRouter(prefix="/movements", tags=["movements"], route_class=cost_redacting_route())
@@ -27,9 +28,10 @@ def list_movements_endpoint(
     batch_id: uuid.UUID | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    sort: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
-    _user: User = Depends(require_permission("movements:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("movements:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PaginatedResponse[StockMovementOut]:
@@ -43,6 +45,8 @@ def list_movements_endpoint(
         batch_id=batch_id,
         date_from=date_from,
         date_to=date_to,
+        sort=sort,
+        can_see_costs=can_see_costs(current_user),
         page=page,
         page_size=page_size,
         scope=scope,

@@ -84,7 +84,7 @@ export function PriceHistoryDialog({
           <DialogDescription>Newest first. Prices include VAT.</DialogDescription>
         </DialogHeader>
         {query.isError && <Alert variant="destructive">{query.error.message}</Alert>}
-        <Table>
+        <Table sortable>
           <TableHeader>
             <TableRow>
               <TableHead>From</TableHead>
@@ -99,7 +99,7 @@ export function PriceHistoryDialog({
           <TableBody>
             {(query.data ?? []).map((row) => (
               <TableRow key={row.id}>
-                <TableCell className="whitespace-nowrap">
+                <TableCell data-sort={row.effective_from} className="whitespace-nowrap">
                   {row.effective_from > "2000-01-01" ? row.effective_from : "Start"}
                 </TableCell>
                 <TableCell>{row.branch_code ?? "Head office"}</TableCell>
@@ -271,7 +271,7 @@ export function PriceImportDialog({ open, onClose }: { open: boolean; onClose: (
             </p>
             <PriceConflicts result={checked} />
             {checked.changes.length > 0 && (
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>SKU</TableHead>

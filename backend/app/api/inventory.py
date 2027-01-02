@@ -49,11 +49,12 @@ from app.services.batch_tracking_service import (
     list_batches,
     move_between_batches,
 )
-from app.services.cost_redaction import assert_can_write_costs
+from app.services.cost_redaction import assert_can_write_costs, can_see_costs
 from app.services.inventory_service import (
     list_item_balances,
     receive_stock,
     reconcile_balances,
+    stock_value_check,
 )
 from app.services.reorder_import_service import (
     check_reorder_csv,
@@ -252,9 +253,10 @@ def list_batches_endpoint(
     status: list[BatchStatus] = Query(default=[], max_length=4),  # noqa: B008
     search: str | None = Query(default=None, max_length=160),
     in_stock: bool = True,
+    sort: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1, le=100_000),
     page_size: int = Query(default=25, ge=1, le=200),
-    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("inventory:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PaginatedResponse[BatchStockOut]:
@@ -267,6 +269,8 @@ def list_batches_endpoint(
         statuses=status,
         search=search,
         in_stock=in_stock,
+        sort=sort,
+        can_see_costs=can_see_costs(current_user),
         page=page,
         page_size=page_size,
     )
@@ -411,8 +415,11 @@ def export_reorder_settings_endpoint(
 
 @router.get("/reconcile", response_model=ReconciliationResponse)
 def reconcile_endpoint(
-    _user: User = Depends(require_permission("inventory:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("inventory:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> ReconciliationResponse:
-    return reconcile_balances(db, scope)
+    result = reconcile_balances(db, scope)
+    if can_see_costs(current_user) and has_permission(current_user, "accounting:read"):
+        result.value = stock_value_check(db, scope)
+    return result

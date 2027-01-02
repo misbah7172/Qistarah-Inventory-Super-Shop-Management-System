@@ -670,18 +670,46 @@ export interface AuditLog {
   created_at: string;
 }
 
+export interface DashboardSummary {
+  stock: { products: number; units_available: string; stock_value: string | null };
+  money: {
+    is_company: boolean;
+    total: string;
+    cash: string;
+    mobile: string;
+    bank: string;
+  } | null;
+  sales_today: { day: string; invoices: number; total: string; returns: string } | null;
+  debts: { customers_owe: string; we_owe: string } | null;
+  open_purchase_orders: number | null;
+}
+
 export interface ReconciliationResponse {
   is_reconciled: boolean;
   checked_pairs: number;
   discrepancies: Array<{
     item_id: string;
     item_sku: string;
+    item_name: string;
+    unit_of_measure: string;
     location_id: string;
     location_code: string;
     balance_on_hand: string;
     ledger_sum: string;
     difference: string;
   }>;
+  batch_discrepancies: Array<{
+    check: "balance" | "entries" | "movement";
+    item_id: string;
+    item_sku: string;
+    location_id: string;
+    location_code: string;
+    batch_no: string | null;
+    movement_id: string | null;
+    expected: string;
+    actual: string;
+  }>;
+  value: { stock_value: string; ledger_value: string; difference: string } | null;
 }
 
 export interface BomLine {
@@ -1326,36 +1354,6 @@ export interface ReorderSuggestion {
   over_max: boolean;
   unit_cost: string | null;
   estimated_cost: string | null;
-}
-
-export interface ServiceSubscription {
-  id: string;
-  subscription_code: string;
-  service_item_id: string;
-  service_sku: string;
-  service_name: string;
-  service_unit: string;
-  recipient_id: string | null;
-  party_name: string;
-  direction: "customer" | "vendor";
-  reference_label: string | null;
-  billing_period_months: number;
-  periods_per_cycle: number;
-  start_date: string;
-  last_renewed_date: string | null;
-  next_renewal_date: string;
-  days_until_renewal: number;
-  renewal_status: "active" | "due_soon" | "overdue" | "paused" | "cancelled";
-  recurring_cost: string | null;
-  recurring_price: string | null;
-  auto_renew: boolean;
-  status: "active" | "paused" | "cancelled";
-  renewal_count: number;
-  source_shipment_id: string | null;
-  source_po_id: string | null;
-  notes: string | null;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface ItemSuggestions {
@@ -2098,7 +2096,9 @@ export interface SalesInvoiceLineOut {
   quantity_returnable: string;
   unit_price: string;
   discount_percent: string;
+  /** All discounts of the line, with its part of the discount on the bill. */
   discount_amount: string;
+  bill_discount_amount: string;
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
@@ -2135,6 +2135,8 @@ export interface SalesInvoiceSummary {
   status: SalesInvoiceStatus;
   subtotal: string;
   discount_total: string;
+  /** Part of `discount_total` that was given on the whole bill. */
+  bill_discount_total: string;
   total: string;
   amount_paid: string;
   amount_credited: string;
@@ -2706,6 +2708,31 @@ export interface QuickSaleOut {
   payment: CustomerPaymentOut;
   amount_tendered: string | null;
   change_due: string;
+}
+
+// ── Checkout at a counter ────────────────────────────────────────────────────
+export interface PricedCart {
+  subtotal: string;
+  line_discount: string;
+  bill_discount: string;
+  to_pay: string;
+  needs_approval: { kind: "discount" | "due"; message: string }[];
+}
+
+export interface PosApproval {
+  id: string;
+  approved_by_name: string;
+  expires_at: string;
+}
+
+export interface CheckoutOut {
+  invoice: SalesInvoiceDetail;
+  payments: CustomerPaymentOut[];
+  to_pay: string;
+  due_amount: string;
+  cash_tendered: string | null;
+  change_due: string;
+  approved_by_name: string | null;
 }
 
 // ── Document attachments (invoice images / PDFs) ─────────────────────────────

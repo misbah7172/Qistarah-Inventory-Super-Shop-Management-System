@@ -621,7 +621,7 @@ export function VendorBillsPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Bill #</TableHead>
@@ -755,7 +755,7 @@ export function VendorBillsPage() {
         <TabsContent value="payments">
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Payment #</TableHead>

@@ -210,6 +210,8 @@ class SalesInvoiceLineOut(BaseModel):
     unit_price: Decimal
     discount_percent: Decimal
     discount_amount: Decimal
+    # Share of the discount on the whole bill, included in ``discount_amount``.
+    bill_discount_amount: Decimal = Decimal("0")
     line_subtotal: Decimal
     line_total: Decimal
     entry: UnitPriceOut | None = None
@@ -249,6 +251,7 @@ class SalesInvoiceSummaryOut(BaseModel):
     status: SalesInvoiceStatus | str
     subtotal: Decimal
     discount_total: Decimal
+    bill_discount_total: Decimal = Decimal("0")
     total: Decimal
     amount_paid: Decimal
     amount_credited: Decimal

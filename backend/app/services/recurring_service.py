@@ -13,6 +13,7 @@ Run due templates from the UI ("Generate due drafts") or on a schedule via
 
 import calendar
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -257,10 +258,26 @@ def _users(db: Session) -> dict[uuid.UUID, str]:
     return {u.id: u.username for u in db.scalars(select(User)).all()}
 
 
-def _template_out(
-    db: Session, t: RecurringTemplate, *, with_runs: bool = True
-) -> RecurringTemplateOut:
+def _template_out(db: Session, t: RecurringTemplate) -> RecurringTemplateOut:
+    return _templates_out(db, [t], with_runs=True)[0]
+
+
+def _templates_out(
+    db: Session, templates: Sequence[RecurringTemplate], *, with_runs: bool = False
+) -> list[RecurringTemplateOut]:
     users = _users(db)
+    codes = branch_codes(db)
+    return [_one_template_out(db, t, users, codes, with_runs=with_runs) for t in templates]
+
+
+def _one_template_out(
+    db: Session,
+    t: RecurringTemplate,
+    users: dict[uuid.UUID, str],
+    codes: dict[uuid.UUID, str],
+    *,
+    with_runs: bool,
+) -> RecurringTemplateOut:
     runs_out: list[RecurringRunOut] = []
     if with_runs:
         runs = list(
@@ -274,14 +291,14 @@ def _template_out(
         statuses = _document_statuses(db, runs)
         runs_out = [
             _run_out(
-                r, {t.id: t.name}, users, statuses, {t.id: t.branch_id}, branch_codes(db)
+                r, {t.id: t.name}, users, statuses, {t.id: t.branch_id}, codes
             )
             for r in runs
         ]
     return RecurringTemplateOut(
         id=t.id,
         branch_id=t.branch_id,
-        branch_code=branch_codes(db).get(t.branch_id, ""),
+        branch_code=codes.get(t.branch_id, ""),
         name=t.name,
         template_type=t.template_type,
         frequency=t.frequency,
@@ -321,7 +338,7 @@ def list_templates(db: Session, *, scope: BranchScope) -> list[RecurringTemplate
     stmt = scope.filter(
         select(RecurringTemplate).order_by(RecurringTemplate.name), RecurringTemplate.branch_id
     )
-    return [_template_out(db, t, with_runs=False) for t in db.scalars(stmt).all()]
+    return _templates_out(db, db.scalars(stmt).all())
 
 
 def get_template(

@@ -48,6 +48,7 @@ from app.schemas.cash import (
 from app.services.accounting_service import (
     bootstrap_accounting_defaults,
     create_and_post_journal_entry,
+    ensure_fiscal_year_of_today,
     find_open_period,
     lock_accounts,
     quantize_money,
@@ -296,6 +297,7 @@ def _lock_session(db: Session, session_id: uuid.UUID, *, shared: bool = False) -
 def _hold_open_period(db: Session, day: date) -> None:
     """The accounting period of the day is open and stays open until the commit: closing a
     period looks for open drawers under the full lock of the same row."""
+    ensure_fiscal_year_of_today(db)
     period = find_open_period(db, day)
     status = db.scalar(
         select(AccountingPeriod.status)

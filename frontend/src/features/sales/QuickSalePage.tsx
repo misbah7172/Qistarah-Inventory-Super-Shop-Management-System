@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus, Printer, ShoppingBag, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -9,12 +9,10 @@ import {
   LocationQuickAddSelect,
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
-import {
-  dayText,
-  useCurrentDrawer,
-  useOwnDrawerAccount,
-  usePaymentModes,
-} from "@/features/pos/cashApi";
+import { dayText, useCurrentDrawer, useOwnDrawerAccount } from "@/features/pos/cashApi";
+import { CHECKOUT, CheckoutReceipt, CounterCheckout } from "@/features/pos/CounterCheckout";
+import { DiscountInput } from "@/features/pos/DiscountInput";
+import { badDiscount, discountFields, NO_DISCOUNT, type Discount } from "@/features/pos/discount";
 import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { StockBatchChooser } from "@/components/common/BatchPicker";
@@ -81,6 +79,7 @@ import { printElementInIframe } from "@/lib/printHtml";
 import type {
   Account,
   BarcodeResolveResponse,
+  CheckoutOut,
   CustomerSummary,
   ItemWithStock,
   Location,
@@ -99,9 +98,14 @@ interface CartLine {
   serials: string;
   /** Null: the system takes the earliest expiry. */
   batches?: ChosenBatches;
+  /** At a counter. */
+  discount?: Discount;
   /** From a scale label: always its own line. */
   isLabel?: boolean;
 }
+
+/** The record behind sales without a customer: the first choice of the list, not one more. */
+const WALK_IN = "Walk-in Customer";
 
 /** What Enter in the search box found. */
 interface Lookup {
@@ -141,7 +145,7 @@ export function QuickSalePage() {
   const { symbol, companyName } = useCurrency();
   const queryClient = useQueryClient();
   const money = (v: string | number) => formatCurrency(String(v), symbol);
-  const canSell = hasPermission("sales:post");
+  const canPost = hasPermission("sales:post");
   const canScan = hasPermission("barcodes:scan");
 
   const [draftCart, setCart] = useState<CartLine[]>([]);
@@ -149,13 +153,26 @@ export function QuickSalePage() {
   const [locationId, setLocationId] = useState("");
   const [method, setMethod] = useState<PayMethod>("cash");
   const [depositId, setDepositId] = useState("");
-  const [modeId, setModeId] = useState("");
   const [tendered, setTendered] = useState("");
   const [reference, setReference] = useState("");
   const [saleKey, setSaleKey] = useState(newKey);
   const [receipt, setReceipt] = useState<QuickSaleOut | null>(null);
+  const [counterSale, setCounterSale] = useState<CheckoutOut | null>(null);
   const receiptRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Where the branch has counters, a sale belongs to the open drawer of the seller and the server
+  // calculates the bill. Other branches choose an account as before.
+  const drawerQuery = useCurrentDrawer();
+  const atCounter = drawerQuery.data?.branch_uses_drawers ?? false;
+  const drawer = drawerQuery.data?.session ?? null;
+  const drawerHere =
+    drawer !== null && drawer.branch_id === resolveWriteBranch(defaultBranchId) ? drawer : null;
+  const drawerReady =
+    !drawerQuery.isLoading && (!atCounter || (drawerHere !== null && !drawerHere.is_day_over));
+  const canSell = hasPermission("pos:sell") ? atCounter || canPost : canPost && !atCounter;
+  const canTypePrice = !atCounter || hasPermission("sales:price_override");
+  const counterSaving = useIsMutating({ mutationKey: CHECKOUT }) > 0;
 
   /** One more of an item; the same item in another unit is another line. */
   const addToCart = (item: ItemWithStock, quantity: string, unit: LineUnit) =>
@@ -182,7 +199,7 @@ export function QuickSalePage() {
 
   /** A code first; other text adds an item when only one matches. */
   const lookUp = async (code: string): Promise<Lookup> => {
-    if (saleMut.isPending) return { res: null, only: null, choose: false, saving: true };
+    if (saving) return { res: null, only: null, choose: false, saving: true };
     const res = canScan ? await resolveScan(code) : null;
     const { symbology } = detectSymbology(code);
     // An unknown product barcode must not pick some item whose text happens to contain it.
@@ -200,10 +217,10 @@ export function QuickSalePage() {
   };
 
   const onScan = (
-    { res, only, choose, saving }: Lookup,
+    { res, only, choose, saving: wasSaving }: Lookup,
     code: string
   ): ScanMessage | void => {
-    if (saving || saleMut.isPending) {
+    if (wasSaving || saving) {
       return { kind: "destructive", text: `${code}: Sale is being saved, scan again` };
     }
     if (only) {
@@ -238,7 +255,8 @@ export function QuickSalePage() {
     const scanned = scannedQuantity(res);
     if (res.source === "scale") {
       const line = { key: newKey(), item, ...scanned, serials: "", isLabel: true };
-      setCart((c) => [...c, { ...line, unit_price: trimDecimal(res.unit_price) || null }]);
+      const unit_price = atCounter ? null : trimDecimal(res.unit_price) || null;
+      setCart((c) => [...c, { ...line, unit_price }]);
       const label = res.label_total ? `, label ${money(res.label_total)}` : "";
       return { kind: "success", text: `${item.sku}: ${scanText(scanned, item)}${label}` };
     }
@@ -269,22 +287,8 @@ export function QuickSalePage() {
   const accountsQuery = useQuery({
     queryKey: ["accounting", "accounts"],
     queryFn: () => apiRequest<Account[]>("/accounting/accounts"),
+    enabled: canPost && !drawerQuery.isLoading && !atCounter,
   });
-
-  // Where the branch has counters, a sale belongs to the open drawer of the seller, and the payment
-  // method decides the account. Other branches choose an account as before.
-  const drawerQuery = useCurrentDrawer();
-  const usesDrawers = drawerQuery.data?.branch_uses_drawers ?? false;
-  const drawer = drawerQuery.data?.session ?? null;
-  const drawerHere =
-    drawer !== null && drawer.branch_id === resolveWriteBranch(defaultBranchId) ? drawer : null;
-  const modesQuery = usePaymentModes();
-  const modes = modesQuery.data ?? [];
-  const mode = modes.find((m) => m.id === modeId) ?? modes.find((m) => m.kind === "cash");
-  const needsReference = usesDrawers && mode !== undefined && mode.requires_reference;
-  const drawerReady =
-    !drawerQuery.isLoading &&
-    (!usesDrawers || (drawerHere !== null && !drawerHere.is_day_over && mode !== undefined));
 
   const sellable = useMemo(
     () =>
@@ -351,6 +355,34 @@ export function QuickSalePage() {
       String(splitSerials(l.serials).length) !== exactBase(l)
   );
 
+  const batchProblems = cart.filter((l) => chosenProblem(l.batches ?? null, l.quantity) !== null);
+  const badDiscounts = atCounter ? cart.filter((l) => badDiscount(l.discount ?? NO_DISCOUNT)) : [];
+
+  const saleLines = (): Record<string, unknown>[] =>
+    cart.map((l, idx) => {
+      // At a counter only a typed price is sent; the price list decides the rest.
+      const price = (atCounter ? draftCart[idx].unit_price : l.unit_price)?.trim() || undefined;
+      return {
+        item_id: l.item.id,
+        ...lineFields(
+          { unit: l.unit, quantity: l.quantity, price },
+          { quantity: "quantity", price: "unit_price" }
+        ),
+        ...(atCounter ? discountFields(l.discount ?? NO_DISCOUNT, "discount_") : {}),
+        serial_numbers: l.item.is_serialized ? splitSerials(l.serials) : [],
+        batches: chosenBody(l.batches ?? null),
+      };
+    });
+
+  const startNextSale = () => {
+    setCart([]);
+    // The next person at the counter is somebody else.
+    if (atCounter) setCustomerId("");
+    setTendered("");
+    setReference("");
+    setSaleKey(newKey());
+  };
+
   const saleMut = useMutation<QuickSaleOut, ApiError, string | undefined>({
     mutationFn: (reason) =>
       apiRequest<QuickSaleOut>("/sales/quick-sale", {
@@ -359,32 +391,17 @@ export function QuickSalePage() {
         body: JSON.stringify({
           customer_id: customerId || null,
           location_id: locationId || null,
-          ...(usesDrawers
-            ? { payment_mode_id: mode?.id }
-            : { payment_method: method, deposit_account_id: depositId || null }),
+          payment_method: method,
+          deposit_account_id: depositId || null,
           amount_tendered: tendered || null,
           reference_number: reference.trim() || null,
           ...minPriceOverride(reason),
-          lines: cart.map((l) => ({
-            item_id: l.item.id,
-            ...lineFields(
-              { unit: l.unit, quantity: l.quantity, price: l.unit_price?.trim() || undefined },
-              { quantity: "quantity", price: "unit_price" }
-            ),
-            serial_numbers: l.item.is_serialized
-              ? splitSerials(l.serials)
-              : [],
-            batches: chosenBody(l.batches ?? null),
-          })),
+          lines: saleLines(),
         }),
       }),
     onSuccess: (data) => {
       setReceipt(data);
-      setCart([]);
-      setTendered("");
-      setReference("");
-      setModeId("");
-      setSaleKey(newKey());
+      startNextSale();
       queryClient.invalidateQueries({ queryKey: ["items"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["accounting"] });
@@ -393,29 +410,35 @@ export function QuickSalePage() {
     },
   });
 
-  const batchProblems = cart.filter((l) => chosenProblem(l.batches ?? null, l.quantity) !== null);
+  const saving = saleMut.isPending || counterSaving;
 
-  const canCheckout =
+  const cartReady =
     canSell &&
     drawerReady &&
-    (!needsReference || reference.trim() !== "") &&
     cart.length > 0 &&
-    totalDue > 0n &&
     // A scan on its way belongs to this sale.
     !scan.busy &&
     badQuantities.length === 0 &&
     badPrices.length === 0 &&
+    badDiscounts.length === 0 &&
     missingPrices.length === 0 &&
     !prices.pending &&
     serialProblems.length === 0 &&
-    batchProblems.length === 0 &&
+    batchProblems.length === 0;
+  const canCheckout =
+    cartReady &&
+    totalDue > 0n &&
     (!tendered || (tenderedAmount !== null && change >= 0n)) &&
-    !saleMut.isPending;
+    !saving;
 
+  if (drawerQuery.isLoading) return null;
+  if (drawerQuery.isError) return <Alert variant="destructive">{drawerQuery.error.message}</Alert>;
   if (!canSell) {
     return (
       <Alert variant="destructive">
-        Quick Sale posts invoices and payments and needs the sales:post permission.
+        {atCounter || !hasPermission("pos:sell")
+          ? "You do not have the right to sell at the counter. Ask the owner."
+          : "This branch has no counter yet. A manager must add one before you can sell."}
       </Alert>
     );
   }
@@ -427,7 +450,7 @@ export function QuickSalePage() {
           <ShoppingBag className="h-6 w-6" /> Quick Sale
         </h1>
       </div>
-      {usesDrawers &&
+      {atCounter &&
         (drawerHere ? (
           drawerHere.is_day_over ? (
             <Alert variant="warning">
@@ -454,8 +477,8 @@ export function QuickSalePage() {
           </Alert>
         ))}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
-        <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="min-w-0 space-y-4">
           <Card>
             <CardContent className="space-y-3 pt-6">
               <ScanBox
@@ -467,7 +490,7 @@ export function QuickSalePage() {
               />
               <ScanNotice scan={scan} />
               <fieldset
-                disabled={saleMut.isPending}
+                disabled={saving}
                 className="grid min-w-0 grid-cols-2 gap-2 disabled:opacity-60 sm:grid-cols-3 xl:grid-cols-4"
               >
                 {matches.map((i) => (
@@ -501,13 +524,14 @@ export function QuickSalePage() {
           </Card>
 
           <Card>
-            <fieldset disabled={saleMut.isPending} className="min-w-0 disabled:opacity-60">
+            <fieldset disabled={saving} className="min-w-0 disabled:opacity-60">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Item</TableHead>
                     <TableHead className="w-36 text-center">Qty</TableHead>
                     <TableHead className="w-32">Price (incl. VAT)</TableHead>
+                    {atCounter && <TableHead className="w-32">Discount</TableHead>}
                     <TableHead className="text-right">Amount</TableHead>
                     <TableHead className="w-10" />
                   </TableRow>
@@ -515,7 +539,7 @@ export function QuickSalePage() {
                 <TableBody>
                   {cart.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={5} className="text-center text-muted-foreground">
+                      <TableCell colSpan={atCounter ? 6 : 5} className="text-center text-muted-foreground">
                         Cart is empty.
                       </TableCell>
                     </TableRow>
@@ -601,23 +625,40 @@ export function QuickSalePage() {
                         />
                       </TableCell>
                       <TableCell>
-                        <Input
-                          className="h-8"
-                          inputMode="decimal"
-                          aria-label={`Price of ${l.item.sku}`}
-                          value={l.unit_price ?? ""}
-                          placeholder={prices.pending ? "..." : "Enter price"}
-                          onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
-                        />
-                        <ListPriceHint
-                          listed={prices.find(l.item.id, l.unit)}
-                          price={l.unit_price}
-                          quantity={l.quantity}
-                          typed={draftCart[idx].unit_price !== null}
-                          symbol={symbol}
-                          onUse={() => updateLine(idx, { unit_price: null })}
-                        />
+                        {canTypePrice ? (
+                          <>
+                            <Input
+                              className="h-8"
+                              inputMode="decimal"
+                              aria-label={`Price of ${l.item.sku}`}
+                              value={l.unit_price ?? ""}
+                              placeholder={prices.pending ? "..." : "Enter price"}
+                              onChange={(e) => updateLine(idx, { unit_price: e.target.value })}
+                            />
+                            <ListPriceHint
+                              listed={prices.find(l.item.id, l.unit)}
+                              price={l.unit_price}
+                              quantity={l.quantity}
+                              typed={draftCart[idx].unit_price !== null}
+                              symbol={symbol}
+                              onUse={() => updateLine(idx, { unit_price: null })}
+                            />
+                          </>
+                        ) : (
+                          <span className="tabular-nums">
+                            {l.unit_price ? money(l.unit_price) : prices.pending ? "..." : "No price"}
+                          </span>
+                        )}
                       </TableCell>
+                      {atCounter && (
+                        <TableCell>
+                          <DiscountInput
+                            label={`Discount on ${l.item.sku}`}
+                            value={l.discount ?? NO_DISCOUNT}
+                            onChange={(discount) => updateLine(idx, { discount })}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell className="text-right tabular-nums">
                         {money(toCents(lineAmount(l.quantity, l.unit_price)))}
                       </TableCell>
@@ -645,13 +686,13 @@ export function QuickSalePage() {
             <CardTitle>Checkout</CardTitle>
           </CardHeader>
           <CardContent>
-            <fieldset disabled={saleMut.isPending} className="min-w-0 space-y-3">
+            <fieldset disabled={saving} className="min-w-0 space-y-3">
               <div className="space-y-1">
                 <Label>Customer</Label>
                 <PartyQuickAddSelect partyType="customer" value={customerId} onChange={(v) => setCustomerId(v)}>
-                  <option value="">Walk-in Customer</option>
+                  <option value="">{WALK_IN}</option>
                   {(customersQuery.data ?? [])
-                    .filter((c) => !c.recipient.is_archived)
+                    .filter((c) => !c.recipient.is_archived && c.recipient.name !== WALK_IN)
                     .map((c) => (
                       <option key={c.recipient.id} value={c.recipient.id}>
                         {c.recipient.name}
@@ -671,87 +712,6 @@ export function QuickSalePage() {
                       </option>
                     ))}
                 </LocationQuickAddSelect>
-              </div>
-              {usesDrawers ? (
-                <div className="space-y-1">
-                  <Label>Payment</Label>
-                  <div role="group" aria-label="Payment method" className="grid grid-cols-2 gap-2">
-                    {modes.map((m) => (
-                      <Button
-                        key={m.id}
-                        type="button"
-                        variant={m.id === mode?.id ? "default" : "outline"}
-                        aria-pressed={m.id === mode?.id}
-                        className="h-11"
-                        onClick={() => setModeId(m.id)}
-                      >
-                        {m.name}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <Label>Payment</Label>
-                      <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-                        <option value="cash">Cash</option>
-                        <option value="card">Card</option>
-                        <option value="bank_transfer">Bank transfer</option>
-                        <option value="cheque">Cheque</option>
-                        <option value="other">Other</option>
-                      </Select>
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Deposit to</Label>
-                      <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
-                        <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
-                        {bankAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.code} - {a.name}
-                          </option>
-                        ))}
-                      </AccountQuickAddSelect>
-                    </div>
-                  </div>
-              )}
-              {(usesDrawers ? mode !== undefined && mode.kind !== "cash" : method !== "cash") && (
-                <div className="space-y-1">
-                  <Label htmlFor="payment-reference">
-                    {usesDrawers ? `Transaction ID${needsReference ? " *" : ""}` : "Reference"}
-                  </Label>
-                  <Input
-                    id="payment-reference"
-                    maxLength={64}
-                    placeholder={usesDrawers ? undefined : "Card slip / transfer ref"}
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
-                  />
-                </div>
-              )}
-              <div className="rounded-md bg-muted p-3">
-                <div className="flex justify-between text-lg font-semibold">
-                  <span>Total</span>
-                  <span className="tabular-nums">{money(total)}</span>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <Label>Amount tendered</Label>
-                <Input
-                  inputMode="decimal"
-                  placeholder={totalDue > 0n ? total : "0"}
-                  value={tendered}
-                  onChange={(e) => setTendered(e.target.value)}
-                />
-                {tenderedAmount !== null && (
-                  <p
-                    className={`text-sm ${change < 0n ? "text-destructive" : "text-muted-foreground"}`}
-                  >
-                    {change < 0n
-                      ? `Short by ${money(fromScaled(-change, 4))}`
-                      : `Change due: ${money(fromScaled(change, 4))}`}
-                  </p>
-                )}
               </div>
               {badQuantities.length > 0 && (
                 <Alert variant="destructive">
@@ -778,21 +738,100 @@ export function QuickSalePage() {
               )}
               {missingPrices.length > 0 && !prices.pending && (
                 <Alert variant="destructive">
-                  Enter a price for: {missingPrices.map((l) => l.item.sku).join(", ")}
+                  {canTypePrice ? "Enter a price for" : "Not in the Price List"}: {missingPrices.map((l) => l.item.sku).join(", ")}
                 </Alert>
               )}
-              <SaleError
-                error={saleMut.error}
-                pending={saleMut.isPending || !canCheckout}
-                onApprove={saleMut.mutate}
-              />
-              <Button
-                className="h-12 w-full text-base"
-                disabled={!canCheckout}
-                onClick={() => saleMut.mutate(undefined)}
-              >
-                {saleMut.isPending ? "Processing…" : `Complete sale ${totalDue > 0n ? money(total) : ""}`}
-              </Button>
+              {badDiscounts.length > 0 && (
+                <Alert variant="destructive">
+                  Check the discount of: {badDiscounts.map((l) => l.item.sku).join(", ")}
+                </Alert>
+              )}
+              {atCounter ? (
+                <CounterCheckout
+                  key={saleKey}
+                  lines={cartReady ? saleLines() : null}
+                  customerId={customerId}
+                  locationId={locationId}
+                  onDone={(sale) => {
+                    setCounterSale(sale);
+                    startNextSale();
+                  }}
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <Label>Payment</Label>
+                      <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
+                        <option value="cash">Cash</option>
+                        <option value="card">Card</option>
+                        <option value="bank_transfer">Bank transfer</option>
+                        <option value="cheque">Cheque</option>
+                        <option value="other">Other</option>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Deposit to</Label>
+                      <AccountQuickAddSelect allowedSubtypes={QUICK_ADD_SUBTYPES.bank} value={depositId} onChange={(v) => setDepositId(v)}>
+                        <option value="">{method === "cash" ? "1000 Cash" : "Default bank"}</option>
+                        {bankAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.code} - {a.name}
+                          </option>
+                        ))}
+                      </AccountQuickAddSelect>
+                    </div>
+                  </div>
+                  {method !== "cash" && (
+                    <div className="space-y-1">
+                      <Label htmlFor="payment-reference">Reference</Label>
+                      <Input
+                        id="payment-reference"
+                        maxLength={64}
+                        placeholder="Card slip / transfer ref"
+                        value={reference}
+                        onChange={(e) => setReference(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <div className="rounded-md bg-muted p-3">
+                    <div className="flex justify-between text-lg font-semibold">
+                      <span>Total</span>
+                      <span className="tabular-nums">{money(total)}</span>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label>Amount tendered</Label>
+                    <Input
+                      inputMode="decimal"
+                      placeholder={totalDue > 0n ? total : "0"}
+                      value={tendered}
+                      onChange={(e) => setTendered(e.target.value)}
+                    />
+                    {tenderedAmount !== null && (
+                      <p
+                        className={`text-sm ${change < 0n ? "text-destructive" : "text-muted-foreground"}`}
+                      >
+                        {change < 0n
+                          ? `Short by ${money(fromScaled(-change, 4))}`
+                          : `Change due: ${money(fromScaled(change, 4))}`}
+                      </p>
+                    )}
+                  </div>
+                  <SaleError
+                    error={saleMut.error}
+                    pending={saving || !canCheckout}
+                    onApprove={saleMut.mutate}
+                  />
+                  <Button
+                    className="h-12 w-full text-base"
+                    disabled={!canCheckout}
+                    onClick={() => saleMut.mutate(undefined)}
+                  >
+                    {saving ? "Processing…" : `Complete sale ${totalDue > 0n ? money(total) : ""}`}
+                  </Button>
+                </>
+              )}
               {cart.length > 0 && (
                 <Button variant="ghost" className="w-full" onClick={() => setCart([])}>
                   Clear cart
@@ -803,6 +842,9 @@ export function QuickSalePage() {
         </Card>
       </div>
 
+      {counterSale && (
+        <CheckoutReceipt sale={counterSale} onClose={() => setCounterSale(null)} />
+      )}
       <Dialog open={!!receipt} onOpenChange={(o) => !o && setReceipt(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -844,8 +886,7 @@ export function QuickSalePage() {
                 <div className="flex justify-between">
                   <span>
                     Paid (
-                    {receipt.payment.payment_mode_name ??
-                      receipt.payment.payment_method.replace("_", " ")}
+                    {receipt.payment.payment_method.replace("_", " ")}
                     )
                   </span>
                   <span>{money(receipt.amount_tendered ?? receipt.invoice.total)}</span>

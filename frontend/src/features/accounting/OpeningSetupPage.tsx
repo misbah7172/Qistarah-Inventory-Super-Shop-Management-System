@@ -279,7 +279,7 @@ function ImportHistory({ onUndone }: { onUndone: () => void }) {
           <Alert variant="destructive">The history could not be loaded: {query.error.message}</Alert>
         )}
         {canRead && !query.isError && (
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Import</TableHead>

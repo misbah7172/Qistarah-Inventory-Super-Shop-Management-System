@@ -391,8 +391,8 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
      - `POST /api/drawer-sessions/open` (`pos:open_drawer`)
      - `POST /api/drawer-sessions/{id}/close` (`pos:close_drawer`, idempotent)
      - `POST /api/branch-day-closings` (`pos:day_close`)
-2. **Payment modes and MFS** (1.7). Built in step 3a, without cheques, advances and split payments (3b): `payment_modes`, `mfs_transaction_refs`, new account subtypes `CASH_DRAWER`, `MFS_WALLET`, `PAYMENT_CHARGES`, `CHEQUES_IN_HAND`, `CUSTOMER_ADVANCE`, `GIFT_VOUCHER_LIABILITY`, `CASH_OVER_SHORT`, and a seed in `bootstrap_accounting_defaults`. Settings page section.
-3. **POS engine.** Evolve `services/quick_sale_service.create_quick_sale` into `pos_service.checkout`:
+2. **Payment modes and MFS** (1.7). Built in step 3a, split payments in 3b; cheques and advances are open: `payment_modes`, `mfs_transaction_refs`, new account subtypes `CASH_DRAWER`, `MFS_WALLET`, `PAYMENT_CHARGES`, `CHEQUES_IN_HAND`, `CUSTOMER_ADVANCE`, `GIFT_VOUCHER_LIABILITY`, `CASH_OVER_SHORT`, and a seed in `bootstrap_accounting_defaults`. Settings page section.
+3. **POS engine.** Built (step 3b, phase 42, migration `b3f7a1c9e264`), without schemes (3d); see HANDOVER for the differences. First plan: evolve `services/quick_sale_service.create_quick_sale` into `pos_service.checkout`:
    - Requires an open drawer session for the bound counter.
    - Calls `pricing_service.price_cart` (tier price, schemes, then manual line discount, then invoice discount distributed proportionally across lines by net value; the last line takes the rounding remainder).
    - Enforces role limits from `roles.max_*`. Over-limit lines return 422 `code=discount.approval_required` unless a supervisor's approval token is supplied. The token comes from `POST /api/pos/approvals` with supervisor credentials and is scoped to cart hash and amount, so it cannot be reused.

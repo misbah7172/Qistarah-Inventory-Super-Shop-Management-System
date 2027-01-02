@@ -26,6 +26,10 @@ settings = get_settings()
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
+    # FastAPI answers up to 40 requests at the same time and each of them holds one connection.
+    # With the default of 15 a busy hour waits for a connection and then fails.
+    pool_size=10,
+    max_overflow=30,
     future=True,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

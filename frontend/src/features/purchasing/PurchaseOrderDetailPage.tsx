@@ -466,7 +466,7 @@ export function PurchaseOrderDetailPage() {
           )}
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Item</TableHead>
@@ -496,7 +496,7 @@ export function PurchaseOrderDetailPage() {
                   <TableCell>
                     <Badge variant="outline">{formatItemType(pi.item_type)}</Badge>
                   </TableCell>
-                  <TableCell className="text-right font-mono">
+                  <TableCell data-sort={pi.quantity_ordered} className="text-right font-mono">
                     {formatQuantity(pi.quantity_ordered, pi.unit_of_measure, pi.entry, true)}
                   </TableCell>
                   <TableCell className="text-right font-mono">

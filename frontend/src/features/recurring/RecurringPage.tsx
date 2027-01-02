@@ -332,7 +332,7 @@ export function RecurringPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Template</TableHead>
@@ -436,7 +436,7 @@ export function RecurringPage() {
           <CardTitle className="text-base">Generated drafts</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Scheduled</TableHead>

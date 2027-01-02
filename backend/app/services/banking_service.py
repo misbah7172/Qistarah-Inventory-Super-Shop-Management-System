@@ -198,48 +198,63 @@ def list_bank_accounts(db: Session, *, scope: BranchScope) -> list[BankAccountSu
     drawers = {
         counter.cash_account_id: counter for counter in db.scalars(select(Counter)).all()
     }
-    for acc in db.scalars(
+    accounts = db.scalars(
         select(Account)
         .where(Account.account_subtype == AccountSubtype.CASH_BANK.value)
         .order_by(Account.code.asc())
-    ).all():
-        counter = drawers.get(acc.id)
-        if counter is not None and not scope.is_visible(counter.branch_id):
-            continue
-        gl_balance = db.scalar(
-            select(func.coalesce(func.sum(JournalLine.debit - JournalLine.credit), 0))
-            .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
-            .where(
-                JournalLine.account_id == acc.id,
-                JournalEntry.status.in_(EFFECTIVE_JOURNAL_STATUSES),
-                scope.clause(JournalLine.branch_id),
+    ).all()
+    figures = {
+        r.account_id: r
+        for r in db.execute(
+            select(
+                JournalLine.account_id,
+                func.sum(JournalLine.debit - JournalLine.credit).label("balance"),
+                func.count().filter(BankReconciliationLine.id.is_(None)).label("uncleared"),
             )
-        )
-        uncleared = db.scalar(
-            select(func.count(JournalLine.id))
             .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
             .outerjoin(
                 BankReconciliationLine,
                 BankReconciliationLine.journal_line_id == JournalLine.id,
             )
             .where(
-                JournalLine.account_id == acc.id,
+                JournalLine.account_id.in_([acc.id for acc in accounts]),
                 JournalEntry.status.in_(EFFECTIVE_JOURNAL_STATUSES),
-                BankReconciliationLine.id.is_(None),
                 scope.clause(JournalLine.branch_id),
             )
+            .group_by(JournalLine.account_id)
         )
-        last = _last_completed(db, acc.id) if scope.is_group else None
-        in_prog = (
-            db.scalar(
-                select(BankReconciliation.id).where(
-                    BankReconciliation.bank_account_id == acc.id,
-                    BankReconciliation.status == BankReconciliationStatus.IN_PROGRESS.value,
+    }
+    completed: dict[uuid.UUID, BankReconciliation] = {}
+    in_progress: dict[uuid.UUID, uuid.UUID] = {}
+    if scope.is_group:
+        completed = {
+            r.bank_account_id: r
+            for r in db.scalars(
+                select(BankReconciliation)
+                .where(BankReconciliation.status == BankReconciliationStatus.COMPLETED.value)
+                .distinct(BankReconciliation.bank_account_id)
+                .order_by(
+                    BankReconciliation.bank_account_id,
+                    BankReconciliation.statement_date.desc(),
+                    BankReconciliation.completed_at.desc(),
                 )
             )
-            if scope.is_group
-            else None
+        }
+        in_progress = dict(
+            db.execute(
+                select(BankReconciliation.bank_account_id, BankReconciliation.id).where(
+                    BankReconciliation.status == BankReconciliationStatus.IN_PROGRESS.value
+                )
+            )
+            .tuples()
+            .all()
         )
+    for acc in accounts:
+        counter = drawers.get(acc.id)
+        if counter is not None and not scope.is_visible(counter.branch_id):
+            continue
+        figure = figures.get(acc.id)
+        last = completed.get(acc.id)
         out.append(
             BankAccountSummaryOut(
                 id=acc.id,
@@ -247,12 +262,12 @@ def list_bank_accounts(db: Session, *, scope: BranchScope) -> list[BankAccountSu
                 name=acc.name,
                 is_active=acc.is_active,
                 counter_id=counter.id if counter is not None else None,
-                gl_balance=quantize_money(Decimal(gl_balance or 0)),
+                gl_balance=quantize_money(Decimal(figure.balance if figure else 0)),
                 balance_scope="company" if company_view else "branch_activity",
                 last_reconciled_date=last.statement_date if last else None,
                 last_reconciled_balance=last.statement_ending_balance if last else None,
-                uncleared_count=int(uncleared or 0),
-                in_progress_reconciliation_id=in_prog,
+                uncleared_count=figure.uncleared if figure else 0,
+                in_progress_reconciliation_id=in_progress.get(acc.id),
             )
         )
     return out
