@@ -44,6 +44,7 @@ from app.models.sales import (
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
+    SalesReturnLine,
 )
 from app.models.shipment import Recipient
 from app.schemas.pos import (
@@ -115,6 +116,7 @@ from app.services.sales_return_service import (
     credit_of_line,
     days_late,
     get_sales_return,
+    lost_offer,
 )
 from app.services.sales_service import (
     _resolve_location_opt,
@@ -279,6 +281,7 @@ class Quote:
     invoice: SalesInvoice
     is_walk_in: bool
     amounts: list[Decimal]  # per line of the request, exact
+    lost_offers: list[str | None]
     settles_due: Decimal
     cart: CheckoutRequest | None
     priced: PricedCart | None
@@ -322,7 +325,9 @@ def _quote(
     customer = db.get(Recipient, inv.customer_id)
     assert customer is not None
     by_id = {line.id: line for line in inv.lines}
-    amounts = []
+    amounts: list[Decimal] = []
+    lost_offers = []
+    pending: list[SalesReturnLine] = []  # never saved: lines of one offer count together
     for wanted in payload.lines:
         line = by_id.get(wanted.sales_invoice_line_id)
         if line is None:
@@ -331,7 +336,15 @@ def _quote(
             db, line.item, quantity=wanted.quantity, entry=wanted.entry,
             sources=(snapshot_of(line),),
         )
-        amounts.append(credit_of_line(db, inv, line, entered, []))
+        amount = credit_of_line(db, inv, line, entered, pending)
+        amounts.append(amount)
+        lost_offers.append(lost_offer(inv, line, entered.quantity, amount))
+        pending.append(
+            SalesReturnLine(
+                sales_invoice_line_id=line.id, quantity=entered.quantity, line_total=amount,
+                price_typed=False,
+            )
+        )
     cart = priced = None
     if payload.new_bill is not None:
         if customer.is_archived:
@@ -349,6 +362,7 @@ def _quote(
         invoice=inv,
         is_walk_in=customer.name == WALK_IN_NAME,
         amounts=amounts,
+        lost_offers=lost_offers,
         settles_due=quantize_money(min(sum(amounts, ZERO), still_open)),
         cart=cart,
         priced=priced,
@@ -418,8 +432,12 @@ def price_return(
     quote = _quote(db, payload, actor=actor, scope=scope, session=session)
     return ReturnPricedOut(
         lines=[
-            ReturnedLineOut(sales_invoice_line_id=line.sales_invoice_line_id, amount=amount)
-            for line, amount in zip(payload.lines, quote.amounts, strict=True)
+            ReturnedLineOut(
+                sales_invoice_line_id=line.sales_invoice_line_id, amount=amount, lost_offer=lost
+            )
+            for line, amount, lost in zip(
+                payload.lines, quote.amounts, quote.lost_offers, strict=True
+            )
         ],
         goods=quote.goods,
         settles_due=quote.settles_due,

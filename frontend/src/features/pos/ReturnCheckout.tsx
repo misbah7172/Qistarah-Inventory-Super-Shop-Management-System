@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
@@ -21,7 +21,7 @@ import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride } from "@/lib/prices";
 import { fromScaled } from "@/lib/units";
-import type { CounterReturnOut, PosApproval, PricedReturn } from "@/types/api";
+import type { CounterReturnOut, PosApproval, PricedCart, PricedReturn } from "@/types/api";
 
 interface ReturnCheckoutProps {
   pick: ReturnPick;
@@ -33,6 +33,8 @@ interface ReturnCheckoutProps {
   onChangeGoods: () => void;
   onStop: () => void;
   onDone: (done: CounterReturnOut) => void;
+  /** The server calculated exactly this cart of new goods. */
+  onPriced: (cart: PricedCart) => void;
 }
 
 /** Goods that come back, with or without new ones, and the difference in money. */
@@ -45,6 +47,7 @@ export function ReturnCheckout({
   onChangeGoods,
   onStop,
   onDone,
+  onPriced,
 }: ReturnCheckoutProps) {
   const { hasPermission } = useAuth();
   const { symbol } = useCurrency();
@@ -95,6 +98,10 @@ export function ReturnCheckout({
       : undefined;
   const toPay = priced ? paisa(priced.to_pay) : null;
   const toGive = priced ? paisa(priced.to_give_back) : null;
+  const newBill = priced?.new_bill;
+  useEffect(() => {
+    if (newBill) onPriced(newBill);
+  }, [newBill, onPriced]);
 
   // ----------------------------------------------------------------------- the money
   const later = payLater && (priced?.may_keep_credit ?? false) && (toPay ?? 0n) > 0n;
@@ -153,6 +160,7 @@ export function ReturnCheckout({
   useShortcuts({ "Ctrl+Enter": complete });
 
   const values = new Map(shown?.lines.map((l) => [l.sales_invoice_line_id, l.amount]));
+  const lostOffers = [...new Set(shown?.lines.flatMap((l) => l.lost_offer ?? []))];
   const label =
     toPay !== null && toPay > 0n
       ? `Complete exchange, ${money(toPay)} to pay`
@@ -176,6 +184,13 @@ export function ReturnCheckout({
             </li>
           ))}
         </ul>
+        {lostOffers.length > 0 && (
+          <p className="text-sm text-muted-foreground">
+            Sold with the offer {lostOffers.map((name) => `"${name}"`).join(", ")}. The goods the
+            customer keeps do not earn it in full any more, so less money goes back. To swap goods,
+            take all of them back and add the new ones to the cart.
+          </p>
+        )}
         <div className="flex gap-2">
           <Button type="button" size="sm" variant="outline" onClick={onChangeGoods}>
             Change
@@ -205,6 +220,9 @@ export function ReturnCheckout({
       <div
         className={`space-y-1 rounded-md bg-muted p-3 text-sm ${priced || !shown ? "" : "opacity-60"}`}
       >
+        {Number(shown?.new_bill?.offer_discount) > 0 && (
+          <AmountRow label="Saved with offers" value={money(shown?.new_bill?.offer_discount ?? "0")} />
+        )}
         {shown?.new_bill && <AmountRow label="New goods" value={money(shown.new_bill.to_pay)} />}
         {shown && <AmountRow label="Goods back" value={`-${money(shown.goods)}`} />}
         {shown && Number(shown.settles_due) > 0 && (

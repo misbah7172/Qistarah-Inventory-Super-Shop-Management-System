@@ -2,6 +2,7 @@ import {
   Armchair,
   ArrowLeftRight,
   BarChart3,
+  BadgePercent,
   Banknote,
   BookOpen,
   Boxes,
@@ -139,6 +140,12 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/customers", label: "Customers", icon: UserCheck, permissions: ["sales:read"] },
       { to: "/prices", label: "Price List", icon: Tags, permissions: ["items:read"] },
+      {
+        to: "/promotions",
+        label: "Offers",
+        icon: BadgePercent,
+        permissions: ["promotions:read"],
+      },
       {
         to: "/quick-sale",
         label: "Quick Sale",

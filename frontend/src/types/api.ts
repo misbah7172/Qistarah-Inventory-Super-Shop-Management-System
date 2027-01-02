@@ -2101,6 +2101,9 @@ export interface SalesInvoiceLineOut {
   /** All discounts of the line, with its part of the discount on the bill. */
   discount_amount: string;
   bill_discount_amount: string;
+  /** Saving of the offer, also included. */
+  offer_discount_amount: string;
+  offer_name: string | null;
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
@@ -2139,6 +2142,8 @@ export interface SalesInvoiceSummary {
   discount_total: string;
   /** Part of `discount_total` that was given on the whole bill. */
   bill_discount_total: string;
+  /** Part of `discount_total` from offers. */
+  offer_discount_total: string;
   total: string;
   amount_paid: string;
   amount_credited: string;
@@ -2729,9 +2734,75 @@ export interface QuickSaleOut {
   change_due: string;
 }
 
+// ── Offers ───────────────────────────────────────────────────────────────────
+export type OfferRule =
+  | { kind: "percent"; percent: string }
+  | { kind: "fixed_price"; price: string }
+  | { kind: "buy_get"; buy: number; free: number }
+  | { kind: "slab"; steps: { from_quantity: string; percent: string }[] };
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+export interface Offer {
+  id: string;
+  name: string;
+  name_bn: string | null;
+  rule: OfferRule;
+  applies_to: "all" | "products" | "categories";
+  items: Named[];
+  categories: Named[];
+  /** Null = every branch. */
+  branches: Named[] | null;
+  starts_on: string;
+  ends_on: string | null;
+  allow_extra_discount: boolean;
+  for_price_groups: boolean;
+  status: "running" | "planned" | "ended" | "stopped";
+  below_minimum_confirmed: boolean;
+  created_by_name: string;
+  bill_count: number;
+  saved_total: string;
+}
+
+export interface OfferCheck {
+  product_count: number;
+  below_minimum_count: number;
+  below_minimum: {
+    item_id: string;
+    sku: string;
+    name: string;
+    unit: string;
+    branch_name: string | null;
+    price: string;
+    offer_price: string;
+    min_price: string | null;
+  }[];
+}
+
 // ── Checkout at a counter ────────────────────────────────────────────────────
-export interface PricedCart {
+export interface PricedLine {
+  item_id: string;
+  sku: string;
   subtotal: string;
+  offer_discount: string;
+  offer_name: string | null;
+  /** False: the offer allows no other discount. */
+  extra_discount_allowed: boolean;
+  /** "1 more free: ...". */
+  offer_hint: string | null;
+  line_discount: string;
+  bill_discount: string;
+  total: string;
+}
+
+export interface PricedCart {
+  /** In the order of the cart. */
+  lines: PricedLine[];
+  subtotal: string;
+  offer_discount: string;
   line_discount: string;
   bill_discount: string;
   to_pay: string;
@@ -2806,7 +2877,8 @@ export interface CounterBillDetail {
 }
 
 export interface PricedReturn {
-  lines: { sales_invoice_line_id: string; amount: string }[];
+  /** `lost_offer`: the goods that are kept no longer earn this offer in full. */
+  lines: { sales_invoice_line_id: string; amount: string; lost_offer: string | null }[];
   goods: string;
   /** Part of `goods` that only lowers what is still owed for the old bill. */
   settles_due: string;

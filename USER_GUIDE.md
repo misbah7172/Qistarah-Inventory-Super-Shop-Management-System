@@ -766,6 +766,7 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 
 1. Scan or choose the products. The buttons above the products show one category. The price comes from the Price List. Only a role with *Override selling price* can type another price.
 2. **Discount:** enter it next to a product, or under *Discount on the bill*. Click **%** to change to ৳ and back. The discount on the bill is shared over all products, so a product that comes back is refunded at the price that was really paid.
+   - **Offers** come by themselves. The name of the offer and the saving are shown at the product and on the receipt. "1 more free" means the customer can take another piece at no cost. "Offer only" means no other discount is possible on this product.
 3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
 4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
 5. **Print receipt** prints on 80 mm paper. Tick *Print every receipt by itself on this computer* to skip this click. **Last receipt** at the top of the page shows the last bill again, until you leave the page; its paper says COPY.
@@ -803,6 +804,7 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 5. Click **Ask for approval**. A manager must approve every return. Then finish and print the paper.
 
 - The customer gets the price that was really paid, after all discounts.
+- **Goods of an offer:** the goods that the customer keeps must still earn the offer. With "buy 1, get 1 free", one of two cups gives nothing back, because the other cup alone costs its full price. Both cups give all the money back. To swap one cup, take both back and scan two new ones.
 - If the old bill is not fully paid, the goods first lower what is still owed. Only the rest is given back.
 - Goods can come back for 7 days after the sale. After that only the owner or the Super Admin can approve. The number of days is under `Users & Settings → System & Scale → Returns`; leave it empty for no limit.
 - If you send money back with bKash or a similar method and pay a fee for it, enter the fee as an expense.
@@ -816,6 +818,27 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 **The customer pays later:** first choose the customer by name, then tick *The customer pays the rest later* and enter what is paid now (or nothing). A walk-in customer cannot pay later. The credit limit of the customer still counts. Receive the rest later under `Sales → Customer Payments`.
 
 **Minimum price:** a discount below the minimum price of a product is refused, also with an approval. Only the Super Admin can allow it, with a reason.
+
+**Offers (`Sales → Offers`):** the owner and the Super Admin make them; cashiers and managers can see them.
+
+1. Click **New offer** and enter the name as it should stand on the receipt.
+2. Choose the kind:
+   - *Percentage off*: for example 10% off all cups.
+   - *Buy some, get some free*: for example buy 1, get 1 free. It counts pieces of the same product, and the cheapest pieces are free.
+   - *More pieces, more discount*: for example 5% from 6 pieces and 10% from 12. The percentage counts for all pieces.
+   - *Special price*: the price of one piece. A carton counts as its pieces. Goods that cost less already keep their price.
+3. Choose the products, the categories (with everything below them) or every product. "Every product" leaves out services.
+4. Choose the first and last day, and the branches. Without a last day the offer runs until you stop it.
+5. If products go below their minimum price, the page lists them. Tick the box to allow it. Otherwise the offer cannot be saved.
+
+- A product gets only one offer: the one that saves the customer the most.
+- No other discount is possible on goods of an offer, unless you allow it in the offer. Then the usual limits count, and the minimum price holds.
+- Customers with their own price group (wholesale, dealer) get an offer only when you tick it.
+- A price typed by hand gets no offer.
+- If you raise a minimum price later and the offer would go below it, the offer leaves that product out until you open the offer and allow it.
+- **Change** and **Stop** count from the next bill. Old bills stay as they are, and a return uses the offer as it was at the sale.
+- The list shows how many bills used each offer and how much customers saved.
+- Offers work at the counter only, not for Sales Invoices, Quotations or branches without counters.
 
 **End of the day (`Sales → Day Close`, manager and owner):**
 

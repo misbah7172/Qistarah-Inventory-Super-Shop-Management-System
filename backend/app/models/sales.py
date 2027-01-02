@@ -202,6 +202,11 @@ class SalesInvoice(Base):
             "bill_discount_total >= 0 AND bill_discount_total <= discount_total",
             name="bill_discount_within_total",
         ),
+        CheckConstraint(
+            "offer_discount_total >= 0 AND offer_discount_total + bill_discount_total "
+            "<= discount_total",
+            name="offer_discount_within_total",
+        ),
         CheckConstraint("amount_paid >= 0", name="non_negative_inv_amount_paid"),
         CheckConstraint("amount_credited >= 0", name="non_negative_inv_amount_credited"),
         CheckConstraint(
@@ -255,6 +260,10 @@ class SalesInvoice(Base):
     )
     # Part of ``discount_total`` given on the whole bill (POS); it is spread over the lines.
     bill_discount_total: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # Part of ``discount_total`` from offers (phase 46).
+    offer_discount_total: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
     total: Mapped[Decimal] = mapped_column(
@@ -343,6 +352,21 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
             "bill_discount_amount >= 0 AND bill_discount_amount <= discount_amount",
             name="bill_discount_within_line",
         ),
+        CheckConstraint(
+            "offer_discount_amount >= 0 AND offer_discount_amount + bill_discount_amount "
+            "<= discount_amount",
+            name="offer_discount_within_line",
+        ),
+        CheckConstraint(
+            "(promotion_id IS NULL) = (offer IS NULL) AND "
+            "(promotion_id IS NOT NULL OR offer_discount_amount = 0)",
+            name="offer_complete",
+        ),
+        Index(
+            "ix_sales_invoice_lines_promotion_id",
+            "promotion_id",
+            postgresql_where=text("promotion_id IS NOT NULL"),
+        ),
         CheckConstraint(APPROVAL_CHECK, name="min_price_approval"),
         *entry_checks("quantity", "entered_unit_price"),
     )
@@ -388,6 +412,16 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
     bill_discount_amount: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
+    # Saving of the offer on this line, included in ``discount_amount``. Only the counter
+    # (``pos_service``) sets these three.
+    offer_discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    promotion_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("promotions.id", ondelete="RESTRICT"), nullable=True
+    )
+    # {"name", "name_bn", "rule"} at the time of the sale; returns calculate with it.
+    offer: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     cogs_unit_cost: Mapped[Decimal] = mapped_column(

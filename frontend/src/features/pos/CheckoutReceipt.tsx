@@ -145,7 +145,8 @@ function SoldLines({ sale }: { sale: CheckoutOut }) {
     <table className="w-full">
       <tbody>
         {sale.invoice.lines.map((l) => {
-          const own = Number(l.discount_amount) - Number(l.bill_discount_amount);
+          const offer = Number(l.offer_discount_amount);
+          const own = Number(l.discount_amount) - Number(l.bill_discount_amount) - offer;
           return (
             <tr key={l.id} className="align-top">
               <td className="py-0.5 pr-2">
@@ -153,11 +154,16 @@ function SoldLines({ sale }: { sale: CheckoutOut }) {
                 <div>
                   {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
                   {money(typedPrice(l.unit_price, l.entry) ?? "0")}
-                  {own > 0 && `, discount ${money(own)}`}
+                  {own > 0.00005 && `, discount ${money(own)}`}
                 </div>
+                {offer > 0 && (
+                  <div>
+                    {l.offer_name}: -{money(offer)}
+                  </div>
+                )}
               </td>
               <td className="py-0.5 text-right tabular-nums">
-                {money(Number(l.line_subtotal) - own)}
+                {money(Number(l.line_subtotal) - own - offer)}
               </td>
             </tr>
           );
@@ -180,6 +186,9 @@ function SoldTotals({ sale, creditLabel }: { sale: CheckoutOut; creditLabel: str
       <div className="text-sm">
         <Row label="Total" value={money(sale.to_pay)} strong />
       </div>
+      {Number(invoice.offer_discount_total) > 0 && (
+        <Row label="You saved with offers" value={money(invoice.offer_discount_total)} />
+      )}
       {Number(sale.credit_used) > 0 && <Row label={creditLabel} value={money(sale.credit_used)} />}
       {sale.payments.map((p) => (
         <Row

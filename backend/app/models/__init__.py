@@ -49,6 +49,7 @@ from app.models.payables import (
 )
 from app.models.pos import PosApproval, PosHeldBill
 from app.models.price import ItemPrice, PriceTier
+from app.models.promotion import Promotion
 from app.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
@@ -93,6 +94,7 @@ from app.models.transfer import (
 from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
 
 __all__ = [
+    "Promotion",
     "PosApproval",
     "PosHeldBill",
     "BranchDayClosing",

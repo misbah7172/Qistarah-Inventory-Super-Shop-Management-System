@@ -171,7 +171,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "sales_return_lines, sales_returns, "
                 "customer_payment_allocations, customer_payments, "
                 "branch_day_closings, drawer_sessions, counters, payment_modes, "
-                "pos_approvals, pos_held_bills, sales_invoice_lines, sales_invoices, "
+                "pos_approvals, pos_held_bills, sales_invoice_lines, sales_invoices, promotions, "
                 "quotation_lines, quotations, "
                 "purchase_return_lines, purchase_returns, "
                 "expense_lines, expenses, "

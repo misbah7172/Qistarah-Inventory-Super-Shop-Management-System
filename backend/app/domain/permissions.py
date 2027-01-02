@@ -53,6 +53,8 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("costs:read", "View cost prices and margins", "ক্রয়মূল্য দেখা", sensitive=True),
     _p("prices:write", "Set own-branch prices", "শাখার মূল্য", sensitive=True),
     _p("prices:manage", "Manage head-office prices", "মূল্য ব্যবস্থাপনা", sensitive=True),
+    _p("promotions:read", "View offers", "অফার দেখা"),
+    _p("promotions:manage", "Make, change and stop offers", "অফার", sensitive=True),
     _p("barcodes:scan", "Scan barcodes", "বারকোড স্ক্যান"),
     _p(
         "barcodes:write",
@@ -183,6 +185,7 @@ COST_BEARING_PERMISSIONS: frozenset[str] = frozenset(
         # phase 34: price lists show minimum prices
         "prices:write",
         "prices:manage",
+        "promotions:manage",  # phase 46: lists products below their minimum price
     }
 )
 
@@ -254,6 +257,7 @@ _CASHIER = frozenset(
         "pos:sell",  # phase 42: the counter only; other invoices still need sales:post
         "pos:hold",  # phase 44
         "pos:return",  # phase 45: each one with the approval of a manager
+        "promotions:read",  # phase 46
         "pos:open_drawer",  # phase 41: the own drawer
         "pos:close_drawer",
     }
@@ -315,6 +319,7 @@ _BRANCH_MANAGER = frozenset(
         "pos:sell",  # phase 42
         "pos:hold",  # phase 44
         "pos:return",  # phase 45
+        "promotions:read",  # phase 46
         "sales:cancel",  # phase 45 (owner decision): bills of the same day
         "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",

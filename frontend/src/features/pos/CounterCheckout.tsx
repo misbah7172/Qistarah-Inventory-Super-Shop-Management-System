@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
 import { Alert } from "@/components/ui/alert";
@@ -31,6 +31,8 @@ interface CounterCheckoutProps {
   billDiscount: Discount;
   onBillDiscount: (discount: Discount) => void;
   onDone: (sale: CheckoutOut) => void;
+  /** The server calculated exactly this cart. */
+  onPriced: (cart: PricedCart) => void;
 }
 
 /** Discount, payments and approval of a counter sale. The server calculates the bill. */
@@ -41,6 +43,7 @@ export function CounterCheckout({
   billDiscount,
   onBillDiscount,
   onDone,
+  onPriced,
 }: CounterCheckoutProps) {
   const { hasPermission } = useAuth();
   const { symbol } = useCurrency();
@@ -86,6 +89,9 @@ export function CounterCheckout({
       ? priceQuery.data
       : undefined;
   const toPay = priced ? paisa(priced.to_pay) : null;
+  useEffect(() => {
+    if (priced) onPriced(priced);
+  }, [priced, onPriced]);
 
   // -------------------------------------------------------------------- the payments
   const creditQuery = useQuery({
@@ -175,9 +181,12 @@ export function CounterCheckout({
       <div
         className={`space-y-1 rounded-md bg-muted p-3 text-sm ${priced || !shown ? "" : "opacity-60"}`}
       >
-        {shown && Number(shown.line_discount) + Number(shown.bill_discount) > 0 && (
+        {shown && Number(shown.subtotal) > Number(shown.to_pay) && (
           <>
             <AmountRow label="Goods" value={money(shown.subtotal)} />
+            {Number(shown.offer_discount) > 0 && (
+              <AmountRow label="Offers" value={`-${money(shown.offer_discount)}`} />
+            )}
             {Number(shown.line_discount) > 0 && (
               <AmountRow label="Discount on products" value={`-${money(shown.line_discount)}`} />
             )}

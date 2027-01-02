@@ -52,6 +52,13 @@ class PricedLineOut(BaseModel):
     sku: str
     unit_price: Decimal  # per typed unit
     subtotal: Decimal
+    # Saving of the offer on this product, and its name.
+    offer_discount: Decimal
+    offer_name: str | None
+    # False: the offer allows no other discount.
+    extra_discount_allowed: bool
+    # For the cashier: "1 more free: ...".
+    offer_hint: str | None
     line_discount: Decimal
     bill_discount: Decimal
     total: Decimal
@@ -65,6 +72,7 @@ class ApprovalNeedOut(BaseModel):
 class PricedCartOut(BaseModel):
     lines: list[PricedLineOut]
     subtotal: Decimal
+    offer_discount: Decimal
     line_discount: Decimal
     bill_discount: Decimal
     # What the customer pays, with two decimals.
@@ -272,6 +280,8 @@ class ReturnPriceRequest(BaseModel):
 class ReturnedLineOut(BaseModel):
     sales_invoice_line_id: uuid.UUID
     amount: Decimal
+    # The offer that the goods the customer keeps no longer earn in full.
+    lost_offer: str | None
 
 
 class ReturnPricedOut(BaseModel):

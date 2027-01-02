@@ -300,7 +300,17 @@ Last updated: 2027-01-02.
     - The fee for sending money back with bKash or similar is a separate expense.
     - The paper was checked on the screen only, not on a real thermal printer.
   - Tests: `test_counter_returns.py`, `test_returns_migration.py`.
-- Alembic head `b8f2c6d4a917` (phase 45, returns at the counter; previous `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3d (offers) is built** on branch `phase-3/offers` (made from `phase-3/returns-exchange`). Checked in the browser on 2027-01-02 as owner and cashier: making, changing, stopping and starting offers, the warning for the minimum price, sale, receipt, one of two cups back, swap of both, 390 / 820 / 1300 px.
+  - Migration `e5a1c9f3d728` (phase 46): `promotions`; `promotion_id`, `offer`, `offer_discount_amount` on `sales_invoice_lines`; `sales_invoices.offer_discount_total`; grants `promotions:read` (cashier, branch manager, owner, Super Admin) and `promotions:manage` (owner, Super Admin). The downgrade refuses once a bill with an offer exists.
+  - Decisions of the owner (2027-01-02): a return cancels the offer for the goods that no longer earn it; another discount only where the offer allows it; only the best offer counts per product; below the minimum price only after a warning that is confirmed once.
+  - Defaults, not asked: owner and Super Admin make offers; customers with a price group get an offer only when it says so; services are not part of "every product"; the free piece is the same product.
+  - Rules: CLAUDE.md, "Offers". How to use it: USER_GUIDE 11k.
+  - Known limits:
+    - Counter only: no offers on office invoices, quotations or the quick sale of branches without counters.
+    - "Buy a plate, get a cup free" (another product free) and offers for hours of the day are not possible yet.
+    - The name in Bangla is saved but not printed yet (step 3f).
+  - Tests: `test_offers.py`, `test_offers_migration.py`.
+- Alembic head `e5a1c9f3d728` (phase 46, offers; previous `b8f2c6d4a917` phase 45, returns at the counter, `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -330,12 +340,13 @@ Last updated: 2027-01-02.
   - A manager approves with their own username and password on the screen of the cashier, for one bill.
   - Due sales only for a named customer and with an approval. Cashiers give discounts but never change a price.
   - Sales after midnight count for the day the shop opened; only the Super Admin changes when the day ends (default 06:00).
+- Offers (owner decisions, 2027-01-02): see "Phase 3 step 3d" above.
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers (built), 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 
@@ -353,13 +364,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2027-01-02, after Phase 3 step 3e)
+## Verification baseline (2027-01-02, after Phase 3 step 3d)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 209 source files |
-| `uv run python tests/run_parallel.py` | 1,148 collected and executed: 1,147 passed, 1 skipped (about 22 minutes) |
+| `uv run mypy app` | Success, 214 source files |
+| `uv run python tests/run_parallel.py` | 1,190 collected and executed: 1,189 passed, 1 skipped (about 22 minutes) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

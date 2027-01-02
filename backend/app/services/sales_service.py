@@ -131,6 +131,7 @@ from app.services.pricing_service import (
     enforce_minimum,
     needs_approval,
 )
+from app.services.promotion_service import AppliedOffer
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
 from app.services.sorting import order_by_sort
@@ -914,6 +915,7 @@ def _to_invoice_summary(
         subtotal=inv.subtotal,
         discount_total=inv.discount_total,
         bill_discount_total=inv.bill_discount_total,
+        offer_discount_total=inv.offer_discount_total,
         total=inv.total,
         amount_paid=inv.amount_paid,
         amount_credited=inv.amount_credited,
@@ -984,6 +986,8 @@ def get_sales_invoice_detail(
                 discount_percent=ln.discount_percent,
                 discount_amount=ln.discount_amount,
                 bill_discount_amount=ln.bill_discount_amount,
+                offer_discount_amount=ln.offer_discount_amount,
+                offer_name=ln.offer["name"] if ln.offer is not None else None,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
                 entry=price_out(ln),
@@ -1603,12 +1607,14 @@ def create_sales_invoice(
     also_lock: Iterable[uuid.UUID | None] = (),
     at_counter: bool = False,
     paid_now: Decimal = Decimal("0"),
+    offers: Sequence[AppliedOffer | None] | None = None,
 ) -> SalesInvoiceDetailOut:
     """Create (and optionally post) a sales invoice on the active write branch; its stock
     location must be in that branch. ``flag_low_prices`` (recurring runs, nobody is there to
     answer) keeps a draft below the minimum price and marks it; posting still refuses it.
     ``also_lock``: accounts of the payment that follows in the same transaction.
-    ``at_counter``: a POS checkout, which has checked ``pos:sell``, discounts and approvals."""
+    ``at_counter``: a POS checkout, which has checked ``pos:sell``, discounts and approvals.
+    ``offers``: of a POS checkout, per line; their saving is already in the line discounts."""
     branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
@@ -1636,6 +1642,11 @@ def create_sales_invoice(
         branch_id=branch_id,
         on_date=payload.invoice_date,
     )
+    offer_total = Decimal("0")
+    for line, offer in zip(lines, offers or [None] * len(lines), strict=True):
+        if offer is not None:
+            offer.put_on(line)
+            offer_total += offer.amount
     sys_settings = get_system_settings(db)
     inv_num = next_sequence_codes(db, prefix=sys_settings.invoice_prefix, count=1)[0]
 
@@ -1649,6 +1660,7 @@ def create_sales_invoice(
         status=SalesInvoiceStatus.DRAFT.value,
         subtotal=subtotal,
         discount_total=disc_total,
+        offer_discount_total=offer_total,
         total=total,
         notes=payload.notes,
         created_by=actor_id,

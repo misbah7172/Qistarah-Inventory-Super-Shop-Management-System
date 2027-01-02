@@ -523,6 +523,26 @@ def is_below(line: SalesLine, minimum_total: Decimal) -> bool:
     return line.line_total < _round_down(minimum_total)
 
 
+def lowest_total(
+    book: PriceBook, line: SalesLine, *, tier_id: uuid.UUID, branch_id: uuid.UUID
+) -> Decimal:
+    """Lowest allowed total of a line today; 0 = no minimum."""
+    minimum = book.line_minimum(
+        line, tier_id=tier_id, branch_id=branch_id, on_date=business_today()
+    )
+    return Decimal("0") if minimum is None else _round_down(minimum.total)
+
+
+def _offer_alone(line: SalesLine) -> bool:
+    """Only an offer made the price. Whoever made the offer confirmed that it may go below the
+    minimum (``promotion_service``); any other discount on top of it may not."""
+    return (
+        isinstance(line, SalesInvoiceLine)
+        and line.promotion_id is not None
+        and line.discount_amount == line.offer_discount_amount
+    )
+
+
 def is_approved(line: SalesLine, minimum: Decimal) -> bool:
     """An approval covers the total and the minimum (per typed unit) it was given for, or
     better."""
@@ -538,6 +558,8 @@ def is_approved(line: SalesLine, minimum: Decimal) -> bool:
 def needs_approval(line: SalesLine) -> bool:
     """For the output of drafts: below the minimum it was last checked against."""
     if line.min_price_override_by is not None or line.min_price_snapshot is None:
+        return False
+    if _offer_alone(line):
         return False
     quantity = line.quantity if line.entered_quantity is None else line.entered_quantity
     return is_below(line, line.min_price_snapshot * quantity)
@@ -592,7 +614,7 @@ def enforce_minimum(
             line, tier_id=tier_id, branch_id=doc.branch_id, on_date=today
         )
         snapshot = None if minimum is None else _round_down(minimum.per_unit)
-        if minimum is None or not is_below(line, minimum.total):
+        if minimum is None or _offer_alone(line) or not is_below(line, minimum.total):
             if line.min_price_override_by is None:
                 line.min_price_snapshot = snapshot
             continue

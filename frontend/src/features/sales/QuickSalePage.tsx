@@ -1,6 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, Minus, Pause, Plus, Printer, ReceiptText, ShoppingBag, Trash2, Undo2 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
@@ -96,6 +96,8 @@ import type {
   ItemWithStock,
   Location,
   PaginatedResponse,
+  PricedCart,
+  PricedLine,
   QuickSaleOut,
   RecalledBill,
 } from "@/types/api";
@@ -209,6 +211,8 @@ export function QuickSalePage() {
   const [billDiscount, setBillDiscount] = useState<Discount>(NO_DISCOUNT);
   const [dialog, setDialog] = useState<"hold" | "held" | "return" | null>(null);
   const [notice, setNotice] = useState("");
+  /** What the server calculated, per cart line: offers are shown from it. */
+  const [priced, setPriced] = useState<{ byKey: Map<string, PricedLine> } | null>(null);
   const [categoryId, setCategoryId] = useState("");
   /** The line that the keys change. Nothing chosen: the last one. */
   const [chosenKey, setChosenKey] = useState("");
@@ -388,6 +392,20 @@ export function QuickSalePage() {
     cart.map((l) => ({ item: l.item, quantity: baseQuantity(l.quantity, l.unit) })),
     locationId
   );
+  const cartKeys = cart.map((l) => l.key).join(" ");
+  const onPriced = useCallback(
+    (result: PricedCart) => {
+      const keys = cartKeys.split(" ");
+      setPriced({ byKey: new Map(result.lines.map((l, i) => [keys[i], l])) });
+    },
+    [cartKeys]
+  );
+  const offerOn = (line: CartLine) => {
+    const known = atCounter ? priced?.byKey.get(line.key) : undefined;
+    return Number(known?.offer_discount) > 0 ? known : undefined;
+  };
+  const hintOn = (line: CartLine) =>
+    atCounter ? priced?.byKey.get(line.key)?.offer_hint : undefined;
   const missingPrices = cart.filter((l) => !l.unit_price?.trim());
 
   const addItem = (item: ItemWithStock) => {
@@ -805,6 +823,8 @@ export function QuickSalePage() {
                       <TableCell>
                         <div className="font-medium">{l.item.name}</div>
                         <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
+                        {offerOn(l) && <Badge variant="success">{offerOn(l)?.offer_name}</Badge>}
+                        {hintOn(l) && <Badge variant="warning">{hintOn(l)}</Badge>}
                         <StockWarning problem={stockProblems.get(l.item.id)} />
                         {tracksBatches(l.item) && (
                           <StockBatchChooser
@@ -908,15 +928,24 @@ export function QuickSalePage() {
                       </TableCell>
                       {atCounter && (
                         <TableCell>
-                          <DiscountInput
-                            label={`Discount on ${l.item.sku}`}
-                            value={l.discount ?? NO_DISCOUNT}
-                            onChange={(discount) => updateLine(idx, { discount })}
-                          />
+                          {offerOn(l)?.extra_discount_allowed === false && !l.discount?.value ? (
+                            <span className="text-xs text-muted-foreground">Offer only</span>
+                          ) : (
+                            <DiscountInput
+                              label={`Discount on ${l.item.sku}`}
+                              value={l.discount ?? NO_DISCOUNT}
+                              onChange={(discount) => updateLine(idx, { discount })}
+                            />
+                          )}
                         </TableCell>
                       )}
                       <TableCell className="text-right tabular-nums">
                         {money(toCents(lineAmount(l.quantity, l.unit_price)))}
+                        {offerOn(l) && (
+                          <div className="text-xs text-emerald-700">
+                            -{money(offerOn(l)?.offer_discount ?? "0")}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Button
@@ -1038,6 +1067,7 @@ export function QuickSalePage() {
                   locationId={locationId}
                   billDiscount={billDiscount}
                   onBillDiscount={setBillDiscount}
+                  onPriced={onPriced}
                   onChangeGoods={() => setDialog("return")}
                   onStop={() => {
                     setReturning(null);
@@ -1057,6 +1087,7 @@ export function QuickSalePage() {
                   locationId={locationId}
                   billDiscount={billDiscount}
                   onBillDiscount={setBillDiscount}
+                  onPriced={onPriced}
                   onDone={(sale) => {
                     setLastDone({ id: sale.invoice.id, sale });
                     setShowReceipt("new");

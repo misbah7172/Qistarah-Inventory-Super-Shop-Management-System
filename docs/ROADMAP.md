@@ -402,7 +402,7 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
    - Endpoints:
      - `POST /api/pos/price-preview` (`pos:sell`; read-only, the server is authoritative)
      - `POST /api/pos/checkout` (`pos:sell`, `Idempotency-Key` required)
-4. **Schemes.**
+4. **Schemes.** Built (step 3d, phase 46, migration `e5a1c9f3d728`) as "Offers"; kinds `percent`, `fixed_price`, `buy_get`, `slab`, each with dates, products or categories, and branches. No priority: the best offer for the customer counts. First plan:
    - `promotions`:
      - `id`, `code`, `name`, `name_bn`
      - `kind`: `bogo | slab | category_pct | fixed_price | campaign`
