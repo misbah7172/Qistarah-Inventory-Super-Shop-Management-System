@@ -426,7 +426,7 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
    - Touch category grid.
    - Tender dialog with split rows and change.
    - Supervisor approval modal.
-9. **Prints.**
+9. **Prints.** Built (step 3f, phase 47, migration `f7c2a8e4b615`). Different from the first plan: React papers in `features/prints/`, prints counted in `document_prints`, the Bangla font is the one of the computer, and VAT lines are open until VAT is captured.
    - 80mm thermal and A4 invoice templates in `lib/printHtml.ts`, with branch logo, BIN, VAT lines and Bangla font.
    - "COPY" watermark on reprint (`sales:print`; reprints counted on `sales_invoices.print_count`).
 10. **Cash book and bank book:** a report over `journal_lines` for cash/drawer/bank/MFS accounts with running balance, per branch.

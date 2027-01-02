@@ -4,6 +4,7 @@ import {
   CreditCard,
   Eye,
   Plus,
+  Printer,
   ReceiptText,
   RotateCcw,
   ShieldAlert,
@@ -62,6 +63,7 @@ import {
   type SalesDraftLine,
 } from "@/features/sales/SalesLineEditor";
 import { Pager } from "@/features/stock-counts/Pager";
+import { PrintDialog } from "@/features/prints/PrintDialog";
 import { SaleError } from "@/features/sales/SaleError";
 import { ApiError, apiRequest } from "@/lib/api";
 import { chosenBody } from "@/lib/batches";
@@ -117,6 +119,7 @@ export function SalesInvoicesPage() {
 
   const canWrite = hasPermission("sales:write");
   const canPost = hasPermission("sales:post");
+  const canPrint = hasPermission("sales:print");
   const canOverride = hasPermission("sales:override_credit_limit");
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
 
@@ -144,6 +147,7 @@ export function SalesInvoicesPage() {
   const [scanBusy, setScanBusy] = useState(false);
   const [fromShipOpen, setFromShipOpen] = useState(false);
   const [detailInvId, setDetailInvId] = useState<string | null>(null);
+  const [printTarget, setPrintTarget] = useState<{ id: string; number: string } | null>(null);
   const [postTarget, setPostTarget] = useState<SalesInvoiceSummary | null>(null);
   const [postOverride, setPostOverride] = useState(false);
   const [postOverrideReason, setPostOverrideReason] = useState("");
@@ -603,6 +607,18 @@ export function SalesInvoicesPage() {
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </Button>
+                            {canPrint && inv.status !== "draft" && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`Print ${inv.invoice_number}`}
+                                onClick={() =>
+                                  setPrintTarget({ id: inv.id, number: inv.invoice_number })
+                                }
+                              >
+                                <Printer className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
                             {canPost && inv.status === "draft" && (
                               <Button
                                 size="sm"
@@ -1240,6 +1256,16 @@ export function SalesInvoicesPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {printTarget && (
+        <PrintDialog
+          kind="bill"
+          id={printTarget.id}
+          title={printTarget.number}
+          startWith="a4"
+          onClose={() => setPrintTarget(null)}
+        />
+      )}
 
       {/* Reversal Dialog */}
       <Dialog open={Boolean(reverseTarget)} onOpenChange={(o) => !o && setReverseTarget(null)}>

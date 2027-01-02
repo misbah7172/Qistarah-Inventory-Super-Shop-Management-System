@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        47 migrations (through phase 46, offers);
-                           head = e5a1c9f3d728.
-  tests/                   90 pytest files, 1,190 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        48 migrations (through phase 47, prints);
+                           head = f7c2a8e4b615.
+  tests/                   91 pytest files, 1,204 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -185,7 +185,6 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - `/pos/customers` is what cashiers use: few fields, 8 matches, no walk-in record. Adding takes no credit limit and no price group.
   - Page keys go through `useShortcuts` (they rest while a dialog is open). Line keys work only while the search box is empty, and only `NumpadAdd`/`NumpadSubtract`, because scanners type `+` and `-`.
   - The product search waits 200 ms for a pause in typing (a scanner types 13 digits; a search for each slowed the scan to 0.3 s and more). Keep it.
-  - The receipt is black text, 72 mm wide (`CheckoutReceipt.tsx`); `CheckoutOut.head` is the shop, counter and cashier at the time of the sale.
 - **Returns, exchange and cancelling at the counter (phase 45, `pos_return_service.py`, `customer_credit_service.py`, `/api/pos/bills|returns`, UI `features/pos/ReturnGoods.tsx` + `ReturnCheckout.tsx`):**
   - A return goes against a line of the bill at the price that was paid (`credit_of_line`). It first lowers what is owed for that bill; the rest is credit (`SalesReturn.credit_left` = total - applied to the invoice - `credit_used`). Anything that adds up open credit must use `credit_left`.
   - Credit ends in `give_refund` (Dr AR / Cr drawer, wallet or bank; `customer_refunds`, source `customer_refund`) or `use_credit` (pays a later bill; `customer_credit_uses`, no journal). Same customer and branch only, never kept for the walk-in record. A return with used credit cannot be reversed.
@@ -201,6 +200,13 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Minimum price: an offer may go below it only with `below_minimum_confirmed_by`; otherwise it leaves the product out at the sale. `enforce_minimum` lets a line pass when the offer is its only discount.
   - A new kind of offer: rule class + `saving`, `lowest_price`, `depends_on_quantity` in `domain/offers.py`, and `offers.ts`.
   - `promotions:manage` shows minimum prices, so it needs `costs:read`; a person without all branches only manages offers of their own branches.
+- **Printed papers (phase 47, `print_service.py`, `logo_service.py`, `/api/prints`, `/api/logos`, UI `features/prints/`):**
+  - Every customer paper (bill, return, exchange; 80 mm or A4) goes through `PrintDialog`. `POST /prints/{bill|return}/{id}` counts a row in `document_prints` **before** the browser prints; number 1 is the original, all later ones say COPY. Never print a customer paper without this call, never delete or renumber a print.
+  - An exchange slip also counts a print of the new bill. Two prints at once wait on an advisory lock per document.
+  - Who (owner decision): `pos:sell` prints papers of today (or of the open drawer), `sales:print` of any day. Drafts are not printed.
+  - The paper is built from the saved document each time: payments, returns and what is due are of now. `PaperOut` must never carry costs.
+  - `sales_invoices.drawer_session_id`, `cash_tendered` and `change_given` are for the paper only; nothing is posted from them.
+  - Words in both languages are in `paperText.ts`; digits stay English. Language, Bangla shop name and logo are settings; `branches.logo_id` wins over the logo of the shop. A logo id never gets another picture (it is cached).
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

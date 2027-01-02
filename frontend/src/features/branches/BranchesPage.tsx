@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTH_QUERY_KEY, useAuth } from "@/features/auth/useAuth";
+import { LogoField } from "@/features/prints/LogoField";
 import { PriceConflicts } from "@/features/prices/PriceDialogs";
 import { ApiError, apiRequest } from "@/lib/api";
 import type { Branch, PriceConflictList, User, UserBranchAssignment } from "@/types/api";
@@ -346,6 +347,22 @@ export function BranchesPage() {
               </label>
             </div>
           </div>
+          {editing ? (
+            <LogoField
+              url={`/branches/${editing.id}/logo`}
+              logoId={editing.logo_id}
+              label="Logo of this branch"
+              hint="Only when it differs from the logo in Settings. Saved as soon as you choose it."
+              onSaved={(logo_id) => {
+                setEditing((b) => b && { ...b, logo_id });
+                queryClient.invalidateQueries({ queryKey: ["branches"] });
+              }}
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Save the branch first to give it a logo of its own.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setFormOpen(false)}>
               Cancel

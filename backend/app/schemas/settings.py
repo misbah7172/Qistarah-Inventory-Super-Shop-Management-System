@@ -107,6 +107,10 @@ class SystemSettingOut(BaseModel):
     # Read-only here: PUT /settings/shop-day changes it (Super Admin).
     shop_day_ends_at: time = time(6)
     return_days: int | None = 7
+    print_language: Literal["en", "bn", "both"] = "en"
+    company_name_bn: str | None = None
+    # Read-only here: PUT and DELETE /settings/logo change it.
+    logo_id: uuid.UUID | None = None
     # Warn about batches that expire within this many days.
     near_expiry_days: int = 30
     # Read-only here: PUT /settings/negative-stock changes it.
@@ -161,6 +165,9 @@ class ItemNegativeStockRequest(BaseModel):
 
 class SystemSettingUpdateRequest(BaseModel):
     company_name: str | None = Field(default=None, min_length=1, max_length=128)
+    # null clears it.
+    company_name_bn: str | None = Field(default=None, max_length=128)
+    print_language: Literal["en", "bn", "both"] | None = None
     serial_prefix_custom_module: str | None = Field(
         default=None, min_length=2, max_length=24, pattern=r"^[A-Z0-9-]+$"
     )

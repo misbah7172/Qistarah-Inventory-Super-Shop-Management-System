@@ -1,10 +1,11 @@
 """System settings and audit log routes."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
 from app.api.redaction import cost_redacting_route
+from app.api.uploads import read_upload
 from app.core.database import get_db
 from app.models.auth import User
 from app.schemas.settings import (
@@ -16,6 +17,7 @@ from app.schemas.settings import (
     SystemSettingUpdateRequest,
     UnitAddRequest,
 )
+from app.services.logo_service import set_logo
 from app.services.settings_service import (
     add_allowed_unit,
     get_system_settings,
@@ -120,3 +122,25 @@ def get_audit_logs_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[AuditLogOut]:
     return list_audit_logs(db, user=current_user, limit=limit)
+
+
+@router.put("/logo", response_model=SystemSettingOut)
+def set_shop_logo_endpoint(
+    file: UploadFile = File(...),  # noqa: B008
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    """The logo on printed papers."""
+    return SystemSettingOut.model_validate(
+        set_logo(db, branch_id=None, data=read_upload(file), actor_id=current_user.id)
+    )
+
+
+@router.delete("/logo", response_model=SystemSettingOut)
+def remove_shop_logo_endpoint(
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    return SystemSettingOut.model_validate(
+        set_logo(db, branch_id=None, data=None, actor_id=current_user.id)
+    )

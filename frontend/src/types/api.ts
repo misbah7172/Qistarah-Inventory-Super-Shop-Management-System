@@ -94,6 +94,7 @@ export interface BranchSummary {
 
 export interface Branch extends BranchSummary {
   name_bn: string | null;
+  logo_id: string | null;
   address: string | null;
   phone: string | null;
   invoice_prefix: string | null;
@@ -414,6 +415,9 @@ export interface StockMovement {
 
 export interface SystemSetting {
   company_name: string;
+  company_name_bn: string | null;
+  print_language: PrintLanguage;
+  logo_id: string | null;
   serial_prefix_custom_module: string;
   serial_prefix_finished_device: string;
   serial_prefix_factory_module: string;
@@ -2830,18 +2834,113 @@ export interface CheckoutOut {
   cash_tendered: string | null;
   change_due: string;
   approved_by_name: string | null;
-  head: ReceiptHead | null;
 }
 
-export interface ReceiptHead {
+// ── Papers and prints ───────────────────────────────────────────────────────
+export type PrintLanguage = "en" | "bn" | "both";
+export type PaperSize = "receipt" | "a4";
+export type PrintKind = "bill" | "return";
+
+export interface PaperLine {
+  name: string;
+  name_bn: string | null;
+  quantity: string;
+  unit_of_measure: string;
+  entry: UnitEntry | null;
+  /** Per typed unit. */
+  unit_price: string;
+  /** On this line, without the offer and the discount on the whole bill. */
+  discount: string;
+  offer_name: string | null;
+  offer_name_bn: string | null;
+  offer_discount: string;
+  amount: string;
+  serial_numbers: string[];
+}
+
+export interface PaperMoney {
+  name: string;
+  name_bn: string | null;
+  amount: string;
+  reference: string | null;
+  day: string;
+}
+
+export interface PaperBill {
+  number: string;
+  due_date: string;
+  lines: PaperLine[];
+  bill_discount: string;
+  offer_discount: string;
+  total: string;
+  credit_used: string;
+  payments: PaperMoney[];
+  cash_tendered: string | null;
+  change: string | null;
+  goods_back: { return_number: string; day: string; amount: string }[];
+  taken_off: string;
+  due: string;
+}
+
+export interface PaperReturn {
+  number: string;
+  of_bill: string;
+  lines: Pick<
+    PaperLine,
+    "name" | "name_bn" | "quantity" | "unit_of_measure" | "entry" | "amount"
+  >[];
+  total: string;
+  taken_off: string;
+  refunds: PaperMoney[];
+  kept_credit: string;
+}
+
+/** Only `bill`: a bill. Only `goods_back`: a return. Both: an exchange. */
+export interface Paper {
+  kind: PrintKind;
+  id: string;
+  number: string;
+  language: PrintLanguage;
+  company_name: string;
+  company_name_bn: string | null;
+  logo_id: string | null;
   branch_name: string;
   branch_name_bn: string | null;
   address: string | null;
   phone: string | null;
   vat_bin: string | null;
-  counter_code: string;
-  cashier_name: string;
-  sold_at: string;
+  /** null: made in the office. */
+  counter_code: string | null;
+  served_by: string;
+  made_at: string;
+  day: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_address: string | null;
+  is_cancelled: boolean;
+  bill: PaperBill | null;
+  goods_back: PaperReturn | null;
+  print_count: number;
+  is_copy: boolean;
+  printed_at: string | null;
+  prints: {
+    number: number;
+    paper: PaperSize | "unknown";
+    printed_by: string | null;
+    printed_at: string;
+  }[];
+}
+
+export interface Printable {
+  kind: PrintKind;
+  id: string;
+  number: string;
+  day: string;
+  made_at: string;
+  customer_name: string;
+  total: string;
+  is_cancelled: boolean;
+  print_count: number;
 }
 
 // ── Returns, exchange and cancelling at a counter ────────────────────────────
@@ -2897,7 +2996,6 @@ export interface CounterReturnOut {
   /** The new bill of an exchange. */
   sale: CheckoutOut | null;
   approved_by_name: string | null;
-  head: ReceiptHead;
 }
 
 export interface CancelledBill {

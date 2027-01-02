@@ -769,7 +769,18 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
    - **Offers** come by themselves. The name of the offer and the saving are shown at the product and on the receipt. "1 more free" means the customer can take another piece at no cost. "Offer only" means no other discount is possible on this product.
 3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
 4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
-5. **Print receipt** prints on 80 mm paper. Tick *Print every receipt by itself on this computer* to skip this click. **Last receipt** at the top of the page shows the last bill again, until you leave the page; its paper says COPY.
+5. **Print receipt** prints on 80 mm paper, or choose **A4 paper**. Tick *Print every receipt by itself on this computer* to skip this click. **Last receipt** at the top of the page shows the last bill again, until you leave the page.
+
+**Print a bill again:** click **Print again** at the top of Quick Sale and type the last digits of the number, or the name or phone of the customer.
+
+- Only the first print is the original. Every later print says COPY, and the system keeps who printed it and when.
+- Cashiers can print bills and returns of today. For an older one ask the branch manager, the owner or the Super Admin.
+- When the paper jams, print again. That paper says COPY too.
+- Counter bills from before this function existed always print as COPY.
+- The paper of an old bill also shows payments and returns since then, and what is still to be paid. A cancelled bill says CANCELLED.
+- In the office, use the printer button in `Sales → Sales Invoices` and `Sales → Sales Returns`.
+
+**Logo and language of the paper:** under `Users & Settings → System & Scale → Receipts and invoices` choose English, Bangla or both, and enter the shop name in Bangla and the logo. A branch can have its own logo under `Administration → Branches`; its address, phone and BIN are also entered there. Products, offers and payment methods print in Bangla only when their Bangla name is filled in.
 
 **Keys at the counter.** The cursor waits in the search box, so you can scan at any time.
 

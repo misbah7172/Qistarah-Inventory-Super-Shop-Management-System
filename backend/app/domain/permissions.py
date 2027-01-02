@@ -122,7 +122,7 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("sales:read", "View sales", "বিক্রয় দেখা"),
     _p("sales:write", "Create sales documents", "বিক্রয়"),
     _p("sales:post", "Post sales invoices", "বিক্রয় পোস্ট"),
-    _p("sales:print", "Print sales documents", "প্রিন্ট"),
+    _p("sales:print", "Print bills of any day again", "পুরনো বিল প্রিন্ট"),
     _p("sales:cancel", "Cancel a bill of today at the counter", sensitive=True),
     _p("sales:override_credit_limit", "Override credit limit", sensitive=True),
     _p("sales:price_override", "Override selling price", sensitive=True),
@@ -321,6 +321,7 @@ _BRANCH_MANAGER = frozenset(
         "pos:return",  # phase 45
         "promotions:read",  # phase 46
         "sales:cancel",  # phase 45 (owner decision): bills of the same day
+        "sales:print",  # phase 47 (owner decision); cashiers print bills of today (pos:sell)
         "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",
         "pos:close_drawer",

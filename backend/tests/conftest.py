@@ -158,6 +158,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_interbranch_clearing_account_id = NULL, "
                 "default_negative_stock_account_id = NULL, "
                 "default_samples_account_id = NULL, allow_negative_stock = false, "
+                "print_language = 'en', company_name_bn = NULL, logo_id = NULL, "
                 "default_payment_charge_account_id = NULL, "
                 "default_cash_over_short_account_id = NULL, shop_day_ends_at = '06:00', "
                 "near_expiry_days = 30, return_days = 7, "
@@ -195,7 +196,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "stock_cost_settlements, item_branch_settings, "
                 "stock_movements, inventory_balances, item_prices, item_units, inventory_items, "
                 "categories, brands, item_variant_groups, item_images, "
-                "audit_logs, user_sessions, login_attempts, users, "
+                "document_prints, audit_logs, user_sessions, login_attempts, users, "
                 "role_permissions, roles "
                 "RESTART IDENTITY CASCADE"
             )
@@ -219,7 +220,8 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
         session.execute(
             text(
                 "UPDATE branches SET name = 'Head Office', name_bn = NULL, address = NULL, "
-                "phone = NULL, invoice_prefix = NULL, vat_bin = NULL, price_lock = false, "
+                "phone = NULL, invoice_prefix = NULL, vat_bin = NULL, logo_id = NULL, "
+                "price_lock = false, "
                 "is_head_office = true, is_active = true, safe_account_id = NULL "
                 "WHERE code = 'HO'"
             )

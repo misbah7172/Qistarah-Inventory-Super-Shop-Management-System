@@ -43,6 +43,7 @@ class SystemSetting(Base):
             name="shop_day_ends_at",
         ),
         CheckConstraint("return_days BETWEEN 0 AND 3650", name="return_days"),
+        CheckConstraint("print_language IN ('en', 'bn', 'both')", name="print_language"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -150,6 +151,12 @@ class SystemSetting(Base):
     return_days: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=7, server_default="7"
     )
+    # Receipts, invoices and return slips (``print_service``).
+    print_language: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="en", server_default="en"
+    )
+    company_name_bn: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    logo_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True

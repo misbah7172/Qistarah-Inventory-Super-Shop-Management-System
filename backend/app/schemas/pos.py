@@ -114,19 +114,6 @@ class CheckoutRequest(PriceRequest):
     notes: str | None = Field(default=None, max_length=1000)
 
 
-class ReceiptHeadOut(BaseModel):
-    """Top of the paper receipt."""
-
-    branch_name: str
-    branch_name_bn: str | None
-    address: str | None
-    phone: str | None
-    vat_bin: str | None
-    counter_code: str
-    cashier_name: str
-    sold_at: datetime
-
-
 class CheckoutOut(BaseModel):
     invoice: SalesInvoiceDetailOut
     payments: list[CustomerPaymentOut]
@@ -137,8 +124,6 @@ class CheckoutOut(BaseModel):
     cash_tendered: Decimal | None
     change_due: Decimal
     approved_by_name: str | None
-    # None: answered from a request that was saved before phase 44.
-    head: ReceiptHeadOut | None = None
 
 
 # --------------------------------------------------------------------------------- customers
@@ -324,7 +309,6 @@ class CounterReturnOut(BaseModel):
     # The new bill of an exchange.
     sale: CheckoutOut | None
     approved_by_name: str | None
-    head: ReceiptHeadOut
 
 
 class CancelApprovalRequest(BaseModel):

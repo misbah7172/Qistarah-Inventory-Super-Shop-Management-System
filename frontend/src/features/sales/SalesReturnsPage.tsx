@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Banknote, CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
+import { Banknote, CornerDownLeft, Minus, Plus, Printer, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { PrintDialog } from "@/features/prints/PrintDialog";
 import { RefundDialog, ReverseRefundDialog } from "@/features/sales/RefundDialogs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { chosenBody, chosenProblem, type ChosenBatches } from "@/lib/batches";
@@ -87,6 +88,8 @@ export function SalesReturnsPage() {
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const canReturn = hasPermission("sales_returns:write");
+  const canPrint = hasPermission("sales:print");
+  const [printTarget, setPrintTarget] = useState<SalesReturnOut | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [reverseTarget, setReverseTarget] = useState<SalesReturnOut | null>(null);
@@ -374,6 +377,16 @@ export function SalesReturnsPage() {
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
+                      {canPrint && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Print ${ret.return_number}`}
+                          onClick={() => setPrintTarget(ret)}
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                       {canReturn && ret.status === "posted" && Number(ret.credit_left) > 0 && (
                         <Button size="sm" variant="ghost" onClick={() => setRefundTarget(ret)}>
                           <Banknote className="h-3.5 w-3.5" />
@@ -726,6 +739,15 @@ export function SalesReturnsPage() {
         />
       )}
 
+      {printTarget && (
+        <PrintDialog
+          kind="return"
+          id={printTarget.id}
+          title={printTarget.return_number}
+          startWith="a4"
+          onClose={() => setPrintTarget(null)}
+        />
+      )}
       <Dialog open={Boolean(reverseTarget)} onOpenChange={(o) => !o && setReverseTarget(null)}>
         <DialogContent>
           <DialogHeader>

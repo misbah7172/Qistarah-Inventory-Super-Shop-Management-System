@@ -2,11 +2,12 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, File, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
+from app.api.uploads import read_upload
 from app.core.database import get_db
 from app.models.auth import User
 from app.models.branch import Branch, UserBranch
@@ -28,6 +29,7 @@ from app.services.branch_service import (
     update_branch,
 )
 from app.services.cost_redaction import can_see_costs
+from app.services.logo_service import set_logo
 from app.services.price_list_service import branch_unlock_conflicts
 
 router = APIRouter(prefix="/branches", tags=["branches"])
@@ -117,3 +119,27 @@ def update_branch_endpoint(
     if was_locked and not out.price_lock and can_see_costs(current_user):
         out.conflicts, out.other_conflicts = branch_unlock_conflicts(db, branch_id, scope)
     return out
+
+
+@router.put("/{branch_id}/logo", response_model=BranchOut)
+def set_branch_logo_endpoint(
+    branch_id: uuid.UUID,
+    file: UploadFile = File(...),  # noqa: B008
+    current_user: User = Depends(require_permission("branches:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BranchOut:
+    """The branch prints this logo instead of the one of the shop."""
+    return BranchOut.model_validate(
+        set_logo(db, branch_id=branch_id, data=read_upload(file), actor_id=current_user.id)
+    )
+
+
+@router.delete("/{branch_id}/logo", response_model=BranchOut)
+def remove_branch_logo_endpoint(
+    branch_id: uuid.UUID,
+    current_user: User = Depends(require_permission("branches:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> BranchOut:
+    return BranchOut.model_validate(
+        set_logo(db, branch_id=branch_id, data=None, actor_id=current_user.id)
+    )

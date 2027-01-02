@@ -31,8 +31,7 @@ from app.domain.offers import spread
 from app.domain.permissions import has_permission
 from app.domain.pricing import WALK_IN_NAME
 from app.models.auth import User
-from app.models.branch import Branch
-from app.models.cash import Counter, DrawerSession
+from app.models.cash import DrawerSession
 from app.models.catalogue import InventoryItem
 from app.models.pos import PosApproval
 from app.models.sales import SalesInvoice, SalesInvoiceLine, SalesReturn
@@ -47,7 +46,6 @@ from app.schemas.pos import (
     PricedCartOut,
     PricedLineOut,
     PriceRequest,
-    ReceiptHeadOut,
     TenderIn,
 )
 from app.schemas.sales import (
@@ -718,6 +716,7 @@ def book_sale(
     invoice = db.get(SalesInvoice, created.id)
     assert invoice is not None
     invoice.bill_discount_total = priced.bill_discount
+    invoice.drawer_session_id = session.id
     for booked, ln in zip(invoice.lines, priced.lines, strict=True):
         booked.bill_discount_amount = ln.bill_discount
     db.flush()
@@ -745,6 +744,17 @@ def book_sale(
     ]
     if approval is not None:
         approval.invoice_id = created.id
+    cash = sum(
+        (
+            t.amount
+            for t, r in zip(payload.payments, tenders, strict=True)
+            if r.mode.kind == PaymentModeKind.CASH.value
+        ),
+        ZERO,
+    )
+    change = payload.cash_tendered - cash if payload.cash_tendered is not None else ZERO
+    if payload.cash_tendered is not None:
+        invoice.cash_tendered, invoice.change_given = payload.cash_tendered, change
     record_audit(
         db,
         actor_id=actor.id,
@@ -771,14 +781,6 @@ def book_sale(
     )
     db.flush()
     db.expire_all()
-    cash = sum(
-        (
-            t.amount
-            for t, r in zip(payload.payments, tenders, strict=True)
-            if r.mode.kind == PaymentModeKind.CASH.value
-        ),
-        ZERO,
-    )
     return CheckoutOut(
         invoice=get_sales_invoice_detail(db, created.id),
         payments=payments,
@@ -786,25 +788,8 @@ def book_sale(
         due_amount=due,
         credit_used=from_credit,
         cash_tendered=payload.cash_tendered,
-        change_due=payload.cash_tendered - cash if payload.cash_tendered is not None else ZERO,
+        change_due=change,
         approved_by_name=approver.full_name if approver is not None else None,
-        head=receipt_head(db, actor=actor, session=session),
-    )
-
-
-def receipt_head(db: Session, *, actor: User, session: DrawerSession) -> ReceiptHeadOut:
-    branch = db.get(Branch, session.branch_id)
-    counter = db.get(Counter, session.counter_id)
-    assert branch is not None and counter is not None
-    return ReceiptHeadOut(
-        branch_name=branch.name,
-        branch_name_bn=branch.name_bn,
-        address=branch.address,
-        phone=branch.phone,
-        vat_bin=branch.vat_bin,
-        counter_code=counter.code,
-        cashier_name=actor.full_name,
-        sold_at=datetime.now(UTC),
     )
 
 

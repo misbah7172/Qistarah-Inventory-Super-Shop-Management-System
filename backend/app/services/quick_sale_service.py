@@ -24,6 +24,7 @@ from app.domain.permissions import PermissionHolder
 from app.domain.pricing import WALK_IN_NAME
 from app.models.accounting import Account
 from app.models.cash import DrawerSession
+from app.models.sales import SalesInvoice
 from app.models.shipment import Recipient
 from app.schemas.sales import (
     CustomerPaymentAllocationInput,
@@ -198,6 +199,13 @@ def create_quick_sale(
         session=session,
         commit=False,
     )
+    booked = db.get(SalesInvoice, invoice.id)
+    assert booked is not None
+    booked.drawer_session_id = session.id if session is not None else None
+    if tendered is not None:
+        booked.cash_tendered = tendered
+        booked.change_given = quantize_money(max(Decimal("0"), tendered - to_pay))
+    db.flush()
     db.expire_all()
     out = QuickSaleOut(
         invoice=get_sales_invoice_detail(db, invoice.id),

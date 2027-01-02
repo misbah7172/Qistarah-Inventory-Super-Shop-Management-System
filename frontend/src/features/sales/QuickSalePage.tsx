@@ -10,7 +10,6 @@ import {
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
 import { dayText, useCurrentDrawer, useOwnDrawerAccount } from "@/features/pos/cashApi";
-import { CheckoutReceipt, ReturnReceipt } from "@/features/pos/CheckoutReceipt";
 import { CounterCheckout } from "@/features/pos/CounterCheckout";
 import { CustomerFinder } from "@/features/pos/CustomerFinder";
 import { DiscountInput } from "@/features/pos/DiscountInput";
@@ -21,6 +20,8 @@ import { ReturnCheckout } from "@/features/pos/ReturnCheckout";
 import { ReturnGoodsDialog } from "@/features/pos/ReturnGoods";
 import type { ReturnPick } from "@/features/pos/returns";
 import { useShortcuts } from "@/features/pos/useShortcuts";
+import { FindPaperDialog } from "@/features/prints/FindPaperDialog";
+import { PrintDialog } from "@/features/prints/PrintDialog";
 import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { StockBatchChooser } from "@/components/common/BatchPicker";
@@ -29,13 +30,6 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -74,24 +68,19 @@ import {
   baseQuantity,
   defaultUnit,
   entryUnit,
-  formatQuantity,
   fromScaled,
   lineFields,
   priceInUnit,
   stepQuantity,
   toScaled,
-  typedPrice,
   unitKey,
   type LineUnit,
 } from "@/lib/units";
-import { printElementInIframe } from "@/lib/printHtml";
 import type {
   Account,
   BarcodeResolveResponse,
   Category,
-  CheckoutOut,
   CounterCustomer,
-  CounterReturnOut,
   CustomerSummary,
   ItemWithStock,
   Location,
@@ -100,6 +89,8 @@ import type {
   PricedLine,
   QuickSaleOut,
   RecalledBill,
+  PrintKind,
+  Printable,
 } from "@/types/api";
 
 interface CartLine {
@@ -183,9 +174,17 @@ function recalledLines({ cart, items }: RecalledBill, keepPrices: boolean): Cart
   });
 }
 
+/** What was finished last, for its receipt. */
+interface Done {
+  kind: PrintKind;
+  id: string;
+  title: string;
+  handOver?: string;
+}
+
 export function QuickSalePage() {
   const { hasPermission, defaultBranchId } = useAuth();
-  const { symbol, companyName } = useCurrency();
+  const { symbol } = useCurrency();
   const queryClient = useQueryClient();
   const money = (v: string | number) => formatCurrency(String(v), symbol);
   const canPost = hasPermission("sales:post");
@@ -199,17 +198,14 @@ export function QuickSalePage() {
   const [tendered, setTendered] = useState("");
   const [reference, setReference] = useState("");
   const [saleKey, setSaleKey] = useState(newKey);
-  const [receipt, setReceipt] = useState<QuickSaleOut | null>(null);
-  // At a counter.
-  const [lastDone, setLastDone] = useState<
-    { id: string; sale: CheckoutOut } | { id: string; returned: CounterReturnOut } | null
-  >(null);
+  const [lastDone, setLastDone] = useState<Done | null>(null);
+  const [oldPaper, setOldPaper] = useState<Printable | null>(null);
   /** Goods that come back; products in the cart make it an exchange. */
   const [returning, setReturning] = useState<ReturnPick | null>(null);
-  const [showReceipt, setShowReceipt] = useState<"new" | "copy" | null>(null);
+  const [showReceipt, setShowReceipt] = useState<"new" | "again" | null>(null);
   const [customer, setCustomer] = useState<CounterCustomer | null>(null);
   const [billDiscount, setBillDiscount] = useState<Discount>(NO_DISCOUNT);
-  const [dialog, setDialog] = useState<"hold" | "held" | "return" | null>(null);
+  const [dialog, setDialog] = useState<"hold" | "held" | "return" | "print" | null>(null);
   const [notice, setNotice] = useState("");
   /** What the server calculated, per cart line: offers are shown from it. */
   const [priced, setPriced] = useState<{ byKey: Map<string, PricedLine> } | null>(null);
@@ -218,7 +214,6 @@ export function QuickSalePage() {
   const [chosenKey, setChosenKey] = useState("");
   const customerRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLFieldSetElement>(null);
-  const receiptRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   // Where the branch has counters, a sale belongs to the open drawer of the seller and the server
@@ -484,6 +479,14 @@ export function QuickSalePage() {
     setSaleKey(newKey());
   };
 
+  const changeText = (change: string) =>
+    Number(change) > 0 ? `Change ${money(change)}` : undefined;
+  const finish = (done: Done) => {
+    setLastDone(done);
+    setShowReceipt("new");
+    startNextSale();
+  };
+
   const saleMut = useMutation<QuickSaleOut, ApiError, string | undefined>({
     mutationFn: (reason) =>
       apiRequest<QuickSaleOut>("/sales/quick-sale", {
@@ -501,8 +504,12 @@ export function QuickSalePage() {
         }),
       }),
     onSuccess: (data) => {
-      setReceipt(data);
-      startNextSale();
+      finish({
+        kind: "bill",
+        id: data.invoice.id,
+        title: "Sale complete",
+        handOver: changeText(data.change_due),
+      });
       queryClient.invalidateQueries({ queryKey: ["items"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["accounting"] });
@@ -537,6 +544,7 @@ export function QuickSalePage() {
   const saving = saleMut.isPending || counterSaving || bills.hold.isPending;
 
   const canReturn = atCounter && hasPermission("pos:return");
+  const canPrint = hasPermission("pos:sell") || hasPermission("sales:print");
 
   const cartReady =
     canSell &&
@@ -655,37 +663,40 @@ export function QuickSalePage() {
         <h1 className="flex items-center gap-2 text-2xl font-semibold">
           <ShoppingBag className="h-6 w-6" /> Quick Sale
         </h1>
-        {atCounter && (
-          <div className="flex flex-wrap gap-2">
-            {canReturn && !returning && (
-              <Button
-                variant="outline"
-                disabled={saving || !drawerReady}
-                onClick={() => setDialog("return")}
-              >
-                <CornerDownLeft className="mr-2 h-4 w-4" /> Return / exchange
+        <div className="flex flex-wrap gap-2">
+          {canReturn && !returning && (
+            <Button
+              variant="outline"
+              disabled={saving || !drawerReady}
+              onClick={() => setDialog("return")}
+            >
+              <CornerDownLeft className="mr-2 h-4 w-4" /> Return / exchange
+            </Button>
+          )}
+          {lastDone && (
+            <Button variant="outline" disabled={saving} onClick={() => setShowReceipt("again")}>
+              <ReceiptText className="mr-2 h-4 w-4" /> Last receipt
+            </Button>
+          )}
+          {canPrint && (
+            <Button variant="outline" disabled={saving} onClick={() => setDialog("print")}>
+              <Printer className="mr-2 h-4 w-4" /> Print again
+            </Button>
+          )}
+          {bills.allowed && (
+            <>
+              <Button variant="outline" disabled={!canHold} onClick={openHold}>
+                <Pause className="mr-2 h-4 w-4" /> Hold bill
+                <Key name="F4" />
               </Button>
-            )}
-            {lastDone && (
-              <Button variant="outline" disabled={saving} onClick={() => setShowReceipt("copy")}>
-                <ReceiptText className="mr-2 h-4 w-4" /> Last receipt
+              <Button variant="outline" disabled={saving} onClick={openHeld}>
+                <Undo2 className="mr-2 h-4 w-4" /> On hold
+                {(bills.list.data?.length ?? 0) > 0 && ` (${bills.list.data?.length})`}
+                <Key name="F6" />
               </Button>
-            )}
-            {bills.allowed && (
-              <>
-                <Button variant="outline" disabled={!canHold} onClick={openHold}>
-                  <Pause className="mr-2 h-4 w-4" /> Hold bill
-                  <Key name="F4" />
-                </Button>
-                <Button variant="outline" disabled={saving} onClick={openHeld}>
-                  <Undo2 className="mr-2 h-4 w-4" /> On hold
-                  {(bills.list.data?.length ?? 0) > 0 && ` (${bills.list.data?.length})`}
-                  <Key name="F6" />
-                </Button>
-              </>
-            )}
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
       {notice && (
         <Alert role="status" className="flex items-center justify-between gap-2">
@@ -1074,9 +1085,16 @@ export function QuickSalePage() {
                     chooseCustomer(null);
                   }}
                   onDone={(returned) => {
-                    setLastDone({ id: returned.sales_return.id, returned });
-                    setShowReceipt("new");
-                    startNextSale();
+                    const { sale, given_back } = returned;
+                    finish({
+                      kind: "return",
+                      id: returned.sales_return.id,
+                      title: sale ? "Exchange complete" : "Return complete",
+                      handOver:
+                        Number(given_back) > 0
+                          ? `Give back ${money(given_back)}`
+                          : changeText(sale?.change_due ?? "0"),
+                    });
                   }}
                 />
               ) : atCounter ? (
@@ -1089,9 +1107,12 @@ export function QuickSalePage() {
                   onBillDiscount={setBillDiscount}
                   onPriced={onPriced}
                   onDone={(sale) => {
-                    setLastDone({ id: sale.invoice.id, sale });
-                    setShowReceipt("new");
-                    startNextSale();
+                    finish({
+                      kind: "bill",
+                      id: sale.invoice.id,
+                      title: "Sale complete",
+                      handOver: changeText(sale.change_due),
+                    });
                   }}
                 />
               ) : (
@@ -1193,23 +1214,41 @@ export function QuickSalePage() {
         </p>
       )}
 
-      {lastDone &&
-        showReceipt &&
-        ("sale" in lastDone ? (
-          <CheckoutReceipt
-            key={lastDone.id + showReceipt}
-            sale={lastDone.sale}
-            isCopy={showReceipt === "copy"}
-            onClose={closeReceipt}
-          />
-        ) : (
-          <ReturnReceipt
-            key={lastDone.id + showReceipt}
-            done={lastDone.returned}
-            isCopy={showReceipt === "copy"}
-            onClose={closeReceipt}
-          />
-        ))}
+      {showReceipt && lastDone && (
+        <PrintDialog
+          key={lastDone.id + showReceipt}
+          kind={lastDone.kind}
+          id={lastDone.id}
+          title={showReceipt === "new" ? lastDone.title : "Last receipt"}
+          handOver={showReceipt === "new" ? lastDone.handOver : undefined}
+          closeLabel={showReceipt === "new" ? "New sale" : undefined}
+          isNew={showReceipt === "new"}
+          onClose={closeReceipt}
+        />
+      )}
+      {dialog === "print" && (
+        <FindPaperDialog
+          onPick={(found) => {
+            setDialog(null);
+            setOldPaper(found);
+          }}
+          onClose={() => {
+            setDialog(null);
+            toSearch();
+          }}
+        />
+      )}
+      {oldPaper && (
+        <PrintDialog
+          kind={oldPaper.kind}
+          id={oldPaper.id}
+          title={oldPaper.number}
+          onClose={() => {
+            setOldPaper(null);
+            toSearch();
+          }}
+        />
+      )}
       {dialog === "return" && (
         <ReturnGoodsDialog
           bill={returning?.bill ?? null}
@@ -1248,82 +1287,6 @@ export function QuickSalePage() {
           }}
         />
       )}
-      <Dialog open={!!receipt} onOpenChange={(o) => !o && setReceipt(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Sale complete</DialogTitle>
-          </DialogHeader>
-          {receipt && (
-            <div ref={receiptRef}>
-              <div className="w-full space-y-3 font-mono text-sm">
-                <div className="text-center">
-                  <div className="font-bold">{companyName}</div>
-                  <div>Sales Receipt</div>
-                  <div className="text-xs">
-                    {receipt.invoice.invoice_number} · {receipt.payment.payment_number}
-                  </div>
-                  <div className="text-xs">
-                    {receipt.invoice.invoice_date} · {receipt.invoice.customer_name}
-                  </div>
-                </div>
-                <table className="w-full text-xs">
-                  <tbody>
-                    {receipt.invoice.lines.map((l) => (
-                      <tr key={l.id}>
-                        <td className="py-0.5">
-                          {l.item_name}
-                          <div className="text-[10px] opacity-70">
-                            {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
-                            {money(typedPrice(l.unit_price, l.entry) ?? "0")}
-                          </div>
-                        </td>
-                        <td className="text-right align-top">{money(l.line_total)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                <div className="border-t pt-2">
-                  <div className="flex justify-between font-bold">
-                    <span>Total</span>
-                    <span>{money(receipt.invoice.total)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>
-                      Paid (
-                      {receipt.payment.payment_method.replace("_", " ")}
-                      )
-                    </span>
-                    <span>{money(receipt.amount_tendered ?? receipt.invoice.total)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Change</span>
-                    <span>{money(receipt.change_due)}</span>
-                  </div>
-                </div>
-                <div className="text-center text-xs">
-                  <Badge variant="success">PAID</Badge>
-                  <div className="mt-1">Thank you!</div>
-                </div>
-              </div>
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() =>
-                printElementInIframe(receiptRef.current, {
-                  title: "Receipt",
-                  pageSizeCss: "80mm auto",
-                  pageMarginMm: 3,
-                })
-              }
-            >
-              <Printer className="mr-2 h-4 w-4" /> Print receipt
-            </Button>
-            <Button onClick={() => setReceipt(null)}>New sale</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

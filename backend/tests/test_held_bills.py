@@ -214,11 +214,12 @@ def test_the_receipt_names_the_shop_and_the_cashier(c: Counter) -> None:
     assert branch is not None
     branch.address, branch.phone, branch.vat_bin = "12 Mirpur Road", "01700000000", "0012"
     c.db.commit()
-    head = c.sell(c.cart(), ("cash", "100"))["head"]
+    sold = c.sell(c.cart(), ("cash", "100"))
+    head = c.cashier.ok("GET", f"/prints/bill/{sold['invoice']['id']}")
     assert (head["address"], head["phone"], head["vat_bin"]) == (
         "12 Mirpur Road", "01700000000", "0012",
     )
-    assert head["counter_code"] == "C1" and head["cashier_name"] and head["sold_at"]
+    assert head["counter_code"] == "C1" and head["served_by"] and head["made_at"]
 
 
 # --------------------------------------------------------------------------------- migration

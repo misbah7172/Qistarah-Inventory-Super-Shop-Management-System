@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
 import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
 import { NegativeStockCard } from "@/features/inventory/NegativeStockSettings";
+import { PrintSettingsCard } from "@/features/users/PrintSettingsCard";
 import { ReturnDaysCard } from "@/features/users/ReturnDaysCard";
 import { ShopDayCard } from "@/features/users/ShopDayCard";
 import { ScaleFormatsCard } from "@/features/users/ScaleFormatsCard";
@@ -618,6 +619,9 @@ export function SettingsPage() {
           {settingsQuery.data && <ShopDayCard endsAt={settingsQuery.data.shop_day_ends_at} />}
           {settingsQuery.data && (
             <ReturnDaysCard days={settingsQuery.data.return_days} canEdit={canManageSettings} />
+          )}
+          {settingsQuery.data && canManageSettings && (
+            <PrintSettingsCard saved={settingsQuery.data} />
           )}
           <Card>
             <CardHeader>

@@ -129,6 +129,12 @@ def update_system_settings(
     if payload.company_name is not None:
         settings.company_name = payload.company_name.strip()
         changes["company_name"] = settings.company_name
+    if "company_name_bn" in payload.model_fields_set:
+        settings.company_name_bn = (payload.company_name_bn or "").strip() or None
+        changes["company_name_bn"] = settings.company_name_bn
+    if payload.print_language is not None:
+        settings.print_language = payload.print_language
+        changes["print_language"] = settings.print_language
     if payload.serial_prefix_custom_module is not None:
         settings.serial_prefix_custom_module = payload.serial_prefix_custom_module
         changes["serial_prefix_custom_module"] = settings.serial_prefix_custom_module

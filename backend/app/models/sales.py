@@ -207,6 +207,11 @@ class SalesInvoice(Base):
             "<= discount_total",
             name="offer_discount_within_total",
         ),
+        CheckConstraint(
+            "(cash_tendered IS NULL) = (change_given IS NULL) AND change_given >= 0 "
+            "AND change_given <= cash_tendered",
+            name="cash_and_change",
+        ),
         CheckConstraint("amount_paid >= 0", name="non_negative_inv_amount_paid"),
         CheckConstraint("amount_credited >= 0", name="non_negative_inv_amount_credited"),
         CheckConstraint(
@@ -278,6 +283,13 @@ class SalesInvoice(Base):
     total_cogs: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
     )
+    # Counter sales: the drawer.
+    drawer_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("drawer_sessions.id", ondelete="RESTRICT"), nullable=True
+    )
+    # For the receipt: what the customer handed over, and the change.
+    cash_tendered: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    change_given: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
 
     credit_limit_overridden: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
@@ -637,6 +649,10 @@ class SalesReturn(Base):
         ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
+    )
+    # Taken back at a counter: the drawer.
+    drawer_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("drawer_sessions.id", ondelete="RESTRICT"), nullable=True
     )
     journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True

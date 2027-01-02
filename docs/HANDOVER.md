@@ -287,7 +287,6 @@ Last updated: 2027-01-02.
   - Differences from the ROADMAP: still the page `QuickSalePage.tsx`, no tender dialog (payment is beside the bill), Delete removes a line (Esc goes to the search box), a held bill belongs to the branch and not to a counter.
   - Known limits:
     - A bill on hold reserves no stock.
-    - *Last receipt* works until the page is left. Printing an old bill again with COPY, and counting prints, is step 3f.
     - A bill on hold stays until somebody finishes or removes it, also after the day is closed (at most 50 per branch).
     - Paper was checked as a print layout only, not on a real thermal printer.
   - Tests: `test_held_bills.py`.
@@ -308,9 +307,19 @@ Last updated: 2027-01-02.
   - Known limits:
     - Counter only: no offers on office invoices, quotations or the quick sale of branches without counters.
     - "Buy a plate, get a cup free" (another product free) and offers for hours of the day are not possible yet.
-    - The name in Bangla is saved but not printed yet (step 3f).
   - Tests: `test_offers.py`, `test_offers_migration.py`.
-- Alembic head `e5a1c9f3d728` (phase 46, offers; previous `b8f2c6d4a917` phase 45, returns at the counter, `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3f, first part (prints) is built** on branch `phase-3/prints` (made from `phase-3/offers`). Checked in the browser on 2027-01-02 as owner, cashier and manager: logo, both languages, original and copy, printing by itself, lost connection, A4 over two pages, exchange slip, old bill closed to the cashier, prints from the office lists, logo of a branch, 390 / 820 / 1300 px.
+  - Migration `f7c2a8e4b615` (phase 47): `document_prints`; `drawer_session_id`, `cash_tendered`, `change_given` on `sales_invoices`; `sales_returns.drawer_session_id`; `print_language`, `company_name_bn`, `logo_id` on `system_settings`; `branches.logo_id`; grant `sales:print` (branch manager). The downgrade refuses once a print is counted.
+  - Decisions of the owner (2027-01-02): cashiers print bills of today, managers and above any day, always marked COPY and counted; the language is a setting (English, Bangla or both; starts in English); one logo, a branch may have its own.
+  - Rules: CLAUDE.md, "Printed papers". How to use it: USER_GUIDE 11k.
+  - Known limits:
+    - Counter bills from before this step print as COPY, because nobody knows if they were printed. Office invoices start with an original.
+    - After a paper jam the next print says COPY.
+    - No VAT lines (only the BIN) and no amount in words. Digits are English on Bangla papers.
+    - The Bangla font is not part of the app: a computer without one shows boxes (Windows has one).
+    - Not tried on a real thermal printer.
+  - Tests: `test_prints.py`.
+- Alembic head `f7c2a8e4b615` (phase 47, prints; previous `e5a1c9f3d728` phase 46, offers, `b8f2c6d4a917` phase 45, returns at the counter, `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -346,7 +355,7 @@ Last updated: 2027-01-02.
 
 ## Next step
 
-**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers (built), 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers (built), 3f prints (built), then cash book, dashboard and Bangla of the counter and dashboard. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 
@@ -364,13 +373,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2027-01-02, after Phase 3 step 3d)
+## Verification baseline (2027-01-02, after the prints of Phase 3 step 3f)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 214 source files |
-| `uv run python tests/run_parallel.py` | 1,190 collected and executed: 1,189 passed, 1 skipped (about 22 minutes) |
+| `uv run mypy app` | Success, 220 source files |
+| `uv run python tests/run_parallel.py` | 1,204 collected and executed: 1,203 passed, 1 skipped (about 22 minutes) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

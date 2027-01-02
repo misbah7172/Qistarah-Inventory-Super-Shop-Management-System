@@ -120,6 +120,7 @@ class BranchOut(BaseModel):
     phone: str | None
     invoice_prefix: str | None
     vat_bin: str | None
+    logo_id: uuid.UUID | None
     price_lock: bool
     is_head_office: bool
     is_active: bool

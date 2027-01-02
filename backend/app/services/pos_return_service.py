@@ -17,9 +17,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from pydantic import SecretStr
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import (
@@ -103,7 +104,6 @@ from app.services.pos_service import (
     other_person,
     price_cart,
     priced_out,
-    receipt_head,
     resolve_tenders,
     save_approval,
     take_approval,
@@ -142,6 +142,21 @@ _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 # ------------------------------------------------------------------------------ find a bill
 
 
+def matches_bill(search: str, number: Any) -> ColumnElement[bool] | None:
+    """Documents by the end of their number, or by the name or phone of the joined customer;
+    None = no search."""
+    term = search.replace("\x00", "").translate(_BANGLA_DIGITS).strip()
+    if not term:
+        return None
+    matches = [
+        number.iendswith(term, autoescape=True),
+        Recipient.name.icontains(term, autoescape=True),
+    ]
+    if len(term) >= 5:
+        matches.append(Recipient.phone.contains(term, autoescape=True))
+    return or_(*matches)
+
+
 def find_bills(db: Session, search: str, *, scope: BranchScope) -> list[CounterBillOut]:
     """Bills of the branch by the end of their number, customer or phone; without a search the
     latest ones."""
@@ -159,15 +174,9 @@ def find_bills(db: Session, search: str, *, scope: BranchScope) -> list[CounterB
         .order_by(SalesInvoice.created_at.desc())
         .limit(MAX_FOUND)
     )
-    term = search.replace("\x00", "").translate(_BANGLA_DIGITS).strip()
-    if term:
-        matches = [
-            SalesInvoice.invoice_number.iendswith(term, autoescape=True),
-            Recipient.name.icontains(term, autoescape=True),
-        ]
-        if len(term) >= 5:
-            matches.append(Recipient.phone.contains(term, autoescape=True))
-        stmt = stmt.where(or_(*matches))
+    found = matches_bill(search, SalesInvoice.invoice_number)
+    if found is not None:
+        stmt = stmt.where(found)
     return [
         CounterBillOut(
             id=inv.id,
@@ -617,6 +626,7 @@ def take_back(
         raise ConflictError("The bill changed just now. Please try again", code="total_changed")
     ret = db.get(SalesReturn, made.id)
     assert ret is not None
+    ret.drawer_session_id = session.id
 
     sale: CheckoutOut | None = None
     if quote.priced is not None and quote.cart is not None:
@@ -670,7 +680,6 @@ def take_back(
         kept_credit=payload.keep_credit,
         sale=sale,
         approved_by_name=approver_name,
-        head=receipt_head(db, actor=actor, session=session),
     )
     store_idempotency_result(
         db, scope=guard, key=key, request_hash=req_hash, status_code=201,
