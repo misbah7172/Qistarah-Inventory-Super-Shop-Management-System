@@ -1,4 +1,4 @@
-"""Approvals at the counter (phase 42) and bills on hold (phase 44)."""
+"""Approvals at the counter (phases 42 and 45) and bills on hold (phase 44)."""
 
 import uuid
 from datetime import UTC, date, datetime
@@ -27,10 +27,11 @@ from app.models.shipment import Recipient
 
 
 class PosApproval(Base):
-    """A manager allowed one bill of a cashier: a discount above the limit, or paying later.
+    """A manager allowed one action of a cashier: a discount above the limit, paying later, taking
+    goods back, or cancelling a bill.
 
-    It counts for exactly the bill with this ``cart_hash``, for the person who asked, until
-    ``expires_at``, and once: then ``invoice_id`` names the bill.
+    It counts for exactly what is in ``cart_hash``, for the person who asked, until ``expires_at``,
+    and once: then ``invoice_id``, ``sales_return_id`` or ``cancelled_invoice_id`` names it.
     """
 
     __tablename__ = "pos_approvals"
@@ -70,6 +71,22 @@ class PosApproval(Base):
         nullable=True,
         unique=True,
     )
+    sales_return_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_returns.id", ondelete="RESTRICT"),
+        nullable=True,
+        unique=True,
+    )
+    cancelled_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
+        nullable=True,
+        unique=True,
+    )
+
+    @property
+    def is_used(self) -> bool:
+        return any((self.invoice_id, self.sales_return_id, self.cancelled_invoice_id))
 
     approver: Mapped[User] = relationship(foreign_keys=[approved_by])
 

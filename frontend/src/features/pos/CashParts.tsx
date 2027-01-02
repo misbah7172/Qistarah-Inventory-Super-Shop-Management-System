@@ -54,6 +54,7 @@ export function MethodTable({ methods }: { methods: MethodTotal[] }) {
           <TableHead>Payment method</TableHead>
           <TableHead className="text-right">Payments</TableHead>
           <TableHead className="text-right">Amount</TableHead>
+          <TableHead className="text-right">Given back</TableHead>
           <TableHead className="text-right">Charge</TableHead>
         </TableRow>
       </TableHeader>
@@ -64,6 +65,9 @@ export function MethodTable({ methods }: { methods: MethodTotal[] }) {
             <TableCell className="text-right tabular-nums">{m.count}</TableCell>
             <TableCell className="text-right tabular-nums">
               {formatCurrency(m.amount, symbol)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {Number(m.refunded) === 0 ? "–" : formatCurrency(m.refunded, symbol)}
             </TableCell>
             <TableCell className="text-right tabular-nums">
               {Number(m.charge) === 0 ? "–" : formatCurrency(m.charge, symbol)}

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -31,7 +32,7 @@ from app.models.branch import Branch
 from app.models.cash import Counter, DrawerSession
 from app.models.catalogue import InventoryItem
 from app.models.pos import PosApproval
-from app.models.sales import SalesInvoice, SalesInvoiceLine
+from app.models.sales import SalesInvoice, SalesInvoiceLine, SalesReturn
 from app.models.shipment import Recipient
 from app.schemas.pos import (
     ApprovalNeedOut,
@@ -44,6 +45,7 @@ from app.schemas.pos import (
     PricedLineOut,
     PriceRequest,
     ReceiptHeadOut,
+    TenderIn,
 )
 from app.schemas.sales import (
     CustomerPaymentAllocationInput,
@@ -57,6 +59,7 @@ from app.services.audit_service import record_audit
 from app.services.auth_service import verify_approver
 from app.services.branch_service import resolve_user_branch_access
 from app.services.cash_guard import require_own_session
+from app.services.customer_credit_service import hold_credit, use_credit
 from app.services.drawer_service import require_key
 from app.services.idempotency_service import (
     acquire_idempotency_guard,
@@ -230,7 +233,7 @@ def discount_problems(priced: PricedCart, holder: User) -> list[str]:
     return out
 
 
-def _check_due(db: Session, priced: PricedCart, due: Decimal) -> None:
+def check_due(db: Session, priced: PricedCart, due: Decimal) -> None:
     if due <= ZERO:
         return
     if due > priced.to_pay:
@@ -246,7 +249,7 @@ def _check_due(db: Session, priced: PricedCart, due: Decimal) -> None:
         )
 
 
-def _needs(priced: PricedCart, due: Decimal, actor: User) -> list[ApprovalNeedOut]:
+def bill_needs(priced: PricedCart, due: Decimal, actor: User) -> list[ApprovalNeedOut]:
     out = [
         ApprovalNeedOut(kind="discount", message=f"Discount {text}")
         for text in discount_problems(priced, actor)
@@ -256,7 +259,7 @@ def _needs(priced: PricedCart, due: Decimal, actor: User) -> list[ApprovalNeedOu
     return out
 
 
-def _cart_hash(priced: PricedCart, cart: PriceRequest, *, branch_id: uuid.UUID) -> str:
+def cart_hash(priced: PricedCart, cart: PriceRequest, *, branch_id: uuid.UUID) -> str:
     """What an approval covers: customer, goods, prices, every discount and the due amount.
     The customer as sent: the walk-in record may only be created by the sale itself."""
     return hash_request_payload(
@@ -285,7 +288,11 @@ def price_preview(
     priced = price_cart(
         db, payload, actor=actor, branch_id=branch_id, on_date=session.business_date
     )
-    _check_due(db, priced, payload.due_amount)
+    check_due(db, priced, payload.due_amount)
+    return priced_out(priced, payload.due_amount, actor)
+
+
+def priced_out(priced: PricedCart, due: Decimal, actor: User) -> PricedCartOut:
     return PricedCartOut(
         lines=[
             PricedLineOut(
@@ -303,13 +310,11 @@ def price_preview(
         line_discount=priced.line_discount,
         bill_discount=priced.bill_discount,
         to_pay=priced.to_pay,
-        needs_approval=_needs(priced, payload.due_amount, actor),
+        needs_approval=bill_needs(priced, due, actor),
     )
 
 
-def _assert_may_approve(
-    db: Session, approver: User, priced: PricedCart, *, branch_id: uuid.UUID
-) -> None:
+def assert_approver(db: Session, approver: User, *, branch_id: uuid.UUID) -> None:
     access = resolve_user_branch_access(db, approver)
     if not has_permission(approver, APPROVE) or not (
         access.can_view_all or any(b.id == branch_id for b in access.branches)
@@ -317,6 +322,12 @@ def _assert_may_approve(
         raise ForbiddenError(
             f"{approver.full_name} cannot approve bills of this branch", code="approver_refused"
         )
+
+
+def assert_may_approve(
+    db: Session, approver: User, priced: PricedCart, *, branch_id: uuid.UUID
+) -> None:
+    assert_approver(db, approver, branch_id=branch_id)
     problems = discount_problems(priced, approver)
     if problems:
         raise ForbiddenError(
@@ -337,33 +348,70 @@ def approve_cart(
 ) -> ApprovalOut:
     """The bill is priced again here, so the approver allows what will really be booked."""
     branch_id = scope.require_write_branch()
-    approver = verify_approver(  # commits
+    approver = other_person(  # commits
+        db, payload.username, payload.password, actor=actor, ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    session = require_own_session(db, actor.id, branch_id=branch_id)
+    priced = price_cart(
+        db, payload, actor=actor, branch_id=branch_id, on_date=session.business_date
+    )
+    check_due(db, priced, payload.due_amount)
+    needs = bill_needs(priced, payload.due_amount, actor)
+    if not needs:
+        raise ConflictError("This bill needs no approval", code="no_approval_needed")
+    assert_may_approve(db, approver, priced, branch_id=branch_id)
+    return save_approval(
         db,
-        identifier=payload.username,
-        password=payload.password.get_secret_value(),
+        actor=actor,
+        approver=approver,
+        branch_id=branch_id,
+        cart_hash=cart_hash(priced, payload, branch_id=branch_id),
+        needs=needs,
+        discount=priced.discount,
+        due=payload.due_amount,
+        details={"total": str(priced.to_pay), "ip": ip_address},
+    )
+
+
+def other_person(
+    db: Session, username: str, password: SecretStr, *, actor: User, ip_address: str,
+    user_agent: str | None,
+) -> User:
+    """The second person, by username and password. Commits."""
+    approver = verify_approver(
+        db,
+        identifier=username,
+        password=password.get_secret_value(),
         ip_address=ip_address,
         user_agent=user_agent,
     )
     if approver.id == actor.id:
         raise ForbiddenError("Another person must approve this", code="approver_refused")
-    session = require_own_session(db, actor.id, branch_id=branch_id)
-    priced = price_cart(
-        db, payload, actor=actor, branch_id=branch_id, on_date=session.business_date
-    )
-    _check_due(db, priced, payload.due_amount)
-    needs = _needs(priced, payload.due_amount, actor)
-    if not needs:
-        raise ConflictError("This bill needs no approval", code="no_approval_needed")
-    _assert_may_approve(db, approver, priced, branch_id=branch_id)
+    return approver
+
+
+def save_approval(
+    db: Session,
+    *,
+    actor: User,
+    approver: User,
+    branch_id: uuid.UUID,
+    cart_hash: str,
+    needs: Sequence[ApprovalNeedOut],
+    discount: Decimal = ZERO,
+    due: Decimal = ZERO,
+    details: dict[str, str],
+) -> ApprovalOut:
     now = datetime.now(UTC)
     approval = PosApproval(
         branch_id=branch_id,
         requested_by=actor.id,
         approved_by=approver.id,
-        cart_hash=_cart_hash(priced, payload, branch_id=branch_id),
+        cart_hash=cart_hash,
         reasons=[need.model_dump() for need in needs],
-        discount_amount=priced.discount,
-        due_amount=payload.due_amount,
+        discount_amount=discount,
+        due_amount=due,
         created_at=now,
         expires_at=now + timedelta(minutes=APPROVAL_MINUTES),
     )
@@ -378,10 +426,9 @@ def approve_cart(
         details={
             "requested_by": actor.username,
             "reasons": [need.message for need in needs],
-            "discount": str(priced.discount),
-            "due": str(payload.due_amount),
-            "total": str(priced.to_pay),
-            "ip": ip_address,
+            "discount": str(discount),
+            "due": str(due),
+            **details,
         },
     )
     db.commit()
@@ -390,62 +437,62 @@ def approve_cart(
     )
 
 
-def _take_approval(
-    db: Session, payload: CheckoutRequest, *, actor: User, priced: PricedCart,
-    branch_id: uuid.UUID,
+def take_approval(
+    db: Session, approval_id: uuid.UUID | None, *, actor: User, cart_hash: str,
+    needs: Sequence[ApprovalNeedOut],
 ) -> PosApproval:
-    """The approval of exactly this bill, locked. The caller marks it as used."""
+    """The unused approval of exactly this, locked. The caller marks it as used, and checks that
+    the approver may still approve it."""
     approval = (
         db.scalar(
             select(PosApproval)
-            .where(PosApproval.id == payload.approval_id, PosApproval.requested_by == actor.id)
+            .where(PosApproval.id == approval_id, PosApproval.requested_by == actor.id)
             .with_for_update(of=PosApproval)
             .execution_options(populate_existing=True)
         )
-        if payload.approval_id is not None
+        if approval_id is not None
         else None
     )
-    needs = "; ".join(need.message for need in _needs(priced, payload.due_amount, actor))
+    wanted = "; ".join(need.message for need in needs)
     if approval is None:
-        raise ConflictError(f"A manager must approve this: {needs}", code="approval_required")
+        raise ConflictError(f"A manager must approve this: {wanted}", code="approval_required")
     if (
-        approval.invoice_id is not None
+        approval.is_used
         or approval.expires_at <= datetime.now(UTC)
-        or approval.cart_hash != _cart_hash(priced, payload, branch_id=branch_id)
+        or approval.cart_hash != cart_hash
     ):
         raise ConflictError(
-            f"The bill changed or the approval is too old. Ask again: {needs}",
+            f"The bill changed or the approval is too old. Ask again: {wanted}",
             code="approval_required",
         )
-    approver = approval.approver
-    if not approver.is_active:
-        raise ForbiddenError(f"{approver.full_name} can no longer approve this")
-    _assert_may_approve(db, approver, priced, branch_id=branch_id)
+    if not approval.approver.is_active:
+        raise ForbiddenError(f"{approval.approver.full_name} can no longer approve this")
     return approval
 
 
 # ------------------------------------------------------------------------------- checkout
 
 
-def _resolve_tenders(
-    db: Session, payload: CheckoutRequest, *, branch_id: uuid.UUID, session: DrawerSession
+def resolve_tenders(
+    db: Session, tenders: Sequence[TenderIn], *, branch_id: uuid.UUID, session: DrawerSession,
+    cash_tendered: Decimal | None = None,
 ) -> list[ResolvedMode]:
     resolved = [
         resolve_payment_mode(
             db, t.payment_mode_id, branch_id=branch_id, reference=t.reference, session=session
         )
-        for t in payload.payments
+        for t in tenders
     ]
     cash = [
         t.amount
-        for t, r in zip(payload.payments, resolved, strict=True)
+        for t, r in zip(tenders, resolved, strict=True)
         if r.mode.kind == PaymentModeKind.CASH.value
     ]
     if len(cash) > 1:
         raise ValidationDomainError("Enter the cash as one amount")
-    if payload.cash_tendered is not None and payload.cash_tendered < (cash[0] if cash else ZERO):
+    if cash_tendered is not None and cash_tendered < (cash[0] if cash else ZERO):
         raise ValidationDomainError(
-            f"{money_text(payload.cash_tendered)} is less than the cash part of the bill "
+            f"{money_text(cash_tendered)} is less than the cash part of the bill "
             f"({money_text(cash[0])})"
         )
     return resolved
@@ -471,34 +518,104 @@ def checkout(
 
     bootstrap_accounting_defaults(db)  # may commit, so before the locks
     session = require_own_session(db, actor.id, branch_id=branch_id)
+    if payload.credit_amount > ZERO and payload.customer_id is None:
+        raise ValidationDomainError("Choose the customer whose credit pays the bill")
+    credit = (
+        hold_credit(db, payload.customer_id, payload.credit_amount, branch_id=branch_id)
+        if payload.customer_id is not None
+        else []
+    )
     walk_in = walk_in_customer(db) if payload.customer_id is None else None
     priced = price_cart(
         db, payload, actor=actor, branch_id=branch_id, on_date=session.business_date
     )
+    split_bill(db, priced, payload, credit)
+    needs = bill_needs(priced, payload.due_amount, actor)
+    approval = None
+    if needs:
+        approval = take_approval(
+            db, payload.approval_id, actor=actor, needs=needs,
+            cart_hash=cart_hash(priced, payload, branch_id=branch_id),
+        )
+        assert_may_approve(db, approval.approver, priced, branch_id=branch_id)
+    customer_id = payload.customer_id or (walk_in.id if walk_in else None)
+    assert customer_id is not None
+    out = book_sale(
+        db, payload, actor=actor, scope=scope, session=session, priced=priced,
+        customer_id=customer_id, credit=credit, approval=approval,
+    )
+    store_idempotency_result(
+        db, scope=guard, key=key, request_hash=req_hash, status_code=201,
+        response_body=out.model_dump(mode="json"), actor_id=actor.id,
+    )
+    db.commit()
+    return out
+
+
+def whole_cents(amount: Decimal) -> Decimal:
+    """What changes hands for an exact amount; never nothing for something."""
+    if amount <= ZERO:
+        return ZERO
+    return max(CENT, amount.quantize(CENT, rounding=ROUND_HALF_UP))
+
+
+def split_bill(
+    db: Session, priced: PricedCart, payload: CheckoutRequest,
+    credit: list[tuple[SalesReturn, Decimal]],
+) -> tuple[list[tuple[SalesReturn, Decimal]], Decimal]:
+    """The credit parts, and the exact rest the customer pays. Refuses a bill that is not paid
+    exactly."""
     to_pay, due = priced.to_pay, payload.due_amount
     if to_pay <= ZERO:
         raise ValidationDomainError("The bill must be more than zero")
-    _check_due(db, priced, due)
+    check_due(db, priced, due)
+    from_credit = sum((part for _, part in credit), ZERO)
+    if from_credit == to_pay and credit and from_credit != priced.total:
+        # The credit settles the rest of a cent as well, when there is enough of it.
+        ret, part = credit[-1]
+        part += priced.total - to_pay
+        if part <= ret.credit_left:
+            credit = [*credit[:-1], (ret, part)]
+            from_credit = priced.total
+    rest = priced.total - from_credit  # exact
     paid = sum((t.amount for t in payload.payments), ZERO)
-    if paid + due != to_pay:
+    if rest < ZERO or paid + due != whole_cents(rest):
         raise ConflictError(
-            f"The bill is {money_text(to_pay)}, but {money_text(paid + due)} was entered. "
-            "Check the payments",
+            f"The customer pays {money_text(whole_cents(rest))}, but "
+            f"{money_text(paid + due)} was entered. Check the payments",
             code="total_changed",
         )
-    tenders = _resolve_tenders(db, payload, branch_id=branch_id, session=session)
-    approval = (
-        _take_approval(db, payload, actor=actor, priced=priced, branch_id=branch_id)
-        if _needs(priced, due, actor)
-        else None
-    )
+    return credit, rest
 
-    customer_id = payload.customer_id or (walk_in.id if walk_in else None)
-    assert customer_id is not None
+
+def book_sale(
+    db: Session,
+    payload: CheckoutRequest,
+    *,
+    actor: User,
+    scope: BranchScope,
+    session: DrawerSession,
+    priced: PricedCart,
+    customer_id: uuid.UUID,
+    credit: list[tuple[SalesReturn, Decimal]],
+    approval: PosApproval | None,
+    approved_by: User | None = None,
+) -> CheckoutOut:
+    """Invoice, credit and payments of a priced and approved bill. Does not commit. ``credit``:
+    parts of locked sales returns of this customer that pay for it. ``approved_by``: of an
+    exchange, whose approval belongs to the return."""
+    approver = approval.approver if approval is not None else approved_by
+    to_pay, due = priced.to_pay, payload.due_amount
+    credit, rest = split_bill(db, priced, payload, credit)
+    from_credit = priced.total - rest
+    tenders = resolve_tenders(
+        db, payload.payments, branch_id=session.branch_id, session=session,
+        cash_tendered=payload.cash_tendered,
+    )
     # Weighed goods give totals like 41.0410; the last payment settles the rest of a cent.
     amounts = [t.amount for t in payload.payments]
     if amounts:
-        amounts[-1] += priced.total - to_pay
+        amounts[-1] += rest - whole_cents(rest)
     created = create_sales_invoice(
         db,
         SalesInvoiceCreateRequest(
@@ -518,7 +635,8 @@ def checkout(
         scope=scope,
         also_lock=[a for r in tenders for a in (r.account_id, r.charge_account_id)],
         at_counter=True,
-        paid_now=sum(amounts, ZERO),
+        # Used credit still lowers what the customer owes, until ``use_credit`` below.
+        paid_now=sum(amounts, ZERO) if due > ZERO else priced.total,
         commit=False,
     )
     if created.total != priced.total:
@@ -529,6 +647,7 @@ def checkout(
     for booked, ln in zip(invoice.lines, priced.lines, strict=True):
         booked.bill_discount_amount = ln.bill_discount
     db.flush()
+    use_credit(db, credit, invoice, actor_id=actor.id)
 
     payments: list[CustomerPaymentOut] = [
         create_customer_payment(
@@ -565,13 +684,14 @@ def checkout(
             "line_discount": str(priced.line_discount),
             "bill_discount": str(priced.bill_discount),
             "due": str(due),
+            "credit": str(from_credit),
             "typed_prices": [
                 ln.sku for ln in priced.lines
                 if (ln.raw.entry.price if ln.raw.entry is not None else ln.raw.unit_price)
                 is not None
             ],
             "approval_id": str(approval.id) if approval is not None else None,
-            "approved_by": approval.approver.username if approval is not None else None,
+            "approved_by": approver.username if approver is not None else None,
         },
     )
     db.flush()
@@ -584,25 +704,20 @@ def checkout(
         ),
         ZERO,
     )
-    out = CheckoutOut(
+    return CheckoutOut(
         invoice=get_sales_invoice_detail(db, created.id),
         payments=payments,
         to_pay=to_pay,
         due_amount=due,
+        credit_used=from_credit,
         cash_tendered=payload.cash_tendered,
         change_due=payload.cash_tendered - cash if payload.cash_tendered is not None else ZERO,
-        approved_by_name=approval.approver.full_name if approval is not None else None,
-        head=_receipt_head(db, actor=actor, session=session),
+        approved_by_name=approver.full_name if approver is not None else None,
+        head=receipt_head(db, actor=actor, session=session),
     )
-    store_idempotency_result(
-        db, scope=guard, key=key, request_hash=req_hash, status_code=201,
-        response_body=out.model_dump(mode="json"), actor_id=actor.id,
-    )
-    db.commit()
-    return out
 
 
-def _receipt_head(db: Session, *, actor: User, session: DrawerSession) -> ReceiptHeadOut:
+def receipt_head(db: Session, *, actor: User, session: DrawerSession) -> ReceiptHeadOut:
     branch = db.get(Branch, session.branch_id)
     counter = db.get(Counter, session.counter_id)
     assert branch is not None and counter is not None

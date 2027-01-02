@@ -1,5 +1,5 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Minus, Pause, Plus, Printer, ReceiptText, ShoppingBag, Trash2, Undo2 } from "lucide-react";
+import { CornerDownLeft, Minus, Pause, Plus, Printer, ReceiptText, ShoppingBag, Trash2, Undo2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,12 +10,16 @@ import {
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
 import { dayText, useCurrentDrawer, useOwnDrawerAccount } from "@/features/pos/cashApi";
-import { CheckoutReceipt } from "@/features/pos/CheckoutReceipt";
-import { CHECKOUT, CounterCheckout } from "@/features/pos/CounterCheckout";
+import { CheckoutReceipt, ReturnReceipt } from "@/features/pos/CheckoutReceipt";
+import { CounterCheckout } from "@/features/pos/CounterCheckout";
 import { CustomerFinder } from "@/features/pos/CustomerFinder";
 import { DiscountInput } from "@/features/pos/DiscountInput";
 import { badDiscount, discountFields, NO_DISCOUNT, type Discount } from "@/features/pos/discount";
 import { HeldBillsDialog, HoldDialog, useHeldBills } from "@/features/pos/HeldBills";
+import { CHECKOUT } from "@/features/pos/payments";
+import { ReturnCheckout } from "@/features/pos/ReturnCheckout";
+import { ReturnGoodsDialog } from "@/features/pos/ReturnGoods";
+import type { ReturnPick } from "@/features/pos/returns";
 import { useShortcuts } from "@/features/pos/useShortcuts";
 import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
@@ -87,6 +91,7 @@ import type {
   Category,
   CheckoutOut,
   CounterCustomer,
+  CounterReturnOut,
   CustomerSummary,
   ItemWithStock,
   Location,
@@ -194,11 +199,15 @@ export function QuickSalePage() {
   const [saleKey, setSaleKey] = useState(newKey);
   const [receipt, setReceipt] = useState<QuickSaleOut | null>(null);
   // At a counter.
-  const [counterSale, setCounterSale] = useState<CheckoutOut | null>(null);
+  const [lastDone, setLastDone] = useState<
+    { id: string; sale: CheckoutOut } | { id: string; returned: CounterReturnOut } | null
+  >(null);
+  /** Goods that come back; products in the cart make it an exchange. */
+  const [returning, setReturning] = useState<ReturnPick | null>(null);
   const [showReceipt, setShowReceipt] = useState<"new" | "copy" | null>(null);
   const [customer, setCustomer] = useState<CounterCustomer | null>(null);
   const [billDiscount, setBillDiscount] = useState<Discount>(NO_DISCOUNT);
-  const [dialog, setDialog] = useState<"hold" | "held" | null>(null);
+  const [dialog, setDialog] = useState<"hold" | "held" | "return" | null>(null);
   const [notice, setNotice] = useState("");
   const [categoryId, setCategoryId] = useState("");
   /** The line that the keys change. Nothing chosen: the last one. */
@@ -451,6 +460,7 @@ export function QuickSalePage() {
     setBillDiscount(NO_DISCOUNT);
     setChosenKey("");
     setNotice("");
+    setReturning(null);
     setTendered("");
     setReference("");
     setSaleKey(newKey());
@@ -508,6 +518,8 @@ export function QuickSalePage() {
 
   const saving = saleMut.isPending || counterSaving || bills.hold.isPending;
 
+  const canReturn = atCounter && hasPermission("pos:return");
+
   const cartReady =
     canSell &&
     drawerReady &&
@@ -529,6 +541,7 @@ export function QuickSalePage() {
 
   const canHold =
     bills.allowed &&
+    !returning &&
     cart.length > 0 &&
     !scan.busy &&
     !saving &&
@@ -561,6 +574,10 @@ export function QuickSalePage() {
     cartRef.current?.querySelector("[data-chosen]")?.scrollIntoView({ block: "nearest" });
   }, [chosenKey]);
 
+  const closeReceipt = () => {
+    setShowReceipt(null);
+    toSearch();
+  };
   const openHold = () => {
     bills.hold.reset();
     if (canHold) setDialog("hold");
@@ -622,7 +639,16 @@ export function QuickSalePage() {
         </h1>
         {atCounter && (
           <div className="flex flex-wrap gap-2">
-            {counterSale && (
+            {canReturn && !returning && (
+              <Button
+                variant="outline"
+                disabled={saving || !drawerReady}
+                onClick={() => setDialog("return")}
+              >
+                <CornerDownLeft className="mr-2 h-4 w-4" /> Return / exchange
+              </Button>
+            )}
+            {lastDone && (
               <Button variant="outline" disabled={saving} onClick={() => setShowReceipt("copy")}>
                 <ReceiptText className="mr-2 h-4 w-4" /> Last receipt
               </Button>
@@ -916,16 +942,22 @@ export function QuickSalePage() {
 
         <Card className="h-fit lg:sticky lg:top-4">
           <CardHeader>
-            <CardTitle>Checkout</CardTitle>
+            <CardTitle>
+              {!returning ? "Checkout" : cart.length > 0 ? "Exchange" : "Return"}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <fieldset disabled={saving} className="min-w-0 space-y-3">
               <div className="space-y-1">
                 <Label>
                   Customer
-                  {atCounter && !customer && <Key name="F3" />}
+                  {atCounter && !customer && !returning && <Key name="F3" />}
                 </Label>
-                {atCounter ? (
+                {returning ? (
+                  <p className="rounded-md border bg-accent/40 px-3 py-2 font-medium">
+                    {customer?.name}
+                  </p>
+                ) : atCounter ? (
                   <CustomerFinder
                     value={customer}
                     onChange={chooseCustomer}
@@ -992,7 +1024,32 @@ export function QuickSalePage() {
                   Check the discount of: {badDiscounts.map((l) => l.item.sku).join(", ")}
                 </Alert>
               )}
-              {atCounter ? (
+              {returning ? (
+                <ReturnCheckout
+                  key={saleKey}
+                  pick={returning}
+                  lines={
+                    cart.length === 0 && drawerReady && !scan.busy
+                      ? []
+                      : cartReady
+                        ? saleLines()
+                        : null
+                  }
+                  locationId={locationId}
+                  billDiscount={billDiscount}
+                  onBillDiscount={setBillDiscount}
+                  onChangeGoods={() => setDialog("return")}
+                  onStop={() => {
+                    setReturning(null);
+                    chooseCustomer(null);
+                  }}
+                  onDone={(returned) => {
+                    setLastDone({ id: returned.sales_return.id, returned });
+                    setShowReceipt("new");
+                    startNextSale();
+                  }}
+                />
+              ) : atCounter ? (
                 <CounterCheckout
                   key={saleKey}
                   lines={cartReady ? saleLines() : null}
@@ -1001,7 +1058,7 @@ export function QuickSalePage() {
                   billDiscount={billDiscount}
                   onBillDiscount={setBillDiscount}
                   onDone={(sale) => {
-                    setCounterSale(sale);
+                    setLastDone({ id: sale.invoice.id, sale });
                     setShowReceipt("new");
                     startNextSale();
                   }}
@@ -1105,13 +1162,37 @@ export function QuickSalePage() {
         </p>
       )}
 
-      {counterSale && showReceipt && (
-        <CheckoutReceipt
-          key={counterSale.invoice.id + showReceipt}
-          sale={counterSale}
-          isCopy={showReceipt === "copy"}
+      {lastDone &&
+        showReceipt &&
+        ("sale" in lastDone ? (
+          <CheckoutReceipt
+            key={lastDone.id + showReceipt}
+            sale={lastDone.sale}
+            isCopy={showReceipt === "copy"}
+            onClose={closeReceipt}
+          />
+        ) : (
+          <ReturnReceipt
+            key={lastDone.id + showReceipt}
+            done={lastDone.returned}
+            isCopy={showReceipt === "copy"}
+            onClose={closeReceipt}
+          />
+        ))}
+      {dialog === "return" && (
+        <ReturnGoodsDialog
+          bill={returning?.bill ?? null}
           onClose={() => {
-            setShowReceipt(null);
+            setDialog(null);
+            toSearch();
+          }}
+          onPicked={(pick) => {
+            const { customer_id: id, customer_name: name } = pick.bill.invoice;
+            setReturning(pick);
+            // The new goods of an exchange are for the same customer, at their prices.
+            chooseCustomer({ id, name, phone: null });
+            setNotice("");
+            setDialog(null);
             toSearch();
           }}
         />
@@ -1129,7 +1210,7 @@ export function QuickSalePage() {
       {dialog === "held" && (
         <HeldBillsDialog
           bills={bills}
-          cartInUse={cart.length > 0}
+          cartInUse={cart.length > 0 || returning !== null}
           onClose={() => {
             setDialog(null);
             toSearch();

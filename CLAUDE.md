@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        45 migrations (through phase 44, bills on hold);
-                           head = d7e3b9a1f548.
-  tests/                   86 pytest files, 1,121 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        46 migrations (through phase 45, returns at the counter);
+                           head = b8f2c6d4a917.
+  tests/                   88 pytest files, 1,148 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -186,6 +186,13 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Page keys go through `useShortcuts` (they rest while a dialog is open). Line keys work only while the search box is empty, and only `NumpadAdd`/`NumpadSubtract`, because scanners type `+` and `-`.
   - The product search waits 200 ms for a pause in typing (a scanner types 13 digits; a search for each slowed the scan to 0.3 s and more). Keep it.
   - The receipt is black text, 72 mm wide (`CheckoutReceipt.tsx`); `CheckoutOut.head` is the shop, counter and cashier at the time of the sale.
+- **Returns, exchange and cancelling at the counter (phase 45, `pos_return_service.py`, `customer_credit_service.py`, `/api/pos/bills|returns`, UI `features/pos/ReturnGoods.tsx` + `ReturnCheckout.tsx`):**
+  - A return goes against a line of the bill at the price that was paid (`credit_of_line`). It first lowers what is owed for that bill; the rest is credit (`SalesReturn.credit_left` = total - applied to the invoice - `credit_used`). Anything that adds up open credit must use `credit_left`.
+  - Credit ends in `give_refund` (Dr AR / Cr drawer, wallet or bank; `customer_refunds`, source `customer_refund`) or `use_credit` (pays a later bill; `customer_credit_uses`, no journal). Same customer and branch only, never kept for the walk-in record. A return with used credit cannot be reversed.
+  - An exchange is the return and the new bill in one transaction (`sales_returns.exchange_invoice_id`), booked through `pos_service.book_sale`.
+  - Every return needs `pos:approve` (owner decision): the person at the counter, or a second person. After `system_settings.return_days` (default 7, NULL = no limit) it takes `sales:return_late`, also in the office. The approval is bound to goods, condition, value and the whole new bill (`_return_hash`).
+  - Cancelling (`sales:cancel`): same shop day only, never an exchange, a bill with returns or an office bill. It reverses the payments the way they came in, frees used credit, then reverses the invoice.
+  - Lock order: idempotency key, drawer session, payments, sales returns, invoice, invoice number, balances, item costs, return number, all accounts at once, journal and receipt numbers.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

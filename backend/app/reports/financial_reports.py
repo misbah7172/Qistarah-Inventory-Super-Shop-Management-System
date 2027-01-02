@@ -485,7 +485,7 @@ def receivables_aging(db: Session, as_of: date, *, scope: BranchScope) -> AgingR
             SalesReturn.branch_id,
         )
     ):
-        credit = _q(ret.total_amount - ret.credit_applied_to_invoice)
+        credit = _q(ret.credit_left)
         if credit <= ZERO:
             continue
         row = _row_for(rows, ret.customer_id, names)

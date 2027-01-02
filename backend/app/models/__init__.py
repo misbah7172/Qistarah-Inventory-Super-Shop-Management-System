@@ -58,8 +58,10 @@ from app.models.purchasing import (
 from app.models.recurring import RecurringRun, RecurringTemplate
 from app.models.role import Role, RolePermission
 from app.models.sales import (
+    CustomerCreditUse,
     CustomerPayment,
     CustomerPaymentAllocation,
+    CustomerRefund,
     Quotation,
     QuotationLine,
     SalesInvoice,
@@ -122,8 +124,10 @@ __all__ = [
     "Branch",
     "Brand",
     "Category",
+    "CustomerCreditUse",
     "CustomerPayment",
     "CustomerPaymentAllocation",
+    "CustomerRefund",
     "DisassemblyRecord",
     "DisassemblyRecovery",
     "Expense",

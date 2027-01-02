@@ -794,7 +794,24 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 - Finish or hold the bill on your screen before you take another one back.
 - Day Close reminds the manager when bills are still on hold.
 
-**When a manager must approve:** a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
+**Goods come back, or the customer wants something else:** click **Return / exchange** at the top of Quick Sale.
+
+1. Find the bill: type the last digits of its number, or the name or phone of the customer. Only bills of your own branch are found.
+2. Choose how many of each product come back and their condition. Only *Good, can be sold again* goes back into the stock. Enter a reason and click **Continue**.
+3. **Return:** choose how the money goes back: cash, bKash or another method, or *Keep as credit* for a customer with a name. **Split the amount** uses several ways.
+4. **Exchange:** scan the new products instead. Only the difference is paid or given back.
+5. Click **Ask for approval**. A manager must approve every return. Then finish and print the paper.
+
+- The customer gets the price that was really paid, after all discounts.
+- If the old bill is not fully paid, the goods first lower what is still owed. Only the rest is given back.
+- Goods can come back for 7 days after the sale. After that only the owner or the Super Admin can approve. The number of days is under `Users & Settings → System & Scale → Returns`; leave it empty for no limit.
+- If you send money back with bKash or a similar method and pay a fee for it, enter the fee as an expense.
+
+**Credit of a customer:** choose the customer at the counter and tick *Use the credit of this customer*. Credit can be used only in the branch where the goods came back. The office can pay it out under `Sales → Sales Returns` with **Give money back**. *Undo* beside a refund is only for a refund that did not really happen.
+
+**Cancel a whole bill:** only on the same shop day, and a manager must approve. Click **Return / exchange**, choose the bill, then **Cancel the whole bill**. All goods go back into the stock, and the page shows what to give back and how: always the way it was paid. The bill stays in the books as cancelled. On a later day, or when a part came back already, take the goods back instead.
+
+**When a manager must approve:** a return, a cancelled bill, a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
 
 **The customer pays later:** first choose the customer by name, then tick *The customer pays the rest later* and enter what is paid now (or nothing). A walk-in customer cannot pay later. The credit limit of the customer still counts. Receive the rest later under `Sales → Customer Payments`.
 

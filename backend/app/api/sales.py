@@ -14,6 +14,8 @@ from app.schemas.sales import (
     CustomerPaymentCreateRequest,
     CustomerPaymentOut,
     CustomerPaymentReverseRequest,
+    CustomerRefundRequest,
+    CustomerRefundReverseRequest,
     CustomerSummaryOut,
     QuickSaleOut,
     QuickSaleRequest,
@@ -34,6 +36,7 @@ from app.schemas.sales import (
     SalesReturnReverseRequest,
 )
 from app.services.cost_redaction import can_see_costs
+from app.services.customer_credit_service import refund_sales_return, reverse_refund
 from app.services.quick_sale_service import create_quick_sale
 from app.services.sales_return_service import (
     create_sales_return,
@@ -447,6 +450,38 @@ def reverse_sales_return_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> SalesReturnOut:
     return reverse_sales_return(db, return_id, payload, actor_id=current_user.id, scope=scope)
+
+
+@router.post(
+    "/returns/{return_id}/refund",
+    response_model=SalesReturnOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def refund_sales_return_endpoint(
+    return_id: uuid.UUID,
+    payload: CustomerRefundRequest,
+    current_user: User = Depends(require_permission("sales_returns:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key", max_length=128
+    ),
+) -> SalesReturnOut:
+    """Give the customer money for credit that a return left over."""
+    return refund_sales_return(
+        db, return_id, payload, actor=current_user, scope=scope, idempotency_key=idempotency_key
+    )
+
+
+@router.post("/refunds/{refund_id}/reverse", response_model=SalesReturnOut)
+def reverse_refund_endpoint(
+    refund_id: uuid.UUID,
+    payload: CustomerRefundReverseRequest,
+    current_user: User = Depends(require_permission("sales_returns:write")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SalesReturnOut:
+    return reverse_refund(db, refund_id, payload.reason, actor=current_user, scope=scope)
 
 
 @router.get("/reconcile", response_model=ReceivablesReconciliationOut)

@@ -281,6 +281,7 @@ class JournalSourceType(StrEnum):
     SALES_INVOICE = "sales_invoice"
     CUSTOMER_PAYMENT = "customer_payment"
     SALES_RETURN = "sales_return"
+    CUSTOMER_REFUND = "customer_refund"
     SHIPMENT = "shipment"
     STOCK_TRANSFER = "stock_transfer"
     STOCK_ADJUSTMENT = "stock_adjustment"

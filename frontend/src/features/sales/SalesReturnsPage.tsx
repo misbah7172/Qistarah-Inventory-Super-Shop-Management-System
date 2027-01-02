@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
+import { Banknote, CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { RefundDialog, ReverseRefundDialog } from "@/features/sales/RefundDialogs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { chosenBody, chosenProblem, type ChosenBatches } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
@@ -47,6 +48,7 @@ import {
 } from "@/lib/units";
 import type {
   BatchQuantity,
+  CustomerRefund,
   CustomerSummary,
   Location,
   PaginatedResponse,
@@ -88,6 +90,8 @@ export function SalesReturnsPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [reverseTarget, setReverseTarget] = useState<SalesReturnOut | null>(null);
+  const [refundTarget, setRefundTarget] = useState<SalesReturnOut | null>(null);
+  const [undoRefund, setUndoRefund] = useState<CustomerRefund | null>(null);
   const [reverseReason, setReverseReason] = useState("");
 
   const [customerId, setCustomerId] = useState("");
@@ -178,6 +182,8 @@ export function SalesReturnsPage() {
     queryClient.invalidateQueries({ queryKey: ["items"] });
     queryClient.invalidateQueries({ queryKey: ["movements"] });
     queryClient.invalidateQueries({ queryKey: ["serials"] });
+    queryClient.invalidateQueries({ queryKey: ["cash"] });
+    queryClient.invalidateQueries({ queryKey: ["banking"] });
   };
 
   const createMut = useMutation<SalesReturnOut, ApiError>({
@@ -305,6 +311,12 @@ export function SalesReturnsPage() {
                       <div className="font-mono text-xs text-muted-foreground">
                         {ret.invoice_number}
                       </div>
+                      {ret.exchange_invoice_number && (
+                        <div className="text-xs text-muted-foreground">
+                          Exchange for{" "}
+                          <span className="font-mono">{ret.exchange_invoice_number}</span>
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">
                       <div className="font-mono">{ret.return_date}</div>
@@ -336,9 +348,39 @@ export function SalesReturnsPage() {
                     </TableCell>
                     <TableCell className="text-right font-mono font-semibold">
                       {formatCurrency(ret.total_amount, symbol)}
+                      <div className="space-y-0.5 text-xs font-normal text-muted-foreground">
+                        {ret.refunds.map((r) => (
+                          <div key={r.id}>
+                            <span className={r.status === "reversed" ? "line-through" : ""}>
+                              {r.payment_mode_name} {formatCurrency(r.amount, symbol)}
+                            </span>
+                            {canReturn && r.status === "posted" && (
+                              <button
+                                type="button"
+                                className="ml-1 underline hover:text-foreground"
+                                aria-label={`Undo refund ${r.refund_number}`}
+                                onClick={() => setUndoRefund(r)}
+                              >
+                                Undo
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        {ret.status === "posted" && Number(ret.credit_left) > 0 && (
+                          <div className="text-foreground">
+                            Credit left {formatCurrency(ret.credit_left, symbol)}
+                          </div>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      {canReturn && ret.status === "posted" && (
+                      {canReturn && ret.status === "posted" && Number(ret.credit_left) > 0 && (
+                        <Button size="sm" variant="ghost" onClick={() => setRefundTarget(ret)}>
+                          <Banknote className="h-3.5 w-3.5" />
+                          Give money back
+                        </Button>
+                      )}
+                      {canReturn && ret.status === "posted" && Number(ret.credit_used) === 0 && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -662,6 +704,27 @@ export function SalesReturnsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {refundTarget && (
+        <RefundDialog
+          target={refundTarget}
+          onClose={() => setRefundTarget(null)}
+          onDone={() => {
+            setRefundTarget(null);
+            invalidateAll();
+          }}
+        />
+      )}
+      {undoRefund && (
+        <ReverseRefundDialog
+          refund={undoRefund}
+          onClose={() => setUndoRefund(null)}
+          onDone={() => {
+            setUndoRefund(null);
+            invalidateAll();
+          }}
+        />
+      )}
 
       <Dialog open={Boolean(reverseTarget)} onOpenChange={(o) => !o && setReverseTarget(null)}>
         <DialogContent>

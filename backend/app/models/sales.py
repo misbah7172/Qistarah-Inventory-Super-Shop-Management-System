@@ -21,6 +21,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -544,6 +545,10 @@ class SalesReturn(Base):
         Index("ix_sales_returns_customer", "customer_id"),
         Index("ix_sales_returns_invoice", "sales_invoice_id"),
         CheckConstraint("total_amount >= 0", name="non_negative_sales_return_total"),
+        CheckConstraint(
+            "credit_used >= 0 AND credit_applied_to_invoice + credit_used <= total_amount",
+            name="credit_used_range",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -584,8 +589,20 @@ class SalesReturn(Base):
         default=SalesReturnStatus.POSTED.value,
         server_default="posted",
     )
+    # Settled what was still open on the returned invoice itself.
     credit_applied_to_invoice: Mapped[Decimal] = mapped_column(
         Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # Given back (``CustomerRefund``) or used for a later bill (``CustomerCreditUse``).
+    credit_used: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0"), server_default="0"
+    )
+    # The bill with the new goods, when this was an exchange.
+    exchange_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
     )
     journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
@@ -608,13 +625,25 @@ class SalesReturn(Base):
     )
 
     customer: Mapped[Recipient] = relationship()
-    sales_invoice: Mapped[SalesInvoice] = relationship()
+    sales_invoice: Mapped[SalesInvoice] = relationship(foreign_keys=[sales_invoice_id])
+    exchange_invoice: Mapped[SalesInvoice | None] = relationship(
+        foreign_keys=[exchange_invoice_id]
+    )
     location: Mapped[Location] = relationship()
+    refunds: Mapped[list["CustomerRefund"]] = relationship(
+        back_populates="sales_return", order_by="CustomerRefund.created_at.asc()"
+    )
     lines: Mapped[list["SalesReturnLine"]] = relationship(
         back_populates="sales_return",
         cascade="all, delete-orphan",
         order_by="SalesReturnLine.line_no.asc()",
     )
+
+    @hybrid_property
+    def credit_left(self) -> Decimal:
+        """Credit the customer can still get back or use; 0 for a reversed return is up to the
+        caller, who looks at ``status``."""
+        return self.total_amount - self.credit_applied_to_invoice - self.credit_used
 
 
 class SalesReturnLine(EnteredPrice, Base):
@@ -681,3 +710,124 @@ class SalesReturnLine(EnteredPrice, Base):
     item: Mapped[InventoryItem] = relationship()
     sales_invoice_line: Mapped[SalesInvoiceLine] = relationship()
     stock_movement: Mapped[StockMovement | None] = relationship()
+
+
+class CustomerRefund(Base):
+    """Money given back to a customer out of the credit of one sales return."""
+
+    __tablename__ = "customer_refunds"
+    __table_args__ = (
+        Index("ix_customer_refunds_branch_date", "branch_id", "refund_date"),
+        CheckConstraint("amount > 0", name="positive_amount"),
+        CheckConstraint("status IN ('posted', 'reversed')", name="status_values"),
+        Index(
+            "uq_customer_refunds_mfs_txn",
+            "payment_mode_id",
+            "mfs_txn_ref",
+            unique=True,
+            postgresql_where=text("mfs_txn_ref IS NOT NULL AND status = 'posted'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="RESTRICT"), nullable=False
+    )
+    refund_number: Mapped[str] = mapped_column(
+        String(48), unique=True, nullable=False, index=True
+    )
+    sales_return_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_returns.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("recipients.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    refund_date: Mapped[date] = mapped_column(Date, nullable=False)
+    payment_mode_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("payment_modes.id", ondelete="RESTRICT"), nullable=False
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    reference_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # The transaction id in capitals without spaces; usable once per method while posted.
+    mfs_txn_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    drawer_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("drawer_sessions.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="posted", server_default="posted"
+    )
+    journal_entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversal_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+    sales_return: Mapped[SalesReturn] = relationship(back_populates="refunds")
+    payment_mode: Mapped[PaymentMode] = relationship()
+
+
+class CustomerCreditUse(Base):
+    """Credit of a sales return that paid (a part of) a later bill of the same customer and
+    branch. No journal: both sides are receivables of this customer."""
+
+    __tablename__ = "customer_credit_uses"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="positive_amount"),
+        CheckConstraint(
+            "(released_at IS NULL) = (released_by IS NULL)", name="released_by_somebody"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    sales_return_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_returns.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+    # The bill was cancelled, so the customer has this credit again.
+    released_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,4 +1,5 @@
-"""Checkout at a counter (phase 42), customers there and bills on hold (phase 44)."""
+"""Checkout at a counter (phase 42), customers there and bills on hold (phase 44), returns,
+exchange and cancelling (phase 45)."""
 
 import uuid
 
@@ -12,17 +13,33 @@ from app.models.auth import User
 from app.schemas.pos import (
     ApprovalOut,
     ApprovalRequest,
+    CancelApprovalRequest,
+    CancelBillRequest,
+    CancelledBillOut,
     CheckoutOut,
     CheckoutRequest,
+    CounterBillDetailOut,
+    CounterBillOut,
     CounterCustomerIn,
     CounterCustomerOut,
+    CounterReturnOut,
+    CounterReturnRequest,
+    CreditOut,
     HeldBillOut,
     HoldRequest,
     PricedCartOut,
     PriceRequest,
     RecalledBillOut,
+    ReturnApprovalRequest,
+    ReturnPricedOut,
+    ReturnPriceRequest,
 )
-from app.services import held_bill_service, pos_service
+from app.services import (
+    customer_credit_service,
+    held_bill_service,
+    pos_return_service,
+    pos_service,
+)
 
 router = APIRouter(prefix="/pos", tags=["pos"], route_class=cost_redacting_route())
 
@@ -95,6 +112,136 @@ def add_customer_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> CounterCustomerOut:
     return held_bill_service.add_customer(db, payload, actor=current_user)
+
+
+@router.get("/customers/{customer_id}/credit", response_model=CreditOut)
+def customer_credit_endpoint(
+    customer_id: uuid.UUID,
+    _user: User = Depends(require_permission("pos:sell")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> CreditOut:
+    """Credit from returns in this branch that can pay a bill here."""
+    return CreditOut(
+        available=customer_credit_service.available_credit(
+            db, customer_id, branch_id=scope.require_write_branch()
+        )
+    )
+
+
+# --------------------------------------------------------- returns, exchange and cancelling
+
+
+@router.get("/bills", response_model=list[CounterBillOut])
+def find_bills_endpoint(
+    search: str = Query(default="", max_length=160),
+    _user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> list[CounterBillOut]:
+    return pos_return_service.find_bills(db, search, scope=scope)
+
+
+@router.get("/bills/{invoice_id}", response_model=CounterBillDetailOut)
+def get_bill_endpoint(
+    invoice_id: uuid.UUID,
+    _user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> CounterBillDetailOut:
+    return pos_return_service.get_bill(db, invoice_id, scope=scope)
+
+
+@router.post("/returns/price", response_model=ReturnPricedOut)
+def price_return_endpoint(
+    payload: ReturnPriceRequest,
+    current_user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ReturnPricedOut:
+    """What goods that come back are worth, with the new goods of an exchange. Saves nothing."""
+    return pos_return_service.price_return(db, payload, actor=current_user, scope=scope)
+
+
+@router.post("/returns/approvals", response_model=ApprovalOut, status_code=status.HTTP_201_CREATED)
+def approve_return_endpoint(
+    payload: ReturnApprovalRequest,
+    request: Request,
+    current_user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ApprovalOut:
+    return pos_return_service.approve_return(
+        db,
+        payload,
+        actor=current_user,
+        scope=scope,
+        ip_address=client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+
+
+@router.post("/returns", response_model=CounterReturnOut, status_code=status.HTTP_201_CREATED)
+def take_back_endpoint(
+    payload: CounterReturnRequest,
+    current_user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key", max_length=128
+    ),
+) -> CounterReturnOut:
+    """Return or exchange, with all money, in one step."""
+    return pos_return_service.take_back(
+        db, payload, actor=current_user, scope=scope, idempotency_key=idempotency_key
+    )
+
+
+@router.post(
+    "/bills/{invoice_id}/cancel-approval",
+    response_model=ApprovalOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def approve_cancel_endpoint(
+    invoice_id: uuid.UUID,
+    payload: CancelApprovalRequest,
+    request: Request,
+    current_user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> ApprovalOut:
+    return pos_return_service.approve_cancel(
+        db,
+        invoice_id,
+        payload.username,
+        payload.password,
+        actor=current_user,
+        scope=scope,
+        ip_address=client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+
+
+@router.post("/bills/{invoice_id}/cancel", response_model=CancelledBillOut)
+def cancel_bill_endpoint(
+    invoice_id: uuid.UUID,
+    payload: CancelBillRequest,
+    current_user: User = Depends(require_permission("pos:return")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+    idempotency_key: str | None = Header(
+        default=None, alias="Idempotency-Key", max_length=128
+    ),
+) -> CancelledBillOut:
+    """Undo a whole bill of today, with its payments."""
+    return pos_return_service.cancel_bill(
+        db,
+        invoice_id,
+        payload,
+        actor=current_user,
+        scope=scope,
+        idempotency_key=idempotency_key,
+    )
 
 
 # ------------------------------------------------------------------------------ bills on hold

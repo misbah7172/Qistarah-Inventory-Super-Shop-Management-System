@@ -320,7 +320,7 @@ def _customer_open_ar_balance(db: Session, customer_id: uuid.UUID) -> Decimal:
     unapplied_credits = db.scalar(
         select(
             func.coalesce(
-                func.sum(SalesReturn.total_amount - SalesReturn.credit_applied_to_invoice), 0
+                func.sum(SalesReturn.credit_left), 0
             )
         ).where(
             SalesReturn.customer_id == customer_id,
@@ -391,7 +391,7 @@ def list_customers_with_ar(
             select(
                 SalesReturn.customer_id,
                 func.coalesce(
-                    func.sum(SalesReturn.total_amount - SalesReturn.credit_applied_to_invoice), 0
+                    func.sum(SalesReturn.credit_left), 0
                 ),
             )
             .where(SalesReturn.status == SalesReturnStatus.POSTED.value)
@@ -2066,6 +2066,7 @@ def reverse_sales_invoice(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
+    commit: bool = True,
 ) -> SalesInvoiceDetailOut:
     _assert_invoice_in_scope(db, scope, invoice_id, for_write=True)
     inv = db.scalar(
@@ -2295,7 +2296,9 @@ def reverse_sales_invoice(
         entity_id=str(inv.id),
         details={"invoice_number": inv.invoice_number, "reason": inv.reversal_reason},
     )
-    db.commit()
+    db.flush()
+    if commit:
+        db.commit()
     return get_sales_invoice_detail(db, inv.id)
 
 
@@ -2707,6 +2710,7 @@ def reverse_customer_payment(
     *,
     actor_id: uuid.UUID,
     scope: BranchScope,
+    commit: bool = True,
 ) -> CustomerPaymentOut:
     _assert_payment_in_scope(db, scope, payment_id, for_write=True)
     payment = db.scalar(
@@ -2795,7 +2799,9 @@ def reverse_customer_payment(
         entity_id=str(payment.id),
         details={"payment_number": payment.payment_number, "reason": payment.reversal_reason},
     )
-    db.commit()
+    db.flush()
+    if commit:
+        db.commit()
     return get_customer_payment(db, payment.id)
 
 
@@ -2834,7 +2840,7 @@ def reconcile_receivables(db: Session) -> ReceivablesReconciliationOut:
     unapplied_raw = db.scalar(
         select(
             func.coalesce(
-                func.sum(SalesReturn.total_amount - SalesReturn.credit_applied_to_invoice), 0
+                func.sum(SalesReturn.credit_left), 0
             )
         ).where(SalesReturn.status == SalesReturnStatus.POSTED.value)
     )

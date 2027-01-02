@@ -414,7 +414,7 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
 5. **Hold/recall.** Built (step 3c, phase 44, migration `d7e3b9a1f548`); the table is `pos_held_bills`, without a counter. First plan:
    - `pos_held_carts(id, branch_id, counter_id, held_by, customer_id NULL, customer_label, cart jsonb, held_at, recalled_at, status)`. Not a posted document, and holding never reserves stock.
    - Endpoints: `POST/GET/DELETE /api/pos/holds` (`pos:hold`). Recall by number or customer name.
-6. **Returns and exchange.** Extend `sales_return_service`:
+6. **Returns and exchange.** Built (step 3e, phase 45, migration `b8f2c6d4a917`). First plan: extend `sales_return_service`:
    - Returns go against the original invoice line and batch.
    - Exchange = a return plus a new checkout in one transaction (net tender).
    - Refund through payment mode, or a credit note (AR credit or customer advance).

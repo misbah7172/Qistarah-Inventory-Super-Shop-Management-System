@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-30.
+Last updated: 2027-01-02.
 
 ## Where things stand
 
@@ -291,7 +291,16 @@ Last updated: 2026-12-30.
     - A bill on hold stays until somebody finishes or removes it, also after the day is closed (at most 50 per branch).
     - Paper was checked as a print layout only, not on a real thermal printer.
   - Tests: `test_held_bills.py`.
-- Alembic head `d7e3b9a1f548` (phase 44, bills on hold; previous `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3e (returns and exchange) is built** on branch `phase-3/returns-exchange`. Checked in the browser on 2027-01-02 with two cashiers, a manager and the owner: return in cash, split between cash and credit, credit used on a later bill, dearer and cheaper exchange, lost connection, cancelled bill, late return, refund and undo in the office, 390 / 820 / 1300 px.
+  - Migration `b8f2c6d4a917` (phase 45): `customer_refunds`, `customer_credit_uses`, `sales_returns.credit_used` and `exchange_invoice_id`, `system_settings.return_days`; grants `pos:return` (cashier, branch manager, owner, Super Admin), `sales:cancel` (branch manager), `sales:return_late` (owner, Super Admin). The downgrade refuses once refunds, uses of credit or exchanges exist.
+  - Decisions of the owner (2027-01-02): a manager approves every return; the way of the refund is chosen at the counter; 7 days, later only the owner; a whole bill is cancelled on the same day only, with a manager.
+  - Rules: CLAUDE.md, "Returns, exchange and cancelling". How to use it: USER_GUIDE 11k.
+  - Known limits:
+    - Credit counts only in the branch where the goods came back, and a bill of another branch cannot be returned.
+    - The fee for sending money back with bKash or similar is a separate expense.
+    - The paper was checked on the screen only, not on a real thermal printer.
+  - Tests: `test_counter_returns.py`, `test_returns_migration.py`.
+- Alembic head `b8f2c6d4a917` (phase 45, returns at the counter; previous `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -326,7 +335,7 @@ Last updated: 2026-12-30.
 
 ## Next step
 
-**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange, 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 
@@ -344,13 +353,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2027-01-02, after Phase 3 step 3c)
+## Verification baseline (2027-01-02, after Phase 3 step 3e)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 207 source files |
-| `uv run python tests/run_parallel.py` | 1,121 collected and executed: 1,119 passed, 1 skipped, 1 failed (about 29 minutes). The failure was `test_a_file_made_to_be_slow[blanks]`, which allows 1 second and took 1.01 while four groups and a browser were running; alone it passes in 0.56 s |
+| `uv run mypy app` | Success, 209 source files |
+| `uv run python tests/run_parallel.py` | 1,148 collected and executed: 1,147 passed, 1 skipped (about 22 minutes) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

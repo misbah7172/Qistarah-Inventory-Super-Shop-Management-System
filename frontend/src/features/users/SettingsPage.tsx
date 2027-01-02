@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AUTH_QUERY_KEY, CHANGE_PASSWORD_PATH, useAuth } from "@/features/auth/useAuth";
 import { BrandsTab, CategoriesTab } from "@/features/items/CatalogueSettings";
 import { NegativeStockCard } from "@/features/inventory/NegativeStockSettings";
+import { ReturnDaysCard } from "@/features/users/ReturnDaysCard";
 import { ShopDayCard } from "@/features/users/ShopDayCard";
 import { ScaleFormatsCard } from "@/features/users/ScaleFormatsCard";
 import { ApiError, apiRequest } from "@/lib/api";
@@ -615,6 +616,9 @@ export function SettingsPage() {
             <NegativeStockCard allowed={settingsQuery.data.allow_negative_stock} />
           )}
           {settingsQuery.data && <ShopDayCard endsAt={settingsQuery.data.shop_day_ends_at} />}
+          {settingsQuery.data && (
+            <ReturnDaysCard days={settingsQuery.data.return_days} canEdit={canManageSettings} />
+          )}
           <Card>
             <CardHeader>
               <CardTitle>Company &amp; Serial Prefixes</CardTitle>

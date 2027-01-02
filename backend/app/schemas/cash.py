@@ -205,6 +205,8 @@ class MethodTotalOut(BaseModel):
     count: int
     amount: Decimal
     charge: Decimal
+    # Given back to customers the same way (phase 45); not taken off ``amount``.
+    refunded: Decimal = Decimal("0")
 
 
 class DrawerSessionOut(BaseModel):

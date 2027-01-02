@@ -121,16 +121,23 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("sales:write", "Create sales documents", "বিক্রয়"),
     _p("sales:post", "Post sales invoices", "বিক্রয় পোস্ট"),
     _p("sales:print", "Print sales documents", "প্রিন্ট"),
-    _p("sales:cancel", "Cancel sales", sensitive=True),
+    _p("sales:cancel", "Cancel a bill of today at the counter", sensitive=True),
     _p("sales:override_credit_limit", "Override credit limit", sensitive=True),
     _p("sales:price_override", "Override selling price", sensitive=True),
     _p("sales:discount_override", "Override discount limit", sensitive=True),
     _p("sales:min_price_override", "Sell below minimum price", sensitive=True),
     _p("sales_returns:write", "Record sales returns", "বিক্রয় ফেরত"),
+    _p("sales:return_late", "Take goods back after the last day for returns", sensitive=True),
     _p("wholesale:write", "Wholesale sales", "পাইকারি"),
     _p("pos:sell", "Sell at POS", "পিওএস বিক্রয়"),
-    _p("pos:approve", "Approve discounts and due bills at the counter", "অনুমোদন", sensitive=True),
+    _p(
+        "pos:approve",
+        "Approve discounts, due bills and returns at the counter",
+        "অনুমোদন",
+        sensitive=True,
+    ),
     _p("pos:hold", "Hold POS bills", "বিল হোল্ড"),
+    _p("pos:return", "Take goods back at the counter", "কাউন্টারে ফেরত"),
     _p("pos:open_drawer", "Open cash drawer", "ড্রয়ার খোলা", sensitive=True),
     _p("pos:close_drawer", "Close cash drawer", "ড্রয়ার বন্ধ"),
     _p("pos:day_close", "Day close", "দিন সমাপ্তি", sensitive=True),
@@ -246,6 +253,7 @@ _CASHIER = frozenset(
         "sales:write",
         "pos:sell",  # phase 42: the counter only; other invoices still need sales:post
         "pos:hold",  # phase 44
+        "pos:return",  # phase 45: each one with the approval of a manager
         "pos:open_drawer",  # phase 41: the own drawer
         "pos:close_drawer",
     }
@@ -306,6 +314,8 @@ _BRANCH_MANAGER = frozenset(
         "fixed_assets:read",
         "pos:sell",  # phase 42
         "pos:hold",  # phase 44
+        "pos:return",  # phase 45
+        "sales:cancel",  # phase 45 (owner decision): bills of the same day
         "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",
         "pos:close_drawer",
