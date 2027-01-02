@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.enums import (
     PaymentMethod,
@@ -212,6 +212,9 @@ class SalesInvoiceLineOut(BaseModel):
     discount_amount: Decimal
     # Share of the discount on the whole bill, included in ``discount_amount``.
     bill_discount_amount: Decimal = Decimal("0")
+    # Saving of the offer, also included, and the name of the offer.
+    offer_discount_amount: Decimal = Decimal("0")
+    offer_name: str | None = None
     line_subtotal: Decimal
     line_total: Decimal
     entry: UnitPriceOut | None = None
@@ -252,6 +255,7 @@ class SalesInvoiceSummaryOut(BaseModel):
     subtotal: Decimal
     discount_total: Decimal
     bill_discount_total: Decimal = Decimal("0")
+    offer_discount_total: Decimal = Decimal("0")
     total: Decimal
     amount_paid: Decimal
     amount_credited: Decimal
@@ -414,6 +418,37 @@ class SalesReturnLineOut(BaseModel):
     batches: list[BatchQuantityOut] = Field(default_factory=list)
 
 
+class CustomerRefundOut(BaseModel):
+    """Money given back for a sales return."""
+
+    id: uuid.UUID
+    refund_number: str
+    refund_date: date
+    payment_mode_id: uuid.UUID
+    payment_mode_name: str
+    amount: Decimal
+    reference_number: str | None
+    status: str
+    journal_entry_id: uuid.UUID
+    reversal_reason: str | None = None
+
+
+class CustomerRefundRequest(BaseModel):
+    """Give back (a part of) the credit of a return."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    payment_mode_id: uuid.UUID
+    amount: Decimal = Field(gt=Decimal("0"), max_digits=14, decimal_places=4)
+    reference: str | None = Field(default=None, max_length=128)
+
+
+class CustomerRefundReverseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=3, max_length=500)
+
+
 class SalesReturnOut(BaseModel):
     id: uuid.UUID
     # Branch the document belongs to (Phase 1). Defaults keep pre-branch idempotency
@@ -433,6 +468,11 @@ class SalesReturnOut(BaseModel):
     total_cogs_restored: Decimal | None
     total_shrinkage_loss: Decimal | None
     credit_applied_to_invoice: Decimal
+    # Phase 45; the defaults keep older idempotency replays valid.
+    credit_used: Decimal = Decimal("0")
+    credit_left: Decimal = Decimal("0")
+    exchange_invoice_number: str | None = None
+    refunds: list[CustomerRefundOut] = Field(default_factory=list)
     status: SalesReturnStatus | str
     journal_entry_id: uuid.UUID | None = None
     reversal_journal_entry_id: uuid.UUID | None = None

@@ -47,8 +47,9 @@ from app.models.payables import (
     VendorPayment,
     VendorPaymentAllocation,
 )
-from app.models.pos import PosApproval
+from app.models.pos import PosApproval, PosHeldBill
 from app.models.price import ItemPrice, PriceTier
+from app.models.promotion import Promotion
 from app.models.purchasing import (
     PurchaseOrder,
     PurchaseOrderItem,
@@ -58,8 +59,10 @@ from app.models.purchasing import (
 from app.models.recurring import RecurringRun, RecurringTemplate
 from app.models.role import Role, RolePermission
 from app.models.sales import (
+    CustomerCreditUse,
     CustomerPayment,
     CustomerPaymentAllocation,
+    CustomerRefund,
     Quotation,
     QuotationLine,
     SalesInvoice,
@@ -91,7 +94,9 @@ from app.models.transfer import (
 from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
 
 __all__ = [
+    "Promotion",
     "PosApproval",
+    "PosHeldBill",
     "BranchDayClosing",
     "Counter",
     "DrawerSession",
@@ -121,8 +126,10 @@ __all__ = [
     "Branch",
     "Brand",
     "Category",
+    "CustomerCreditUse",
     "CustomerPayment",
     "CustomerPaymentAllocation",
+    "CustomerRefund",
     "DisassemblyRecord",
     "DisassemblyRecovery",
     "Expense",

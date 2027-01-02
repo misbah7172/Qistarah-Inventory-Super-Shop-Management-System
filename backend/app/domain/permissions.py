@@ -53,6 +53,8 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("costs:read", "View cost prices and margins", "ক্রয়মূল্য দেখা", sensitive=True),
     _p("prices:write", "Set own-branch prices", "শাখার মূল্য", sensitive=True),
     _p("prices:manage", "Manage head-office prices", "মূল্য ব্যবস্থাপনা", sensitive=True),
+    _p("promotions:read", "View offers", "অফার দেখা"),
+    _p("promotions:manage", "Make, change and stop offers", "অফার", sensitive=True),
     _p("barcodes:scan", "Scan barcodes", "বারকোড স্ক্যান"),
     _p(
         "barcodes:write",
@@ -121,16 +123,23 @@ _DEFS: tuple[PermissionDef, ...] = (
     _p("sales:write", "Create sales documents", "বিক্রয়"),
     _p("sales:post", "Post sales invoices", "বিক্রয় পোস্ট"),
     _p("sales:print", "Print sales documents", "প্রিন্ট"),
-    _p("sales:cancel", "Cancel sales", sensitive=True),
+    _p("sales:cancel", "Cancel a bill of today at the counter", sensitive=True),
     _p("sales:override_credit_limit", "Override credit limit", sensitive=True),
     _p("sales:price_override", "Override selling price", sensitive=True),
     _p("sales:discount_override", "Override discount limit", sensitive=True),
     _p("sales:min_price_override", "Sell below minimum price", sensitive=True),
     _p("sales_returns:write", "Record sales returns", "বিক্রয় ফেরত"),
+    _p("sales:return_late", "Take goods back after the last day for returns", sensitive=True),
     _p("wholesale:write", "Wholesale sales", "পাইকারি"),
     _p("pos:sell", "Sell at POS", "পিওএস বিক্রয়"),
-    _p("pos:approve", "Approve discounts and due bills at the counter", "অনুমোদন", sensitive=True),
+    _p(
+        "pos:approve",
+        "Approve discounts, due bills and returns at the counter",
+        "অনুমোদন",
+        sensitive=True,
+    ),
     _p("pos:hold", "Hold POS bills", "বিল হোল্ড"),
+    _p("pos:return", "Take goods back at the counter", "কাউন্টারে ফেরত"),
     _p("pos:open_drawer", "Open cash drawer", "ড্রয়ার খোলা", sensitive=True),
     _p("pos:close_drawer", "Close cash drawer", "ড্রয়ার বন্ধ"),
     _p("pos:day_close", "Day close", "দিন সমাপ্তি", sensitive=True),
@@ -176,6 +185,7 @@ COST_BEARING_PERMISSIONS: frozenset[str] = frozenset(
         # phase 34: price lists show minimum prices
         "prices:write",
         "prices:manage",
+        "promotions:manage",  # phase 46: lists products below their minimum price
     }
 )
 
@@ -245,6 +255,9 @@ _CASHIER = frozenset(
         "documents:read",
         "sales:write",
         "pos:sell",  # phase 42: the counter only; other invoices still need sales:post
+        "pos:hold",  # phase 44
+        "pos:return",  # phase 45: each one with the approval of a manager
+        "promotions:read",  # phase 46
         "pos:open_drawer",  # phase 41: the own drawer
         "pos:close_drawer",
     }
@@ -304,6 +317,10 @@ _BRANCH_MANAGER = frozenset(
         "recurring:read",
         "fixed_assets:read",
         "pos:sell",  # phase 42
+        "pos:hold",  # phase 44
+        "pos:return",  # phase 45
+        "promotions:read",  # phase 46
+        "sales:cancel",  # phase 45 (owner decision): bills of the same day
         "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",
         "pos:close_drawer",

@@ -160,17 +160,18 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "default_samples_account_id = NULL, allow_negative_stock = false, "
                 "default_payment_charge_account_id = NULL, "
                 "default_cash_over_short_account_id = NULL, shop_day_ends_at = '06:00', "
-                "near_expiry_days = 30, "
+                "near_expiry_days = 30, return_days = 7, "
                 "accounting_go_live_date = NULL, scale_barcode_formats = '[]'"
             )
         )
         session.execute(text("UPDATE locations SET inventory_account_id = NULL"))
         session.execute(
             text(
-                "TRUNCATE TABLE sales_return_lines, sales_returns, "
+                "TRUNCATE TABLE customer_refunds, customer_credit_uses, "
+                "sales_return_lines, sales_returns, "
                 "customer_payment_allocations, customer_payments, "
                 "branch_day_closings, drawer_sessions, counters, payment_modes, "
-                "pos_approvals, sales_invoice_lines, sales_invoices, "
+                "pos_approvals, pos_held_bills, sales_invoice_lines, sales_invoices, promotions, "
                 "quotation_lines, quotations, "
                 "purchase_return_lines, purchase_returns, "
                 "expense_lines, expenses, "

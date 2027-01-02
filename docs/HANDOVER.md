@@ -2,7 +2,7 @@
 
 > Living handover doc. Update it whenever project state or priorities change. Detailed rules live in `../CLAUDE.md`; the phased plan in `ROADMAP.md`.
 
-Last updated: 2026-12-30.
+Last updated: 2027-01-02.
 
 ## Where things stand
 
@@ -282,7 +282,35 @@ Last updated: 2026-12-30.
   - New fiscal years are added by themselves, at the start of the app and with the first posting after the last year has ended (audit `fiscal_year.create`, `automatic`). Tests: `test_new_fiscal_year.py`.
   - Known limit: goods received without a purchase order post no journal (by design), so the stock check shows a difference in value for them.
   - Tests: `test_dashboard_and_lists.py`.
-- Alembic head `c4a8d2f6b317` (phase 43, indexes; previous `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3c (counter screen) is built** on branch `phase-3/counter-screen`. Checked in the browser on 2027-01-02 with two cashiers: scanning, all keys, customer search and adding, hold and recall at another counter, two people taking one bill, lost connection on hold and recall, receipt and copy, 390 / 820 / 1300 px. A scan is on the bill after about 0.1 s (test database with 14 products, on this PC).
+  - Migration `d7e3b9a1f548` (phase 44): `pos_held_bills`, grant `pos:hold` (cashier, branch manager). The downgrade refuses while bills wait, unless `alembic -x drop_holds=yes`. Rules: CLAUDE.md, "Counter screen". How to use it: USER_GUIDE 11k.
+  - Differences from the ROADMAP: still the page `QuickSalePage.tsx`, no tender dialog (payment is beside the bill), Delete removes a line (Esc goes to the search box), a held bill belongs to the branch and not to a counter.
+  - Known limits:
+    - A bill on hold reserves no stock.
+    - *Last receipt* works until the page is left. Printing an old bill again with COPY, and counting prints, is step 3f.
+    - A bill on hold stays until somebody finishes or removes it, also after the day is closed (at most 50 per branch).
+    - Paper was checked as a print layout only, not on a real thermal printer.
+  - Tests: `test_held_bills.py`.
+- **Phase 3 step 3e (returns and exchange) is built** on branch `phase-3/returns-exchange`. Checked in the browser on 2027-01-02 with two cashiers, a manager and the owner: return in cash, split between cash and credit, credit used on a later bill, dearer and cheaper exchange, lost connection, cancelled bill, late return, refund and undo in the office, 390 / 820 / 1300 px.
+  - Migration `b8f2c6d4a917` (phase 45): `customer_refunds`, `customer_credit_uses`, `sales_returns.credit_used` and `exchange_invoice_id`, `system_settings.return_days`; grants `pos:return` (cashier, branch manager, owner, Super Admin), `sales:cancel` (branch manager), `sales:return_late` (owner, Super Admin). The downgrade refuses once refunds, uses of credit or exchanges exist.
+  - Decisions of the owner (2027-01-02): a manager approves every return; the way of the refund is chosen at the counter; 7 days, later only the owner; a whole bill is cancelled on the same day only, with a manager.
+  - Rules: CLAUDE.md, "Returns, exchange and cancelling". How to use it: USER_GUIDE 11k.
+  - Known limits:
+    - Credit counts only in the branch where the goods came back, and a bill of another branch cannot be returned.
+    - The fee for sending money back with bKash or similar is a separate expense.
+    - The paper was checked on the screen only, not on a real thermal printer.
+  - Tests: `test_counter_returns.py`, `test_returns_migration.py`.
+- **Phase 3 step 3d (offers) is built** on branch `phase-3/offers` (made from `phase-3/returns-exchange`). Checked in the browser on 2027-01-02 as owner and cashier: making, changing, stopping and starting offers, the warning for the minimum price, sale, receipt, one of two cups back, swap of both, 390 / 820 / 1300 px.
+  - Migration `e5a1c9f3d728` (phase 46): `promotions`; `promotion_id`, `offer`, `offer_discount_amount` on `sales_invoice_lines`; `sales_invoices.offer_discount_total`; grants `promotions:read` (cashier, branch manager, owner, Super Admin) and `promotions:manage` (owner, Super Admin). The downgrade refuses once a bill with an offer exists.
+  - Decisions of the owner (2027-01-02): a return cancels the offer for the goods that no longer earn it; another discount only where the offer allows it; only the best offer counts per product; below the minimum price only after a warning that is confirmed once.
+  - Defaults, not asked: owner and Super Admin make offers; customers with a price group get an offer only when it says so; services are not part of "every product"; the free piece is the same product.
+  - Rules: CLAUDE.md, "Offers". How to use it: USER_GUIDE 11k.
+  - Known limits:
+    - Counter only: no offers on office invoices, quotations or the quick sale of branches without counters.
+    - "Buy a plate, get a cup free" (another product free) and offers for hours of the day are not possible yet.
+    - The name in Bangla is saved but not printed yet (step 3f).
+  - Tests: `test_offers.py`, `test_offers_migration.py`.
+- Alembic head `e5a1c9f3d728` (phase 46, offers; previous `b8f2c6d4a917` phase 45, returns at the counter, `d7e3b9a1f548` phase 44, bills on hold, `c4a8d2f6b317` phase 43, indexes, `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -312,12 +340,13 @@ Last updated: 2026-12-30.
   - A manager approves with their own username and password on the screen of the cashier, for one bill.
   - Due sales only for a named customer and with an approval. Cashiers give discounts but never change a price.
   - Sales after midnight count for the day the shop opened; only the Super Admin changes when the day ends (default 06:00).
+- Offers (owner decisions, 2027-01-02): see "Phase 3 step 3d" above.
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt, 3e returns and exchange, 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt (built), 3e returns and exchange (built), 3d offers (built), 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 
@@ -335,13 +364,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2027-01-02, after Phase 3 step 3b and the improvements)
+## Verification baseline (2027-01-02, after Phase 3 step 3d)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 206 source files |
-| `uv run python tests/run_parallel.py` | 1,101 collected and executed: 1,100 passed, 1 skipped (about 25 minutes). Before that, step 3b alone: 1,088, of which 1,087 passed and 1 skipped. After the full run, automatic fiscal years and the Cash card were changed; the accounting, cash, sales and dashboard test files were run again and passed |
+| `uv run mypy app` | Success, 214 source files |
+| `uv run python tests/run_parallel.py` | 1,190 collected and executed: 1,189 passed, 1 skipped (about 22 minutes) |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

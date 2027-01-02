@@ -450,6 +450,8 @@ export interface SystemSetting {
   allow_negative_stock: boolean;
   /** Sales before this time count for the day before; "HH:MM:SS". */
   shop_day_ends_at: string;
+  /** Days after the sale in which goods come back; null = no limit. */
+  return_days: number | null;
   /** Warn this many days before the expiry date. */
   near_expiry_days: number;
   quotation_prefix?: string;
@@ -2099,6 +2101,9 @@ export interface SalesInvoiceLineOut {
   /** All discounts of the line, with its part of the discount on the bill. */
   discount_amount: string;
   bill_discount_amount: string;
+  /** Saving of the offer, also included. */
+  offer_discount_amount: string;
+  offer_name: string | null;
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
@@ -2137,6 +2142,8 @@ export interface SalesInvoiceSummary {
   discount_total: string;
   /** Part of `discount_total` that was given on the whole bill. */
   bill_discount_total: string;
+  /** Part of `discount_total` from offers. */
+  offer_discount_total: string;
   total: string;
   amount_paid: string;
   amount_credited: string;
@@ -2221,6 +2228,18 @@ export interface SalesReturnLineOut {
   batches: BatchQuantity[];
 }
 
+export interface CustomerRefund {
+  id: string;
+  refund_number: string;
+  refund_date: string;
+  payment_mode_id: string;
+  payment_mode_name: string;
+  amount: string;
+  reference_number: string | null;
+  status: "posted" | "reversed";
+  reversal_reason: string | null;
+}
+
 export interface SalesReturnOut {
   id: string;
   branch_id: string | null;
@@ -2238,6 +2257,11 @@ export interface SalesReturnOut {
   total_cogs_restored: string | null;
   total_shrinkage_loss: string | null;
   credit_applied_to_invoice: string;
+  /** Credit paid back or used for other bills. */
+  credit_used: string;
+  credit_left: string;
+  exchange_invoice_number: string | null;
+  refunds: CustomerRefund[];
   status: "posted" | "reversed";
   journal_entry_id: string | null;
   reversal_journal_entry_id: string | null;
@@ -2710,13 +2734,84 @@ export interface QuickSaleOut {
   change_due: string;
 }
 
+// ── Offers ───────────────────────────────────────────────────────────────────
+export type OfferRule =
+  | { kind: "percent"; percent: string }
+  | { kind: "fixed_price"; price: string }
+  | { kind: "buy_get"; buy: number; free: number }
+  | { kind: "slab"; steps: { from_quantity: string; percent: string }[] };
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+export interface Offer {
+  id: string;
+  name: string;
+  name_bn: string | null;
+  rule: OfferRule;
+  applies_to: "all" | "products" | "categories";
+  items: Named[];
+  categories: Named[];
+  /** Null = every branch. */
+  branches: Named[] | null;
+  starts_on: string;
+  ends_on: string | null;
+  allow_extra_discount: boolean;
+  for_price_groups: boolean;
+  status: "running" | "planned" | "ended" | "stopped";
+  below_minimum_confirmed: boolean;
+  created_by_name: string;
+  bill_count: number;
+  saved_total: string;
+}
+
+export interface OfferCheck {
+  product_count: number;
+  below_minimum_count: number;
+  below_minimum: {
+    item_id: string;
+    sku: string;
+    name: string;
+    unit: string;
+    branch_name: string | null;
+    price: string;
+    offer_price: string;
+    min_price: string | null;
+  }[];
+}
+
 // ── Checkout at a counter ────────────────────────────────────────────────────
-export interface PricedCart {
+export interface PricedLine {
+  item_id: string;
+  sku: string;
   subtotal: string;
+  offer_discount: string;
+  offer_name: string | null;
+  /** False: the offer allows no other discount. */
+  extra_discount_allowed: boolean;
+  /** "1 more free: ...". */
+  offer_hint: string | null;
+  line_discount: string;
+  bill_discount: string;
+  total: string;
+}
+
+export interface PricedCart {
+  /** In the order of the cart. */
+  lines: PricedLine[];
+  subtotal: string;
+  offer_discount: string;
   line_discount: string;
   bill_discount: string;
   to_pay: string;
-  needs_approval: { kind: "discount" | "due"; message: string }[];
+  needs_approval: ApprovalNeed[];
+}
+
+export interface ApprovalNeed {
+  kind: "discount" | "due" | "return" | "late" | "cancel";
+  message: string;
 }
 
 export interface PosApproval {
@@ -2730,9 +2825,131 @@ export interface CheckoutOut {
   payments: CustomerPaymentOut[];
   to_pay: string;
   due_amount: string;
+  /** Paid with credit of the customer, or with the goods of an exchange. */
+  credit_used: string;
   cash_tendered: string | null;
   change_due: string;
   approved_by_name: string | null;
+  head: ReceiptHead | null;
+}
+
+export interface ReceiptHead {
+  branch_name: string;
+  branch_name_bn: string | null;
+  address: string | null;
+  phone: string | null;
+  vat_bin: string | null;
+  counter_code: string;
+  cashier_name: string;
+  sold_at: string;
+}
+
+// ── Returns, exchange and cancelling at a counter ────────────────────────────
+export interface CustomerCredit {
+  available: string;
+}
+
+export interface CounterBill {
+  id: string;
+  invoice_number: string;
+  invoice_date: string;
+  customer_name: string;
+  total: string;
+  balance_due: string;
+  line_count: number;
+}
+
+export interface BillPayment {
+  name: string;
+  amount: string;
+  reference: string | null;
+}
+
+export interface CounterBillDetail {
+  invoice: SalesInvoiceDetail;
+  payments: BillPayment[];
+  days_since: number;
+  /** The last day for returns is over. */
+  is_late: boolean;
+  return_days: number | null;
+  /** Why the whole bill cannot be cancelled; null = it can. */
+  cancel_problem: string | null;
+}
+
+export interface PricedReturn {
+  /** `lost_offer`: the goods that are kept no longer earn this offer in full. */
+  lines: { sales_invoice_line_id: string; amount: string; lost_offer: string | null }[];
+  goods: string;
+  /** Part of `goods` that only lowers what is still owed for the old bill. */
+  settles_due: string;
+  new_bill: PricedCart | null;
+  to_pay: string;
+  to_give_back: string;
+  may_keep_credit: boolean;
+  needs_approval: ApprovalNeed[];
+}
+
+export interface CounterReturnOut {
+  sales_return: SalesReturnOut;
+  refunds: CustomerRefund[];
+  given_back: string;
+  kept_credit: string;
+  /** The new bill of an exchange. */
+  sale: CheckoutOut | null;
+  approved_by_name: string | null;
+  head: ReceiptHead;
+}
+
+export interface CancelledBill {
+  invoice_number: string;
+  total: string;
+  given_back: BillPayment[];
+  credit_back: string;
+  approved_by_name: string | null;
+}
+
+export interface CounterCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+}
+
+/** A bill that waits at the counter. */
+export interface HeldBill {
+  id: string;
+  number: number;
+  business_date: string;
+  label: string | null;
+  customer_name: string | null;
+  held_by_name: string;
+  held_at: string;
+  line_count: number;
+  goods: string[];
+}
+
+export interface HeldLine {
+  item_id: string;
+  quantity: string | null;
+  unit_price: string | null;
+  entry: UnitEntry | null;
+  discount_percent: string;
+  discount_amount: string | null;
+  serial_numbers: string[];
+  batches: { batch_id: string; quantity: string }[] | null;
+  is_label: boolean;
+}
+
+export interface RecalledBill {
+  id: string;
+  number: number;
+  customer: CounterCustomer | null;
+  cart: {
+    location_id: string | null;
+    lines: HeldLine[];
+    bill_discount_percent: string | null;
+    bill_discount_amount: string | null;
+  };
+  items: ItemWithStock[];
 }
 
 // ── Document attachments (invoice images / PDFs) ─────────────────────────────
@@ -2938,6 +3155,8 @@ export interface MethodTotal {
   count: number;
   amount: string;
   charge: string;
+  /** Given back to customers; not taken off `amount`. */
+  refunded: string;
 }
 
 export interface DrawerSession {

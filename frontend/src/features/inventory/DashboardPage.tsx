@@ -214,9 +214,10 @@ export function DashboardPage() {
           <>
             <StatCard
               size="sm"
-              label="Customers owe us"
+              // Below zero: credit kept from returns is more than what customers still owe.
+              label={Number(debts.customers_owe) < 0 ? "We owe customers" : "Customers owe us"}
               hint="Accounts Receivable in the ledger"
-              value={formatCurrency(debts.customers_owe, symbol)}
+              value={formatCurrency(debts.customers_owe.replace("-", ""), symbol)}
               to={hasPermission("sales:read") ? "/customers" : undefined}
             />
             <StatCard

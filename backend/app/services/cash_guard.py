@@ -44,6 +44,7 @@ OPEN = DrawerSessionStatus.OPEN.value
 DRAWER_SOURCES = frozenset(
     {
         JournalSourceType.CUSTOMER_PAYMENT.value,
+        JournalSourceType.CUSTOMER_REFUND.value,
         JournalSourceType.EXPENSE.value,
         JournalSourceType.VENDOR_PAYMENT.value,
         JournalSourceType.VENDOR_ADVANCE.value,

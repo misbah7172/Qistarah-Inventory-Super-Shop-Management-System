@@ -410,6 +410,7 @@ PHASE29 = (
 
 
 PHASE34 = PHASE29.with_name("f3a9c5d7e214_phase34_prices.py")
+PHASE46 = PHASE29.with_name("e5a1c9f3d728_phase46_offers.py")
 
 
 def _load_phase29(path: Path = PHASE29) -> Any:
@@ -421,8 +422,10 @@ def _load_phase29(path: Path = PHASE29) -> Any:
 
 
 def test_cost_bearing_permissions_need_costs_read_on_every_system_role() -> None:
-    # Phase 34 added the price list codes (minimum prices).
-    literal = _load_phase29().COST_BEARING | _load_phase29(PHASE34).COST_BEARING
+    # Phase 34 added the price list codes (minimum prices), phase 46 the offers (same reason).
+    literal = frozenset().union(
+        *(_load_phase29(path).COST_BEARING for path in (PHASE29, PHASE34, PHASE46))
+    )
     assert literal == COST_BEARING_PERMISSIONS
     assert COST_BEARING_PERMISSIONS <= ALL_PERMISSIONS
     for code, perms in SYSTEM_ROLE_PERMISSIONS.items():

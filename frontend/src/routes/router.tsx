@@ -34,6 +34,7 @@ import { CreatePurchaseOrderPage } from "@/features/purchasing/CreatePurchaseOrd
 import { PurchaseOrderDetailPage } from "@/features/purchasing/PurchaseOrderDetailPage";
 import { PurchaseOrdersListPage } from "@/features/purchasing/PurchaseOrdersListPage";
 import { CustomersPage } from "@/features/sales/CustomersPage";
+import { PromotionsPage } from "@/features/promotions/PromotionsPage";
 import { PricesPage } from "@/features/prices/PricesPage";
 import { QuotationsPage } from "@/features/sales/QuotationsPage";
 import { SalesInvoicesPage } from "@/features/sales/SalesInvoicesPage";
@@ -182,6 +183,10 @@ export const router = createBrowserRouter([
       {
         path: "prices",
         element: <PricesPage />,
+      },
+      {
+        path: "promotions",
+        element: <PromotionsPage />,
       },
       {
         path: "quotations",

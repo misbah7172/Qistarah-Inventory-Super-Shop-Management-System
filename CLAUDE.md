@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        44 migrations (through phase 43, indexes);
-                           head = c4a8d2f6b317.
-  tests/                   85 pytest files, 1,105 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        47 migrations (through phase 46, offers);
+                           head = e5a1c9f3d728.
+  tests/                   90 pytest files, 1,190 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -174,11 +174,33 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - Frontend `features/pos/`: `useCashPost` keeps the key of a repeated request; account lists use `moneyAccounts(accounts, useOwnDrawerAccount())`.
 - **Checkout (phase 42, `pos_service.py`, `/api/pos/price|approvals|checkout`, UI `features/pos/CounterCheckout.tsx`):**
   - `price_cart` is the only calculation of a counter bill. The browser shows its result; checkout refuses (409 `total_changed`) unless payments + due are exactly `to_pay`. A typed price needs `sales:price_override`.
-  - The bill discount is spread over the lines (`spread`): `discount_amount` holds both discounts, `bill_discount_amount` / `bill_discount_total` only the part from the bill. Later offers must go the same way, so returns, minimum price and profit stay right.
+  - The bill discount is spread over the lines (`spread`): `discount_amount` holds both discounts, `bill_discount_amount` / `bill_discount_total` only the part from the bill. Offers go the same way (`offer_discount_amount`), so returns, minimum price and profit stay right.
   - Limits of the role: line % per line, bill % and amount for **all** discounts together; NULL = none; `sales:discount_override` = none. Above them, or for a due bill, a `pos_approvals` row from another person with `pos:approve` is needed: bound to cashier, branch and `cart_hash`, 10 minutes, once. Whatever changes the money or the customer must go into `_cart_hash`.
   - `auth_service.verify_approver` checks the password of the approver (shares the login limits, commits, opens no session). Wrong password = 403, because the browser signs out after a 401.
   - Due: named customer only, never the walk-in record; only the unpaid part (`paid_now`) counts for the credit limit.
   - `create_sales_invoice(at_counter=True)` skips the `sales:post` check; only `pos_service` may pass it. `/sales/quick-sale` stays for branches without counters.
+- **Counter screen and bills on hold (phase 44, `held_bill_service.py`, `/api/pos/customers|holds`, UI `features/sales/QuickSalePage.tsx` + `features/pos/`):**
+  - A held bill (`pos_held_bills`) is a note: no stock, no journal, no price. Never store a price or an approval in its `cart`; recall returns the products with the price and stock of now.
+  - Held -> recalled/discarded is one conditional UPDATE, so one person gets the bill (409 `bill_taken`). Recall needs an Idempotency-Key: the same person gets the same bill again after a lost answer.
+  - `/pos/customers` is what cashiers use: few fields, 8 matches, no walk-in record. Adding takes no credit limit and no price group.
+  - Page keys go through `useShortcuts` (they rest while a dialog is open). Line keys work only while the search box is empty, and only `NumpadAdd`/`NumpadSubtract`, because scanners type `+` and `-`.
+  - The product search waits 200 ms for a pause in typing (a scanner types 13 digits; a search for each slowed the scan to 0.3 s and more). Keep it.
+  - The receipt is black text, 72 mm wide (`CheckoutReceipt.tsx`); `CheckoutOut.head` is the shop, counter and cashier at the time of the sale.
+- **Returns, exchange and cancelling at the counter (phase 45, `pos_return_service.py`, `customer_credit_service.py`, `/api/pos/bills|returns`, UI `features/pos/ReturnGoods.tsx` + `ReturnCheckout.tsx`):**
+  - A return goes against a line of the bill at the price that was paid (`credit_of_line`). It first lowers what is owed for that bill; the rest is credit (`SalesReturn.credit_left` = total - applied to the invoice - `credit_used`). Anything that adds up open credit must use `credit_left`.
+  - Credit ends in `give_refund` (Dr AR / Cr drawer, wallet or bank; `customer_refunds`, source `customer_refund`) or `use_credit` (pays a later bill; `customer_credit_uses`, no journal). Same customer and branch only, never kept for the walk-in record. A return with used credit cannot be reversed.
+  - An exchange is the return and the new bill in one transaction (`sales_returns.exchange_invoice_id`), booked through `pos_service.book_sale`.
+  - Every return needs `pos:approve` (owner decision): the person at the counter, or a second person. After `system_settings.return_days` (default 7, NULL = no limit) it takes `sales:return_late`, also in the office. The approval is bound to goods, condition, value and the whole new bill (`_return_hash`).
+  - Cancelling (`sales:cancel`): same shop day only, never an exchange, a bill with returns or an office bill. It reverses the payments the way they came in, frees used credit, then reverses the invoice.
+  - Lock order: idempotency key, drawer session, payments, sales returns, invoice, invoice number, balances, item costs, return number, all accounts at once, journal and receipt numbers.
+- **Offers (phase 46, `promotion_service.py`, rules in `domain/offers.py`, `/api/promotions`, UI `features/promotions/`):**
+  - Only `price_cart` applies them: offer first, then the discounts of a person. `discount_amount` holds everything; `offer_discount_amount` and `bill_discount_amount` are parts of it. Limits of a role count from the price after the offer and never for the offer itself.
+  - One offer per product and bill, all lines of the product together: the largest saving (owner decision). No offer for a typed price, nor for a customer with a price group unless `for_price_groups`.
+  - The line keeps a copy of the rule (`sales_invoice_lines.offer`). Returns calculate with the copy, never with `promotions`. Nothing from the client may set these columns: `create_sales_invoice(offers=...)` is for `pos_service` only.
+  - Returns of `buy_get` and `slab` (`_credit_of_offer`): paid, less what the kept pieces cost under the same rule. Credits of all returns together never exceed what was paid. Returns of one offer are reversed last one first.
+  - Minimum price: an offer may go below it only with `below_minimum_confirmed_by`; otherwise it leaves the product out at the sale. `enforce_minimum` lets a line pass when the offer is its only discount.
+  - A new kind of offer: rule class + `saving`, `lowest_price`, `depends_on_quantity` in `domain/offers.py`, and `offers.ts`.
+  - `promotions:manage` shows minimum prices, so it needs `costs:read`; a person without all branches only manages offers of their own branches.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

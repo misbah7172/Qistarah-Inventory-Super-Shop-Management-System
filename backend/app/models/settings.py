@@ -42,6 +42,7 @@ class SystemSetting(Base):
             "shop_day_ends_at <= TIME '12:00' AND EXTRACT(SECOND FROM shop_day_ends_at) = 0",
             name="shop_day_ends_at",
         ),
+        CheckConstraint("return_days BETWEEN 0 AND 3650", name="return_days"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
@@ -89,6 +90,9 @@ class SystemSetting(Base):
     )
     sales_return_prefix: Mapped[str] = mapped_column(
         String(24), nullable=False, default="QST-SRET", server_default="QST-SRET"
+    )
+    customer_refund_prefix: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="QST-RFND", server_default="QST-RFND"
     )
     default_label_size: Mapped[str] = mapped_column(
         String(32), nullable=False, default="50x30mm"
@@ -140,6 +144,11 @@ class SystemSetting(Base):
     # Changed only by ``set_shop_day_end`` (Super Admin).
     shop_day_ends_at: Mapped[time] = mapped_column(
         Time, nullable=False, default=time(6), server_default="06:00:00"
+    )
+    # Goods come back until this many days after the sale; later only with ``sales:return_late``.
+    # NULL = no limit.
+    return_days: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=7, server_default="7"
     )
     accounting_go_live_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     default_inventory_account_id: Mapped[uuid.UUID | None] = mapped_column(

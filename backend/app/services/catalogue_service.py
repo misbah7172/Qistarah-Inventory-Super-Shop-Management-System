@@ -1041,6 +1041,7 @@ def list_items_with_stock(
     brand_id: uuid.UUID | None = None,
     status: ItemStatus | None = None,
     variant_group_id: uuid.UUID | None = None,
+    item_ids: Collection[uuid.UUID] | None = None,
     sort: str | None = None,
     can_see_costs: bool = True,
     page: int = 1,
@@ -1129,6 +1130,8 @@ def list_items_with_stock(
         filters.append(InventoryItem.brand_id == brand_id)
     if variant_group_id is not None:
         filters.append(InventoryItem.variant_group_id == variant_group_id)
+    if item_ids is not None:
+        filters.append(InventoryItem.id.in_(item_ids))
     if item_type is not None:
         filters.append(InventoryItem.item_type == item_type.value)
     if category_id is not None:

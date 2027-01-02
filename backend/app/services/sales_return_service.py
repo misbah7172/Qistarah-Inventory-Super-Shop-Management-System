@@ -9,7 +9,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationDomainError
 from app.domain.batches import Part, remaining
 from app.domain.branch_scope import BranchScope
 from app.domain.enums import (
@@ -23,12 +23,16 @@ from app.domain.enums import (
     SalesReturnStatus,
     SerialStatus,
 )
+from app.domain.offers import depends_on_quantity, parse_rule, saving
+from app.domain.permissions import has_permission
+from app.domain.pricing import business_today
 from app.models.accounting import JournalEntry
 from app.models.auth import User
 from app.models.catalogue import InventoryItem, Location
 from app.models.inventory import StockMovement
 from app.models.manufacturing import SerialUnit
 from app.models.sales import (
+    CustomerRefund,
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
@@ -37,6 +41,7 @@ from app.models.sales import (
 from app.schemas.accounting import JournalLineInput
 from app.schemas.batches import BatchQuantityOut
 from app.schemas.sales import (
+    CustomerRefundOut,
     SalesReturnCreateRequest,
     SalesReturnLineInput,
     SalesReturnLineOut,
@@ -85,6 +90,8 @@ from app.services.unit_service import (
     with_price,
 )
 
+LATE = "sales:return_late"
+
 
 def _assert_return_in_scope(
     db: Session, scope: BranchScope, return_id: uuid.UUID, *, for_write: bool
@@ -117,6 +124,14 @@ def _to_sales_return_out(
         total_cogs_restored=ret.total_cogs_restored,
         total_shrinkage_loss=ret.total_shrinkage_loss,
         credit_applied_to_invoice=ret.credit_applied_to_invoice,
+        credit_used=ret.credit_used,
+        credit_left=(
+            ret.credit_left if ret.status == SalesReturnStatus.POSTED.value else Decimal("0")
+        ),
+        exchange_invoice_number=(
+            ret.exchange_invoice.invoice_number if ret.exchange_invoice is not None else None
+        ),
+        refunds=[refund_out(refund) for refund in ret.refunds],
         status=ret.status,
         journal_entry_id=ret.journal_entry_id,
         reversal_journal_entry_id=ret.reversal_journal_entry_id,
@@ -170,6 +185,8 @@ def get_sales_return(
         .options(
             selectinload(SalesReturn.customer),
             selectinload(SalesReturn.sales_invoice),
+            selectinload(SalesReturn.exchange_invoice),
+            selectinload(SalesReturn.refunds).selectinload(CustomerRefund.payment_mode),
             selectinload(SalesReturn.location),
             selectinload(SalesReturn.lines).selectinload(SalesReturnLine.item),
         )
@@ -189,6 +206,8 @@ def list_sales_returns(
         .options(
             selectinload(SalesReturn.customer),
             selectinload(SalesReturn.sales_invoice),
+            selectinload(SalesReturn.exchange_invoice),
+            selectinload(SalesReturn.refunds).selectinload(CustomerRefund.payment_mode),
             selectinload(SalesReturn.location),
             selectinload(SalesReturn.lines).selectinload(SalesReturnLine.item),
         )
@@ -258,6 +277,137 @@ def _returned_batches(
     )
 
 
+def refund_out(refund: CustomerRefund) -> CustomerRefundOut:
+    return CustomerRefundOut(
+        id=refund.id,
+        refund_number=refund.refund_number,
+        refund_date=refund.refund_date,
+        payment_mode_id=refund.payment_mode_id,
+        payment_mode_name=refund.payment_mode.name,
+        amount=refund.amount,
+        reference_number=refund.reference_number,
+        status=refund.status,
+        journal_entry_id=refund.journal_entry_id,
+        reversal_reason=refund.reversal_reason,
+    )
+
+
+def days_late(db: Session, inv: SalesInvoice, on: date) -> int | None:
+    """Days since the sale when they are more than the shop allows for returns, else None."""
+    limit = get_system_settings(db).return_days
+    days = (on - inv.invoice_date).days
+    return days if limit is not None and days > limit else None
+
+
+def _offer_lines(inv: SalesInvoice, line: SalesInvoiceLine) -> list[SalesInvoiceLine]:
+    """The lines of a bill that earned this offer together: one product, one offer."""
+    return [
+        ln
+        for ln in inv.lines
+        if ln.promotion_id == line.promotion_id and ln.item_id == line.item_id
+    ]
+
+
+def _credit_of_offer(
+    db: Session,
+    inv: SalesInvoice,
+    inv_line: SalesInvoiceLine,
+    returning: Decimal,
+    pending: list[SalesReturnLine],
+) -> Decimal:
+    """Goods of an offer that needs a number of pieces: the customer gets what was paid, less
+    what the goods they keep would have cost by themselves under the same offer. One of two cups
+    of "buy 1 get 1 free" gives nothing back, both give everything (owner decision).
+
+    The earlier returns are gone through one by one, so the credits never add up to more than
+    was paid, and exactly to it when everything is back."""
+    assert inv_line.offer is not None
+    rule = parse_rule(inv_line.offer["rule"])
+    lines = _offer_lines(inv, inv_line)
+    paid = sum((ln.line_total for ln in lines), Decimal("0"))
+    kept = {ln.id: ln.quantity for ln in lines}
+
+    def due_back() -> Decimal:
+        if not any(kept.values()):
+            return paid
+        parts = [(kept[ln.id], ln.line_subtotal * kept[ln.id] / ln.quantity) for ln in lines]
+        other = sum(
+            (
+                (ln.discount_amount - ln.offer_discount_amount) * kept[ln.id] / ln.quantity
+                for ln in lines
+            ),
+            Decimal("0"),
+        )
+        worth = sum((value for _, value in parts), Decimal("0")) - saving(rule, parts) - other
+        return max(Decimal("0"), paid - quantize_money(worth))
+
+    earlier = db.execute(
+        select(
+            SalesReturnLine.sales_invoice_line_id,
+            SalesReturnLine.quantity,
+            SalesReturnLine.line_total,
+            SalesReturnLine.price_typed,
+        )
+        .join(SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id)
+        .where(
+            SalesReturnLine.sales_invoice_line_id.in_(kept),
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+        )
+        .order_by(SalesReturn.created_at, SalesReturn.return_number, SalesReturnLine.line_no)
+    ).tuples()
+    given = Decimal("0")
+    for line_id, quantity, credit, typed in [
+        *earlier,
+        *(
+            (ln.sales_invoice_line_id, ln.quantity, ln.line_total, ln.price_typed)
+            for ln in pending
+            if ln.sales_invoice_line_id in kept
+        ),
+    ]:
+        kept[line_id] = max(Decimal("0"), kept[line_id] - quantity)
+        # A lower price agreed by hand is not given back with a later return.
+        given += max(credit, due_back() - given) if typed else credit
+    kept[inv_line.id] = max(Decimal("0"), kept[inv_line.id] - returning)
+    return max(Decimal("0"), due_back() - given)
+
+
+def lost_offer(
+    inv: SalesInvoice, inv_line: SalesInvoiceLine, returning: Decimal, credit: Decimal
+) -> str | None:
+    """Name of the offer when these goods give less back than their share of the price."""
+    if inv_line.offer is None:
+        return None
+    share = quantize_money(inv_line.line_total * returning / inv_line.quantity)
+    return str(inv_line.offer["name"]) if share - credit > Decimal("0.01") else None
+
+
+def credit_of_line(
+    db: Session,
+    inv: SalesInvoice,
+    inv_line: SalesInvoiceLine,
+    entered: LineEntry,
+    pending: list[SalesReturnLine],
+) -> Decimal:
+    """What the customer gets for these goods: the returned share of the net line total, so
+    returns of the whole line credit exactly what was invoiced. Goods of an offer that needs a
+    number of pieces: see ``_credit_of_offer``."""
+    returnable = max(Decimal("0"), inv_line.quantity - inv_line.quantity_returned)
+    if entered.quantity > returnable:
+        raise ConflictError(
+            f"Cannot return {entered.quantity} of '{inv_line.item.sku}': "
+            f"only {returnable} remaining on {inv.invoice_number}"
+        )
+    if inv_line.offer is not None and depends_on_quantity(parse_rule(inv_line.offer["rule"])):
+        return _credit_of_offer(db, inv, inv_line, entered.quantity, pending)
+    return return_credit(
+        total=inv_line.line_total,
+        quantity=inv_line.quantity,
+        returned_before=inv_line.quantity_returned,
+        returning=entered.quantity,
+        earlier=_earlier_returns(db, inv_line, pending),
+    )
+
+
 def create_sales_return(
     db: Session,
     payload: SalesReturnCreateRequest,
@@ -265,9 +415,15 @@ def create_sales_return(
     actor_id: uuid.UUID,
     scope: BranchScope,
     idempotency_key: str | None = None,
+    late_allowed: bool = False,
+    also_lock: Iterable[uuid.UUID | None] = (),
+    commit: bool = True,
 ) -> SalesReturnOut:
     """Post a sales return in the active write branch. The invoice must belong to that branch
-    (the return keeps the invoice's branch) and so must the restock location."""
+    (the return keeps the invoice's branch) and so must the restock location.
+
+    ``late_allowed``: the counter has checked the last day for returns and its approval.
+    ``also_lock``: accounts of the refund or new bill that follow in the same transaction."""
     branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
@@ -304,6 +460,15 @@ def create_sales_return(
         raise ConflictError(
             f"Cannot return items against invoice '{inv.invoice_number}' with status '{inv.status}'"
         )
+    ret_date = payload.return_date or business_today()
+    if not late_allowed:
+        late = days_late(db, inv, ret_date)
+        if late is not None and not has_permission(db.get(User, actor_id), LATE):
+            raise ForbiddenError(
+                f"'{inv.invoice_number}' is {late} days old, so goods can no longer come back. "
+                "Ask the owner",
+                code="return_late",
+            )
 
     loc = assert_location_in_scope(
         db,
@@ -354,7 +519,6 @@ def create_sales_return(
     sys_settings = get_system_settings(db)
     return_number = next_sequence_codes(db, prefix=sys_settings.sales_return_prefix, count=1)[0]
     ret_id = uuid.uuid4()
-    ret_date = payload.return_date or date.today()
 
     je_lines: list[JournalLineInput] = []
     # Cost differences of goods that arrive for stock below zero; posted in the same journal.
@@ -378,27 +542,12 @@ def create_sales_return(
             db, item, quantity=ln_in.quantity, entry=ln_in.entry, sources=(source,)
         )
         quantity = entered.quantity
-        returnable = max(Decimal("0"), inv_line.quantity - inv_line.quantity_returned)
-        if quantity > returnable:
-            raise ConflictError(
-                f"Cannot return {quantity} of '{item.sku}': "
-                f"only {returnable} remaining on {inv.invoice_number}"
-            )
-
+        line_credit = credit_of_line(db, inv, inv_line, entered, ret_lines)
         typed_price = ln_in.entry.price if ln_in.entry is not None else ln_in.return_unit_price
         if typed_price is not None:
             priced = with_price(entered, typed_price, default_base_price=Decimal("0"))
             line_credit = priced.gross
         else:
-            # The returned share of the net line total, so returns of the whole line credit
-            # exactly what was invoiced.
-            line_credit = return_credit(
-                total=inv_line.line_total,
-                quantity=inv_line.quantity,
-                returned_before=inv_line.quantity_returned,
-                returning=quantity,
-                earlier=_earlier_returns(db, inv_line, ret_lines),
-            )
             # Prices for display, after discount: the credit is what counts.
             priced = replace(
                 entered,
@@ -620,6 +769,7 @@ def create_sales_return(
             source_reference=return_number,
             actor_id=actor_id,
             branch_id=inv.branch_id,
+            also_lock=also_lock,
             commit=False,
         )
         je_id = je.id
@@ -670,8 +820,35 @@ def create_sales_return(
             response_body=out.model_dump(mode="json"),
             actor_id=actor_id,
         )
-    db.commit()
+    if commit:
+        db.commit()
     return out
+
+
+def _assert_last_of_its_offers(db: Session, ret: SalesReturn) -> None:
+    """What later goods of an offer gave back depends on this return, so they go first."""
+    of_offer = [ln.sales_invoice_line for ln in ret.lines if ln.sales_invoice_line.promotion_id]
+    if not of_offer:
+        return
+    later = db.scalar(
+        select(SalesReturn.return_number)
+        .join(SalesReturnLine, SalesReturnLine.sales_return_id == SalesReturn.id)
+        .join(SalesInvoiceLine, SalesInvoiceLine.id == SalesReturnLine.sales_invoice_line_id)
+        .where(
+            SalesReturn.sales_invoice_id == ret.sales_invoice_id,
+            SalesReturn.status == SalesReturnStatus.POSTED.value,
+            SalesReturn.id != ret.id,
+            SalesReturn.created_at > ret.created_at,
+            SalesInvoiceLine.item_id.in_({ln.item_id for ln in of_offer}),
+            SalesInvoiceLine.promotion_id.is_not(None),
+        )
+        .order_by(SalesReturn.created_at.desc())
+        .limit(1)
+    )
+    if later is not None:
+        raise ConflictError(
+            f"More goods of the same offer came back later. Reverse {later} first"
+        )
 
 
 def reverse_sales_return(
@@ -696,11 +873,17 @@ def reverse_sales_return(
         raise NotFoundError("Sales return not found")
     if ret.status == SalesReturnStatus.REVERSED.value:
         raise ConflictError("Sales return is already reversed")
+    if ret.credit_used > Decimal("0"):
+        raise ConflictError(
+            f"The money of {ret.return_number} was given back or used for another bill. Reverse "
+            "the refund first; goods of an exchange come back with a new return"
+        )
 
     inv = db.scalar(
         select(SalesInvoice).where(SalesInvoice.id == ret.sales_invoice_id).with_for_update()
     )
     assert inv is not None
+    _assert_last_of_its_offers(db, ret)
     # Read the lines again under the invoice lock: another return may have changed them.
     db.scalars(
         select(SalesInvoiceLine)
@@ -893,7 +1076,7 @@ def reverse_sales_return(
     if rev_lines and (ret.journal_entry_id is not None or settlement_lines):
         rev_je = create_and_post_journal_entry(
             db,
-            entry_date=payload.reversal_date or date.today(),
+            entry_date=payload.reversal_date or business_today(),
             memo=f"Reverse Sales Return {ret.return_number}: {payload.reason.strip()}",
             lines=rev_lines,
             source_type=JournalSourceType.REVERSAL,

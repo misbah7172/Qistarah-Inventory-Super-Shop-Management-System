@@ -267,6 +267,30 @@ def set_shop_day_end(db: Session, ends_at: time, *, actor: User) -> SystemSettin
     return settings
 
 
+def set_return_days(db: Session, days: int | None, *, actor_id: uuid.UUID) -> SystemSetting:
+    """Until how many days after the sale goods may come back (None = no limit)."""
+    get_system_settings(db)  # creates the row when it is missing
+    settings = db.scalars(
+        select(SystemSetting)
+        .where(SystemSetting.id == 1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+    old = settings.return_days
+    if old != days:
+        settings.return_days = days
+        record_audit(
+            db,
+            actor_id=actor_id,
+            action="settings.return_days",
+            entity_type="system_settings",
+            entity_id="1",
+            details={"from": old, "to": days},
+        )
+    db.commit()
+    return settings
+
+
 def allowed_units_of(settings: SystemSetting) -> list[str]:
     return [u.strip().lower() for u in (settings.allowed_units or []) if u.strip()]
 

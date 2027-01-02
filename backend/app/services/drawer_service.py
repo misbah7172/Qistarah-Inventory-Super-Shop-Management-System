@@ -32,7 +32,7 @@ from app.models.accounting import Account, AccountingPeriod, JournalEntry, Journ
 from app.models.auth import User
 from app.models.branch import Branch
 from app.models.cash import Counter, DrawerSession, PaymentMode
-from app.models.sales import CustomerPayment
+from app.models.sales import CustomerPayment, CustomerRefund
 from app.schemas.accounting import JournalLineInput
 from app.schemas.banking import BankTransactionCreateRequest
 from app.schemas.cash import (
@@ -90,8 +90,21 @@ def require_key(key: str | None) -> str:
 # ---------------------------------------------------------------------------------- output
 
 
-def method_totals(db: Session, *conditions: Any) -> list[MethodTotalOut]:
-    """Posted customer payments per payment method. Older payments without one go together."""
+def method_totals(
+    db: Session,
+    *,
+    session_id: uuid.UUID | None = None,
+    branch_id: uuid.UUID | None = None,
+    day: date | None = None,
+) -> list[MethodTotalOut]:
+    """Posted customer payments and refunds per payment method, of a drawer or of a branch day.
+    Older payments without a method go together."""
+    if session_id is not None:
+        conditions = [CustomerPayment.drawer_session_id == session_id]
+        returned = [CustomerRefund.drawer_session_id == session_id]
+    else:
+        conditions = [CustomerPayment.branch_id == branch_id, CustomerPayment.payment_date == day]
+        returned = [CustomerRefund.branch_id == branch_id, CustomerRefund.refund_date == day]
     rows = db.execute(
         select(
             CustomerPayment.payment_mode_id,
@@ -105,10 +118,26 @@ def method_totals(db: Session, *conditions: Any) -> list[MethodTotalOut]:
         .group_by(CustomerPayment.payment_mode_id, PaymentMode.name, PaymentMode.sort_order)
         .order_by(PaymentMode.sort_order.nulls_last())
     ).all()
-    return [
+    out = [
         MethodTotalOut(payment_mode_id=mode, name=name, count=count, amount=amount, charge=charge)
         for mode, name, count, amount, charge in rows
     ]
+    refunds = db.execute(
+        select(CustomerRefund.payment_mode_id, PaymentMode.name, func.sum(CustomerRefund.amount))
+        .join(PaymentMode, PaymentMode.id == CustomerRefund.payment_mode_id)
+        .where(CustomerRefund.status == "posted", *returned)
+        .group_by(CustomerRefund.payment_mode_id, PaymentMode.name, PaymentMode.sort_order)
+        .order_by(PaymentMode.sort_order)
+    ).all()
+    for mode, name, amount in refunds:
+        row = next((m for m in out if m.payment_mode_id == mode), None)
+        if row is None:
+            row = MethodTotalOut(
+                payment_mode_id=mode, name=name, count=0, amount=Decimal("0"), charge=Decimal("0")
+            )
+            out.append(row)
+        row.refunded = amount
+    return out
 
 
 def _flows(db: Session, session: DrawerSession) -> list[DrawerFlowOut]:
@@ -187,7 +216,7 @@ def session_out(
         is_day_over=is_open and shop_day(db) > session.business_date,
         flows=_flows(db, session) if details and manager else None,
         methods=(
-            method_totals(db, CustomerPayment.drawer_session_id == session.id)
+            method_totals(db, session_id=session.id)
             if details and (manager or not is_open)
             else None
         ),

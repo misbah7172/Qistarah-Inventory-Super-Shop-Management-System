@@ -73,6 +73,7 @@ class SystemSettingOut(BaseModel):
     invoice_prefix: str = "QST-INV"
     customer_payment_prefix: str = "QST-RCPT"
     sales_return_prefix: str = "QST-SRET"
+    customer_refund_prefix: str = "QST-RFND"
     default_label_size: str
     currency_code: str
     currency_symbol: str
@@ -105,6 +106,7 @@ class SystemSettingOut(BaseModel):
     default_cash_over_short_account_id: uuid.UUID | None = None
     # Read-only here: PUT /settings/shop-day changes it (Super Admin).
     shop_day_ends_at: time = time(6)
+    return_days: int | None = 7
     # Warn about batches that expire within this many days.
     near_expiry_days: int = 30
     # Read-only here: PUT /settings/negative-stock changes it.
@@ -140,6 +142,14 @@ class ShopDayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     shop_day_ends_at: Annotated[time, AfterValidator(_shop_day_end)]
+
+
+class ReturnDaysRequest(BaseModel):
+    """Days after the sale in which goods come back; null = no limit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    return_days: Annotated[int, Field(ge=0, le=3650, strict=True)] | None
 
 
 class ItemNegativeStockRequest(BaseModel):

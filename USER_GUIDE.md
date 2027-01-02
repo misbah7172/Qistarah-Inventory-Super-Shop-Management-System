@@ -764,16 +764,81 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 
 **Selling at the counter (`Sales → Quick Sale`):**
 
-1. Scan or choose the products. The price comes from the Price List. Only a role with *Override selling price* can type another price.
+1. Scan or choose the products. The buttons above the products show one category. The price comes from the Price List. Only a role with *Override selling price* can type another price.
 2. **Discount:** enter it next to a product, or under *Discount on the bill*. Click **%** to change to ৳ and back. The discount on the bill is shared over all products, so a product that comes back is refunded at the price that was really paid.
+   - **Offers** come by themselves. The name of the offer and the saving are shown at the product and on the receipt. "1 more free" means the customer can take another piece at no cost. "Offer only" means no other discount is possible on this product.
 3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
 4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
+5. **Print receipt** prints on 80 mm paper. Tick *Print every receipt by itself on this computer* to skip this click. **Last receipt** at the top of the page shows the last bill again, until you leave the page; its paper says COPY.
 
-**When a manager must approve:** a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
+**Keys at the counter.** The cursor waits in the search box, so you can scan at any time.
+
+| Key | What it does |
+|---|---|
+| F2 or Esc | Back to the search box |
+| F3 | Customer |
+| F4 | Put the bill on hold |
+| F6 | Bills on hold |
+| F7 | Type the quantity of the chosen product |
+| F8 | Payment |
+| F9 | Customer pays exact cash |
+| Ctrl + Enter | Complete sale |
+| Up, Down | Choose a product on the bill (search box empty) |
+| + and - of the number block | One more, one less |
+| Delete | Remove the chosen product |
+
+**Customer:** type the name or a part of the phone number and choose. For a new customer click the button beside the box and enter name and phone number. A number that is already known is not added twice. Without a customer the bill is for a walk-in customer.
+
+**Bill on hold:** when a customer forgot something, click **Hold bill**, write a short note if you like (for example "red bag"), and serve the next customer. The bill gets a number. **On hold** shows all waiting bills of the branch; **Take back** brings one to your screen. Any cashier of the branch can take it, but only one. Remove a bill when the customer does not come back.
+
+- A bill on hold keeps no goods back and no price. Both are checked again when you take it back.
+- Finish or hold the bill on your screen before you take another one back.
+- Day Close reminds the manager when bills are still on hold.
+
+**Goods come back, or the customer wants something else:** click **Return / exchange** at the top of Quick Sale.
+
+1. Find the bill: type the last digits of its number, or the name or phone of the customer. Only bills of your own branch are found.
+2. Choose how many of each product come back and their condition. Only *Good, can be sold again* goes back into the stock. Enter a reason and click **Continue**.
+3. **Return:** choose how the money goes back: cash, bKash or another method, or *Keep as credit* for a customer with a name. **Split the amount** uses several ways.
+4. **Exchange:** scan the new products instead. Only the difference is paid or given back.
+5. Click **Ask for approval**. A manager must approve every return. Then finish and print the paper.
+
+- The customer gets the price that was really paid, after all discounts.
+- **Goods of an offer:** the goods that the customer keeps must still earn the offer. With "buy 1, get 1 free", one of two cups gives nothing back, because the other cup alone costs its full price. Both cups give all the money back. To swap one cup, take both back and scan two new ones.
+- If the old bill is not fully paid, the goods first lower what is still owed. Only the rest is given back.
+- Goods can come back for 7 days after the sale. After that only the owner or the Super Admin can approve. The number of days is under `Users & Settings → System & Scale → Returns`; leave it empty for no limit.
+- If you send money back with bKash or a similar method and pay a fee for it, enter the fee as an expense.
+
+**Credit of a customer:** choose the customer at the counter and tick *Use the credit of this customer*. Credit can be used only in the branch where the goods came back. The office can pay it out under `Sales → Sales Returns` with **Give money back**. *Undo* beside a refund is only for a refund that did not really happen.
+
+**Cancel a whole bill:** only on the same shop day, and a manager must approve. Click **Return / exchange**, choose the bill, then **Cancel the whole bill**. All goods go back into the stock, and the page shows what to give back and how: always the way it was paid. The bill stays in the books as cancelled. On a later day, or when a part came back already, take the goods back instead.
+
+**When a manager must approve:** a return, a cancelled bill, a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
 
 **The customer pays later:** first choose the customer by name, then tick *The customer pays the rest later* and enter what is paid now (or nothing). A walk-in customer cannot pay later. The credit limit of the customer still counts. Receive the rest later under `Sales → Customer Payments`.
 
 **Minimum price:** a discount below the minimum price of a product is refused, also with an approval. Only the Super Admin can allow it, with a reason.
+
+**Offers (`Sales → Offers`):** the owner and the Super Admin make them; cashiers and managers can see them.
+
+1. Click **New offer** and enter the name as it should stand on the receipt.
+2. Choose the kind:
+   - *Percentage off*: for example 10% off all cups.
+   - *Buy some, get some free*: for example buy 1, get 1 free. It counts pieces of the same product, and the cheapest pieces are free.
+   - *More pieces, more discount*: for example 5% from 6 pieces and 10% from 12. The percentage counts for all pieces.
+   - *Special price*: the price of one piece. A carton counts as its pieces. Goods that cost less already keep their price.
+3. Choose the products, the categories (with everything below them) or every product. "Every product" leaves out services.
+4. Choose the first and last day, and the branches. Without a last day the offer runs until you stop it.
+5. If products go below their minimum price, the page lists them. Tick the box to allow it. Otherwise the offer cannot be saved.
+
+- A product gets only one offer: the one that saves the customer the most.
+- No other discount is possible on goods of an offer, unless you allow it in the offer. Then the usual limits count, and the minimum price holds.
+- Customers with their own price group (wholesale, dealer) get an offer only when you tick it.
+- A price typed by hand gets no offer.
+- If you raise a minimum price later and the offer would go below it, the offer leaves that product out until you open the offer and allow it.
+- **Change** and **Stop** count from the next bill. Old bills stay as they are, and a return uses the offer as it was at the sale.
+- The list shows how many bills used each offer and how much customers saved.
+- Offers work at the counter only, not for Sales Invoices, Quotations or branches without counters.
 
 **End of the day (`Sales → Day Close`, manager and owner):**
 

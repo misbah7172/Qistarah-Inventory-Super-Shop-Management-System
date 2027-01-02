@@ -10,6 +10,7 @@ from app.models.auth import User
 from app.schemas.settings import (
     AuditLogOut,
     NegativeStockSettingRequest,
+    ReturnDaysRequest,
     ShopDayRequest,
     SystemSettingOut,
     SystemSettingUpdateRequest,
@@ -20,6 +21,7 @@ from app.services.settings_service import (
     get_system_settings,
     list_audit_logs,
     remove_allowed_unit,
+    set_return_days,
     set_shop_day_end,
     update_system_settings,
 )
@@ -74,6 +76,18 @@ def set_shop_day_endpoint(
     """The time the shop day ends; sales before it count for the day before."""
     return SystemSettingOut.model_validate(
         set_shop_day_end(db, payload.shop_day_ends_at, actor=current_user)
+    )
+
+
+@router.put("/return-days", response_model=SystemSettingOut)
+def set_return_days_endpoint(
+    payload: ReturnDaysRequest,
+    current_user: User = Depends(require_permission("settings:manage")),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> SystemSettingOut:
+    """Until how many days after the sale goods may come back."""
+    return SystemSettingOut.model_validate(
+        set_return_days(db, payload.return_days, actor_id=current_user.id)
     )
 
 

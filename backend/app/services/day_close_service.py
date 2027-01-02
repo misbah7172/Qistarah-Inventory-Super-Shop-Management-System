@@ -20,7 +20,6 @@ from app.domain.pricing import business_today
 from app.models.accounting import JournalEntry, JournalLine
 from app.models.auth import User
 from app.models.cash import BranchDayClosing, Counter, DrawerSession
-from app.models.sales import CustomerPayment
 from app.schemas.cash import DayCloseRequest, DayClosingOut, DayPreviewOut
 from app.services.accounting_service import lock_accounts, quantize_money
 from app.services.audit_service import record_audit
@@ -157,9 +156,7 @@ def preview_day(db: Session, day: date, *, actor: User, scope: BranchScope) -> D
         business_date=day,
         closing=_closing_out(row, codes, last_closed_day(db, branch_id)) if row else None,
         sessions=list_sessions(db, actor=actor, scope=scope, date_from=day, date_to=day),
-        methods=method_totals(
-            db, CustomerPayment.branch_id == branch_id, CustomerPayment.payment_date == day
-        ),
+        methods=method_totals(db, branch_id=branch_id, day=day),
         safe=safe,
         safe_expected=_safe_balance(db, branch_id, safe.account_id, day) if safe else None,
         blockers=blockers,
@@ -210,9 +207,7 @@ def close_day(
             "Write a note about the cash difference before you close the day",
             code="note_required",
         )
-    methods = method_totals(
-        db, CustomerPayment.branch_id == branch_id, CustomerPayment.payment_date == day
-    )
+    methods = method_totals(db, branch_id=branch_id, day=day)
     row = _find(db, branch_id, day)
     again = row is not None
     if row is None:

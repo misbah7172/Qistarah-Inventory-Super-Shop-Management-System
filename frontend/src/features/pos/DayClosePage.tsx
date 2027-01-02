@@ -35,6 +35,7 @@ import {
   useCashPost,
   useCurrentDrawer,
 } from "@/features/pos/cashApi";
+import { useHeldBills } from "@/features/pos/HeldBills";
 import { connected, shopTime } from "@/features/stock-counts/countApi";
 import { apiRequest } from "@/lib/api";
 import { resolveWriteBranch } from "@/lib/branch";
@@ -198,6 +199,7 @@ export function DayClosePage() {
   const { symbol } = useCurrency();
   const allowed = hasPermission(DAY_CLOSE);
   const writeBranch = resolveWriteBranch(defaultBranchId);
+  const bills = useHeldBills({ enabled: allowed });
   const shopDay = useCurrentDrawer().data?.shop_day;
   const [chosen, setChosen] = useState("");
   const [counting, setCounting] = useState<DrawerSession | null>(null);
@@ -220,6 +222,7 @@ export function DayClosePage() {
   if (!allowed) {
     return <Alert variant="destructive">Your role cannot close the day.</Alert>;
   }
+  const waitingBills = bills.list.data?.length ?? 0;
   const preview = previewQuery.data;
   const closing = preview?.closing;
   const isClosed = closing?.status === "closed";
@@ -296,6 +299,15 @@ export function DayClosePage() {
                     <Alert variant="warning">
                       The safe is below zero in the accounts. Some cash was never entered, or was
                       entered in the wrong account. Ask your accountant to check it.
+                    </Alert>
+                  )}
+                  {waitingBills > 0 && (
+                    <Alert variant="warning">
+                      {waitingBills} bill(s) are still on hold.{" "}
+                      <Link to="/quick-sale" className="underline">
+                        Finish or remove them
+                      </Link>{" "}
+                      in Quick Sale.
                     </Alert>
                   )}
                   {preview.blockers.length > 0 && (
