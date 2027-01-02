@@ -141,7 +141,12 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/customers", label: "Customers", icon: UserCheck, permissions: ["sales:read"] },
       { to: "/prices", label: "Price List", icon: Tags, permissions: ["items:read"] },
-      { to: "/quick-sale", label: "Quick Sale", icon: ShoppingBag, permissions: ["sales:post"] },
+      {
+        to: "/quick-sale",
+        label: "Quick Sale",
+        icon: ShoppingBag,
+        permissions: ["pos:sell", "sales:post"],
+      },
       {
         to: "/cash-drawer",
         label: "Cash Drawer",

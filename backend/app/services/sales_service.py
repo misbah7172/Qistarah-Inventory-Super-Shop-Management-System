@@ -256,7 +256,7 @@ def _default_prices(
     db: Session,
     raw_lines: Sequence[SalesLineInput],
     *,
-    customer_id: uuid.UUID,
+    customer_id: uuid.UUID | None,
     branch_id: uuid.UUID,
     on_date: date | None,
 ) -> DefaultPrices:
@@ -923,6 +923,7 @@ def _to_invoice_summary(
         status=inv.status,
         subtotal=inv.subtotal,
         discount_total=inv.discount_total,
+        bill_discount_total=inv.bill_discount_total,
         total=inv.total,
         amount_paid=inv.amount_paid,
         amount_credited=inv.amount_credited,
@@ -992,6 +993,7 @@ def get_sales_invoice_detail(
                 unit_price=ln.unit_price,
                 discount_percent=ln.discount_percent,
                 discount_amount=ln.discount_amount,
+                bill_discount_amount=ln.bill_discount_amount,
                 line_subtotal=ln.line_subtotal,
                 line_total=ln.line_total,
                 entry=price_out(ln),
@@ -1094,12 +1096,12 @@ def list_sales_invoices(
     return out
 
 
-def _build_invoice_lines(
+def build_invoice_lines(
     db: Session,
     raw_lines: list[InvoiceLineInput],
     kept: KeptUnits | None = None,
     *,
-    customer_id: uuid.UUID,
+    customer_id: uuid.UUID | None,
     branch_id: uuid.UUID,
     on_date: date | None,
 ) -> tuple[list[SalesInvoiceLine], Decimal, Decimal, Decimal]:
@@ -1185,8 +1187,10 @@ def _post_sales_invoice_locked(
     detailed_exposure: bool = True,
     override: MinPriceOverride = NO_OVERRIDE,
     also_lock: Iterable[uuid.UUID | None] = (),
+    paid_now: Decimal = Decimal("0"),
 ) -> None:
-    """Post a locked draft invoice. ``detailed_exposure`` (group users) puts the customer's
+    """Post a locked draft invoice. ``paid_now``: paid in the same transaction, so it is no
+    credit. ``detailed_exposure`` (group users) puts the customer's
     company-wide AR exposure in the credit-limit error; branch users only see the limit,
     because the exposure includes other branches' invoices."""
     if inv.status != SalesInvoiceStatus.DRAFT.value:
@@ -1210,17 +1214,18 @@ def _post_sales_invoice_locked(
     enforce_minimum(db, inv, actor_id=actor_id, actor_role=actor_role, override=override)
 
     # Credit limit check (4.a): exposure is the customer's company-wide open AR.
-    if customer.credit_limit is not None and inv.total > Decimal("0"):
-        projected_ar = _customer_open_ar_balance(db, customer.id) + inv.total
+    on_credit = inv.total - paid_now
+    if customer.credit_limit is not None and on_credit > Decimal("0"):
+        projected_ar = _customer_open_ar_balance(db, customer.id) + on_credit
         if projected_ar > customer.credit_limit:
             if not allow_credit_limit_override:
                 if detailed_exposure:
                     raise ConflictError(
-                        f"Posting invoice ({inv.total}) pushes '{customer.name}' AR balance to "
+                        f"Posting invoice ({on_credit}) pushes '{customer.name}' AR balance to "
                         f"{projected_ar}, exceeding credit limit {customer.credit_limit}."
                     )
                 raise ConflictError(
-                    f"Posting invoice ({inv.total}) would exceed the credit limit "
+                    f"Posting invoice ({on_credit}) would exceed the credit limit "
                     f"{customer.credit_limit} of '{customer.name}' (company-wide exposure)."
                 )
             if actor_role is not None and not has_permission(
@@ -1520,11 +1525,14 @@ def create_sales_invoice(
     commit: bool = True,
     flag_low_prices: bool = False,
     also_lock: Iterable[uuid.UUID | None] = (),
+    at_counter: bool = False,
+    paid_now: Decimal = Decimal("0"),
 ) -> SalesInvoiceDetailOut:
     """Create (and optionally post) a sales invoice on the active write branch; its stock
     location must be in that branch. ``flag_low_prices`` (recurring runs, nobody is there to
     answer) keeps a draft below the minimum price and marks it; posting still refuses it.
-    ``also_lock``: accounts of the payment that follows in the same transaction."""
+    ``also_lock``: accounts of the payment that follows in the same transaction.
+    ``at_counter``: a POS checkout, which has checked ``pos:sell``, discounts and approvals."""
     branch_id = scope.require_write_branch()
     req_hash = hash_request_payload(
         {"branch_id": str(branch_id), **payload.model_dump(mode="json")}
@@ -1535,8 +1543,8 @@ def create_sales_invoice(
     if cached is not None:
         return SalesInvoiceDetailOut.model_validate(cached)
 
-    if payload.post_immediately and actor_role is not None and not has_permission(
-        actor_role, "sales:post"
+    if payload.post_immediately and not at_counter and actor_role is not None and (
+        not has_permission(actor_role, "sales:post")
     ):
         raise ForbiddenError("Posting sales invoices requires sales:post permission")
 
@@ -1545,7 +1553,7 @@ def create_sales_invoice(
     inv_date = payload.invoice_date or business_today()
     due_date = payload.due_date or (inv_date + timedelta(days=customer.payment_terms_days or 30))
 
-    lines, subtotal, disc_total, total = _build_invoice_lines(
+    lines, subtotal, disc_total, total = build_invoice_lines(
         db,
         payload.lines,
         customer_id=customer.id,
@@ -1584,6 +1592,7 @@ def create_sales_invoice(
             detailed_exposure=scope.is_group,
             override=_override(payload),
             also_lock=also_lock,
+            paid_now=paid_now,
         )
     else:
         enforce_minimum(
@@ -1863,7 +1872,7 @@ def update_draft_sales_invoice(
         old_lines = list(inv.lines)
         inv.lines.clear()
         db.flush()
-        new_lines, sub, disc, tot = _build_invoice_lines(
+        new_lines, sub, disc, tot = build_invoice_lines(
             db,
             payload.lines,
             kept_units(old_lines),

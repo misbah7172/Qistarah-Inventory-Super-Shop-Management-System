@@ -54,8 +54,8 @@ from app.services.settings_service import get_system_settings
 CASH_ON_HAND_CODE = "1000"
 
 
-def _walk_in_customer(db: Session) -> Recipient:
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_walk_in_customer'))"))
+def walk_in_customer(db: Session) -> Recipient:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarahwalk_in_customer'))"))
     cust = db.scalar(
         select(Recipient)
         .where(
@@ -122,7 +122,7 @@ def create_quick_sale(
     bootstrap_accounting_defaults(db)  # may commit, so before the locks
     session = _own_drawer(db, payload, branch_id=branch_id, actor_id=actor_id)
     sale_date = session.business_date if session is not None else payload.sale_date
-    customer_id = payload.customer_id or _walk_in_customer(db).id
+    customer_id = payload.customer_id or walk_in_customer(db).id
     deposit_id = payload.deposit_account_id
     pay_with: list[uuid.UUID | None] = []
     if payload.payment_mode_id is not None:

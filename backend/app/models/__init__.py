@@ -47,6 +47,7 @@ from app.models.payables import (
     VendorPayment,
     VendorPaymentAllocation,
 )
+from app.models.pos import PosApproval
 from app.models.price import ItemPrice, PriceTier
 from app.models.purchasing import (
     PurchaseOrder,
@@ -90,6 +91,7 @@ from app.models.transfer import (
 from app.models.vendor_advances import VendorAdvance, VendorAdvanceApplication
 
 __all__ = [
+    "PosApproval",
     "BranchDayClosing",
     "Counter",
     "DrawerSession",

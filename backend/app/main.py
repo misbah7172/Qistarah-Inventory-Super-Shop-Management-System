@@ -37,6 +37,7 @@ from app.api.manufacturing import router as manufacturing_router
 from app.api.movements import router as movements_router
 from app.api.opening_import import router as opening_import_router
 from app.api.payables import router as payables_router
+from app.api.pos import router as pos_router
 from app.api.prices import router as prices_router
 from app.api.prices import tiers_router as price_tiers_router
 from app.api.purchase_orders import router as purchase_orders_router
@@ -164,6 +165,7 @@ def create_app() -> FastAPI:
     app.include_router(payment_modes_router, prefix="/api")
     app.include_router(drawers_router, prefix="/api")
     app.include_router(branch_days_router, prefix="/api")
+    app.include_router(pos_router, prefix="/api")
     return app
 
 

@@ -373,7 +373,8 @@ export function RolesPage() {
                 onChange={(e) => set("max_discount_amount", e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Discount limits are stored now and enforced at the POS in a later release.
+                At the counter. Empty means no limit. A discount above the limit needs the approval of a
+                manager or the owner.
               </p>
             </div>
             <div className="flex flex-col justify-end gap-2 text-sm">

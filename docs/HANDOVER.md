@@ -263,12 +263,20 @@ Last updated: 2026-12-30.
   - Migration `a9d4e7b2c581` (phase 41). Rules: CLAUDE.md, "Cash drawers". How to use it: USER_GUIDE 11k.
   - Differences from the ROADMAP: one row in `payment_modes` per method for all branches; no device binding and no numbers per counter yet; drawer accounts are normal `cash_bank` accounts linked by `counters`; a unique index on the payment replaces the table `mfs_transaction_refs`.
   - Known limits:
-    - Cashiers can open and close a drawer but not sell yet: Quick Sale needs `sales:post` until step 3b brings `pos:sell`.
     - Only the owner, or somebody with `accounting:write`, chooses the safe.
     - A cashier can move more out of the safe than the accounts have; Day Close warns.
     - Documents without cash still use `date.today()` in several places (returns, purchasing, bills, shipments, recurring, fixed assets, reports). It is the date of the server, not the shop day.
   - Tests: `test_cash_drawers.py`, `test_cash_guard.py`, `test_payment_modes.py`, `test_shop_day.py`, `test_concurrent_cash.py`, `test_cash_migration.py`.
-- Alembic head `a9d4e7b2c581` (phase 41, cash drawers; previous `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Phase 3 step 3b (checkout) is built** on branch `phase-3/checkout`. Checked in the browser on 2027-01-02: cash, split payment with bKash, discounts on a product and on the bill, approval by manager and owner, due bill, lost connection, price changed while the bill is open, minimum price, 390 / 820 / 1300 px.
+  - Migration `b3f7a1c9e264` (phase 42): `pos_approvals`, `bill_discount_*` columns, grants `pos:sell` (cashier, branch manager) and `pos:approve` (branch manager, owner, super admin), discount limits 5% / 15% where a system role had none. The downgrade refuses while approvals or bill discounts exist, unless `alembic -x drop_approvals=yes`. Rules: CLAUDE.md, "Checkout". How to use it: USER_GUIDE 11k.
+  - Differences from the ROADMAP: an approval is a row in `pos_approvals`, not a token; the refusal is 409 `approval_required`; the biggest lines take the rounding rest; minimum price is never part of an approval.
+  - Known limits:
+    - Discount limits count at the counter only. Who holds `sales:post` can still give any discount on the Sales Invoices page.
+    - Cheques and customer advances as payment are not built.
+    - A cashier can create a customer, also with a credit limit; a due bill still needs the manager.
+  - **Important, older: fiscal years.** The system creates only the fiscal year of its first start. From the next 1 January every sale and posting is refused ("No accounting period exists ...") until somebody adds the year under Accounting → Fiscal Periods. The dev database has FY 2026 only. Recommended: create the next year automatically, or warn in December.
+  - Tests: `test_pos_checkout.py`, `test_pos_migration.py`.
+- Alembic head `b3f7a1c9e264` (phase 42, checkout; previous `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -294,13 +302,16 @@ Last updated: 2026-12-30.
   - The cashier counts first and sees the difference afterwards.
   - All cash of a drawer goes to the safe at closing; change money comes from the safe.
   - The shop pays the charges of bKash, Nagad, Rocket and cards.
+  - Discount limits: cashier 5%, manager 15%, per product and for the whole bill; above that the owner.
+  - A manager approves with their own username and password on the screen of the cashier, for one bill.
+  - Due sales only for a named customer and with an approval. Cashiers give discounts but never change a price.
   - Sales after midnight count for the day the shop opened; only the Super Admin changes when the day ends (default 06:00).
 - D4 Out-of-scope modules are hidden, code kept.
 - D5 VAT is captured only, no filing.
 
 ## Next step
 
-**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor), 3c counter screen, hold and recall, 80 mm receipt, 3e returns and exchange, 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
+**Phase 3 — POS counter**, in steps: 3a cash drawers and day close (built), 3b checkout (`pos:sell`, split payments, discount limits, approval by a supervisor; built), 3c counter screen, hold and recall, 80 mm receipt, 3e returns and exchange, 3d offers, 3f prints, cash book, dashboard and Bangla. Phases 0 to 2 are merged into `main`.
 
 From Phase 1:
 

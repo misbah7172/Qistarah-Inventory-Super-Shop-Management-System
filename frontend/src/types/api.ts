@@ -2098,7 +2098,9 @@ export interface SalesInvoiceLineOut {
   quantity_returnable: string;
   unit_price: string;
   discount_percent: string;
+  /** All discounts of the line, with its part of the discount on the bill. */
   discount_amount: string;
+  bill_discount_amount: string;
   line_subtotal: string;
   line_total: string;
   entry: UnitEntry | null;
@@ -2135,6 +2137,8 @@ export interface SalesInvoiceSummary {
   status: SalesInvoiceStatus;
   subtotal: string;
   discount_total: string;
+  /** Part of `discount_total` that was given on the whole bill. */
+  bill_discount_total: string;
   total: string;
   amount_paid: string;
   amount_credited: string;
@@ -2706,6 +2710,31 @@ export interface QuickSaleOut {
   payment: CustomerPaymentOut;
   amount_tendered: string | null;
   change_due: string;
+}
+
+// ── Checkout at a counter ────────────────────────────────────────────────────
+export interface PricedCart {
+  subtotal: string;
+  line_discount: string;
+  bill_discount: string;
+  to_pay: string;
+  needs_approval: { kind: "discount" | "due"; message: string }[];
+}
+
+export interface PosApproval {
+  id: string;
+  approved_by_name: string;
+  expires_at: string;
+}
+
+export interface CheckoutOut {
+  invoice: SalesInvoiceDetail;
+  payments: CustomerPaymentOut[];
+  to_pay: string;
+  due_amount: string;
+  cash_tendered: string | null;
+  change_due: string;
+  approved_by_name: string | null;
 }
 
 // ── Document attachments (invoice images / PDFs) ─────────────────────────────

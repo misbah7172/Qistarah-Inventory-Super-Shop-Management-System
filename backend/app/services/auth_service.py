@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.exceptions import (
     AppError,
     ConflictError,
+    ForbiddenError,
     NotFoundError,
     UnauthorizedError,
     ValidationDomainError,
@@ -268,20 +269,17 @@ def _reject_login(
     raise UnauthorizedError("Invalid credentials or inactive account")
 
 
-def authenticate_user(
+def check_credentials(
     db: Session,
     *,
     identifier: str,
     password: str,
     ip_address: str,
     user_agent: str | None,
-) -> tuple[User, str, str, int]:
-    """Authenticate credentials with rate limiting and return user + tokens + ttl.
-
-    When the single-active-session rule applies (system setting or the user's role) the user's
-    other sessions are revoked; the user row lock makes simultaneous logins take turns, so only
-    the last one survives.
-    """
+) -> tuple[User, uuid.UUID]:
+    """The active user with this password, locked, and the id of the counted attempt (pass it to
+    ``_attempt_succeeded``). Used by the login and by approvals at the counter, which share the
+    limits on wrong passwords. Commits."""
     normalized = identifier.strip().lower()
     found = _find_login_user(db, normalized)
     found_id = found.id if found is not None else None
@@ -324,6 +322,54 @@ def authenticate_user(
         reject("wrong_password")
     if not user.is_active:
         reject("inactive")
+    return user, attempt_id
+
+
+def verify_approver(
+    db: Session,
+    *,
+    identifier: str,
+    password: str,
+    ip_address: str,
+    user_agent: str | None,
+) -> User:
+    """Check the password of a second person on the screen of somebody else. Opens no session.
+
+    A wrong password is a 403, not a 401: the browser signs a person out after a 401."""
+    try:
+        user, attempt_id = check_credentials(
+            db, identifier=identifier, password=password, ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    except UnauthorizedError as exc:
+        raise ForbiddenError(
+            "The username or password is wrong", code="approver_credentials"
+        ) from exc
+    if user.must_change_password:
+        raise ForbiddenError(
+            "This person must sign in and choose an own password first", code="approver_refused"
+        )
+    _attempt_succeeded(db, attempt_id)
+    return user
+
+
+def authenticate_user(
+    db: Session,
+    *,
+    identifier: str,
+    password: str,
+    ip_address: str,
+    user_agent: str | None,
+) -> tuple[User, str, str, int]:
+    """Authenticate credentials with rate limiting and return user + tokens + ttl.
+
+    When the single-active-session rule applies (system setting or the user's role) the user's
+    other sessions are revoked; the user row lock makes simultaneous logins take turns, so only
+    the last one survives.
+    """
+    user, attempt_id = check_credentials(
+        db, identifier=identifier, password=password, ip_address=ip_address, user_agent=user_agent
+    )
 
     settings = get_settings()
     ttl_seconds = settings.session_ttl_hours * 3600

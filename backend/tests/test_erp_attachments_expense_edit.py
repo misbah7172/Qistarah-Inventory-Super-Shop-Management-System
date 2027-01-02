@@ -15,8 +15,7 @@ from app.core.config import get_settings
 from app.domain.enums import RecipientType, UserRole
 from app.main import app
 from app.models.accounting import Account, JournalEntry
-from app.services.accounting_service import bootstrap_accounting_defaults
-from tests.conftest import login_client, make_user
+from tests.conftest import login_client, make_user, older_fiscal_years
 
 D = Decimal
 
@@ -69,7 +68,7 @@ def test_edit_posted_expense_in_place_or_reverse_and_replace(
     _ = client
     make_user(db_session, username="exp_admin", role=UserRole.ADMIN)
     make_user(db_session, username="exp_mgr", role=UserRole.INVENTORY_MANAGER)
-    bootstrap_accounting_defaults(db_session)
+    older_fiscal_years(db_session)
     db_session.commit()
     admin, mgr = _client("exp_admin"), _client("exp_mgr")
     bank_before = _balance(db_session, "1010")
@@ -135,7 +134,7 @@ def test_attachments_webp_folders_permissions_and_follow_edits(
     make_user(db_session, username="att_admin", role=UserRole.ADMIN)
     make_user(db_session, username="att_viewer", role=UserRole.VIEWER)
     make_user(db_session, username="att_op", role=UserRole.OPERATOR)
-    bootstrap_accounting_defaults(db_session)
+    older_fiscal_years(db_session)
     db_session.commit()
     admin, viewer, op = _client("att_admin"), _client("att_viewer"), _client("att_op")
 
@@ -210,7 +209,7 @@ def test_vendor_bill_attachment_goes_to_vendor_folder(
 ) -> None:
     _ = client
     make_user(db_session, username="bill_admin", role=UserRole.ADMIN)
-    bootstrap_accounting_defaults(db_session)
+    older_fiscal_years(db_session)
     db_session.commit()
     admin = _client("bill_admin")
     vendor = admin.post(

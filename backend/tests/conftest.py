@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -169,7 +170,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:  # type: ignore[n
                 "TRUNCATE TABLE sales_return_lines, sales_returns, "
                 "customer_payment_allocations, customer_payments, "
                 "branch_day_closings, drawer_sessions, counters, payment_modes, "
-                "sales_invoice_lines, sales_invoices, "
+                "pos_approvals, sales_invoice_lines, sales_invoices, "
                 "quotation_lines, quotations, "
                 "purchase_return_lines, purchase_returns, "
                 "expense_lines, expenses, "
@@ -245,6 +246,19 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
             yield tc
     finally:
         app.dependency_overrides.clear()
+
+
+def older_fiscal_years(db: Session) -> None:
+    """The system starts with the fiscal year of today only. For tests with dates since 2026."""
+    from app.services.accounting_service import (
+        _create_fiscal_year_periods,
+        bootstrap_accounting_defaults,
+    )
+
+    bootstrap_accounting_defaults(db)
+    for year in range(2026, date.today().year):
+        _create_fiscal_year_periods(db, start_year=year, start_month=1, name=None)
+    db.commit()
 
 
 def make_user(

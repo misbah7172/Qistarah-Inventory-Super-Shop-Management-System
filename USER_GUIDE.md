@@ -26,7 +26,7 @@ This guide explains how to use every part of the platform in simple, everyday la
 > - **Super Admin** (was *Admin*): every permission, including reopening accounting periods and managing roles.
 > - **Owner / Admin:** everything except the super-admin-only controls.
 > - **Branch Manager** (was *Inventory Manager*): items, orders, receiving, transfers, sales and reports for their branches.
-> - **Cashier** (was *Operator*): sales, scanning, receiving and transfers. Cannot add or change product barcodes.
+> - **Cashier** (was *Operator*): selling at the counter, scanning, receiving and transfers. Cannot add or change product barcodes.
 > - **Warehouse Keeper:** receiving, transfers, stock counts and adjustment requests.
 > - **Accountant:** accounting, payables, banking, fixed assets, recurring templates and reports.
 > - **Viewer:** read-only.
@@ -630,10 +630,9 @@ Bank feeds / online banking import and sales tax are **not** part of this phase 
 ---
 
 ### 11e. Quick Sale & Financial Reports (Phase 6)
-1. **Quick Sale (`Quick Sale`, Admin):** a counter checkout for walk-in or known customers.
+1. **Quick Sale (`Quick Sale`):** a counter checkout for walk-in or known customers. In a branch with counters it works as described in 11k, "Selling at the counter". The points below are for branches without counters; there the right *Post sales invoices* is needed.
    - Scan a barcode / type a SKU or name and press **Enter**, or tap an item tile. Pieces and cartons of the same item are separate lines. Items sold by weight can have a quantity below 1. Adjust quantity with **`+/-`** and edit the price if needed. The price comes from the Price List for the customer's price group; if it is empty, type one. Serialized items need one serial number per unit.
    - Choose the customer (default **Walk-in Customer**, created automatically), warehouse, payment method and the account the money goes to (default `1000 Cash on Hand` for cash, otherwise the default bank). Enter the amount tendered to see the change due. For weighed goods the total is rounded to 2 decimals for this. While a sale is being saved the cart is locked; scan the next item when it is done.
-   - In a branch with counters you need an open cash drawer (see 11k). You choose a payment method, and the system chooses the account.
    - **Complete sale** creates a **paid** sales invoice and a customer receipt in one step — both succeed or neither does — deducts stock at warehouse average cost, posts revenue, COGS and the deposit, then shows a printable 80 mm receipt. Corrections use the normal Sales Returns / payment reversal screens.
    - Part payments are not allowed here; use a regular Sales Invoice for credit sales.
 2. **Financial Reports (`Financial Reports`):** computed live from posted journals; each report has **CSV** and **Print**.
@@ -736,7 +735,7 @@ Only the **Super Admin** (or a role holding *Manage roles*) sees this page.
 - The list shows every role, its code, data scope, number of permissions and number of users. **System** roles are built in: they can be edited but not deleted. The **Super Admin** role is read-only apart from its name, description and discount limits: it always holds every permission.
 - **New Role / Edit:** give a code (lower-case letters, digits and `_`, fixed once saved), a name, an optional Bangla name and description, the **data scope** and the permissions. The permission matrix is grouped by module; the module checkbox ticks or clears the whole module. Permissions marked **Sensitive** (posting, approvals, overrides, cost prices, user and role management...) deserve extra care. Permissions marked **Needs costs** (vendor bills and payments, purchase returns, recurring templates, PO advances) show supplier prices and require *View cost prices and margins* on the same role: if one is ticked without it, a red message explains why Save is disabled and an **Add costs:read** button fixes it.
 - **Data scope:** *Assigned branches* (default) lets users switch between the branches assigned to them; *Default branch only* locks users to their default branch; *All branches* is only allowed for roles that hold *Work across all branches*.
-- **Discount limits** (max line %, max invoice %, max amount) are stored on the role now and will be enforced at the POS in a later release.
+- **Discount limits** count at the counter (see 11k): the highest discount on one product (%), on the whole bill with all its discounts together (%), and the highest amount per bill. Empty means no limit. They start with 5% for Cashier and 15% for Branch Manager; Owner and Super Admin have no limit. A role with *Override discount limit* has no limit either. They do not count on the Sales Invoices page.
 - **Allow only one signed-in device per user:** signing in on a new device signs the user out of the others. It is on for **Cashier** and off for the other roles; a change works from the user's next sign-in. If the same rule is switched on in *Users & Settings*, it applies to everybody whatever the role says.
 - Changes to permissions and data scope apply on the user's next action; no new login is needed.
 - Safety rules: a role that users still hold cannot be deleted or deactivated (reassign them first); at least one active Super Admin must always remain, so the last one cannot be demoted or deactivated; you can only grant permissions you hold yourself, only a Super Admin can make someone a Super Admin, and a user who holds permissions you do not have cannot be edited by you. Every role change and every change of a user's role is written to the audit log.
@@ -759,6 +758,19 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 - **Open drawer:** choose the counter, count the change money from the safe and enter it. One person has one open drawer, and one counter is used by one person.
 - **Move cash to safe / Get change from safe:** use these when the drawer is too full or has no change.
 - **Close drawer:** count all cash in the drawer, by notes and coins or as one total, and put it all in the safe. Only then the page shows if it is short, over or exact. The difference is booked in *6400 Cash Over / Short*.
+
+**Selling at the counter (`Sales → Quick Sale`):**
+
+1. Scan or choose the products. The price comes from the Price List. Only a role with *Override selling price* can type another price.
+2. **Discount:** enter it next to a product, or under *Discount on the bill*. Click **%** to change to ৳ and back. The discount on the bill is shared over all products, so a product that comes back is refunded at the price that was really paid.
+3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
+4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
+
+**When a manager must approve:** a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
+
+**The customer pays later:** first choose the customer by name, then tick *The customer pays the rest later* and enter what is paid now (or nothing). A walk-in customer cannot pay later. The credit limit of the customer still counts. Receive the rest later under `Sales → Customer Payments`.
+
+**Minimum price:** a discount below the minimum price of a product is refused, also with an approval. Only the Super Admin can allow it, with a reason.
 
 **End of the day (`Sales → Day Close`, manager and owner):**
 
