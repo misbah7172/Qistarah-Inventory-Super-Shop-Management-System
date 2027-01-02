@@ -449,7 +449,7 @@ export function AccountingPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Code</TableHead>
@@ -532,7 +532,7 @@ export function AccountingPage() {
         <TabsContent value="journals" className="space-y-4">
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Entry #</TableHead>
@@ -650,7 +650,7 @@ export function AccountingPage() {
                             </TableCell>
                           </TableRow>
                           {isOpen && (
-                            <TableRow className="bg-muted/30">
+                            <TableRow data-detail="" className="bg-muted/30">
                               <TableCell colSpan={8} className="p-3">
                                 <Table>
                                   <TableHeader>

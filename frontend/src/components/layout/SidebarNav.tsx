@@ -5,7 +5,6 @@ import {
   Banknote,
   BookOpen,
   Boxes,
-  Briefcase,
   Building2,
   Calculator,
   CalendarCheck,
@@ -79,7 +78,6 @@ const NAV_GROUPS: NavGroup[] = [
       { to: "/components", label: "Components", icon: Cpu },
       { to: "/modules", label: "Modules", icon: Boxes },
       { to: "/devices", label: "Finished Goods", icon: Smartphone },
-      { to: "/services", label: "Services", icon: Briefcase },
       { to: "/scanner", label: "Barcode Scanner", icon: QrCode },
       {
         to: "/transfers",

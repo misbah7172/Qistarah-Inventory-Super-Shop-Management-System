@@ -3,11 +3,11 @@
 import calendar
 import uuid
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
@@ -439,6 +439,37 @@ def _create_fiscal_year_periods(
     return fy
 
 
+def ensure_fiscal_year_of_today(db: Session) -> None:
+    """Add the fiscal years after the last one until today is covered, so that nobody is stopped
+    on the first day of a new year. Never commits: it may run in the middle of a posting."""
+    today = business_today()
+    last_end = select(func.max(FiscalYear.end_date))
+    last = db.scalar(last_end)
+    if last is None or last >= today:
+        return
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('qistarah_fiscal_year'))"))
+    last = db.scalar(last_end)  # somebody else may have added it meanwhile
+    while last is not None and last < today:
+        start = last + timedelta(days=1)
+        fy = _create_fiscal_year_periods(
+            db, start_year=start.year, start_month=start.month, name=None
+        )
+        record_audit(
+            db,
+            actor_id=None,
+            action="fiscal_year.create",
+            entity_type="fiscal_year",
+            entity_id=str(fy.id),
+            details={
+                "name": fy.name,
+                "start_date": fy.start_date.isoformat(),
+                "end_date": fy.end_date.isoformat(),
+                "automatic": True,
+            },
+        )
+        last = fy.end_date
+
+
 def bootstrap_accounting_defaults(db: Session) -> None:
     """Idempotently seed default QuickBooks-style Chart of Accounts and active Fiscal Year."""
     existing_accounts = {
@@ -852,6 +883,7 @@ def reopen_accounting_period(
 def resolve_open_period_for_date(db: Session, entry_date: date) -> AccountingPeriod:
     """Return the active OPEN AccountingPeriod covering `entry_date`, enforcing period locks."""
     bootstrap_accounting_defaults(db)
+    ensure_fiscal_year_of_today(db)
     return find_open_period(db, entry_date)
 
 

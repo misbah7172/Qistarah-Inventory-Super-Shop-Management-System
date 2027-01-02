@@ -601,7 +601,7 @@ export function ManufacturingPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Batch Code</TableHead>
@@ -690,7 +690,7 @@ export function ManufacturingPage() {
                           </div>
                         </TableCell>
                         <TableCell className="text-xs">{b.performed_by_username}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
+                        <TableCell data-sort={b.created_at} className="text-xs text-muted-foreground">
                           {new Date(b.created_at).toLocaleString()}
                         </TableCell>
                         {canReverseBatch && (

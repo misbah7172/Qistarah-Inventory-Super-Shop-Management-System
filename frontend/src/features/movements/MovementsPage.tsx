@@ -1,5 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -32,9 +32,11 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/features/auth/useAuth";
+import { ReconcileResult } from "@/features/movements/ReconcileResult";
 import { COSTS_PERMISSION } from "@/lib/costs";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
+import { useServerSort } from "@/lib/tableSort";
 import type {
   PaginatedResponse,
   ReconciliationResponse,
@@ -58,6 +60,7 @@ export function MovementsPage() {
   const [movementType, setMovementType] = useState("");
   const [referenceId, setReferenceId] = useState("");
   const [page, setPage] = useState(1);
+  const sort = useServerSort(() => setPage(1));
   // "Where did this batch come from and go to", opened from Expiry Dates.
   const [searchParams, setSearchParams] = useSearchParams();
   const batchId = searchParams.get("batch_id") ?? "";
@@ -68,18 +71,20 @@ export function MovementsPage() {
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   const movementsQuery = useQuery({
-    queryKey: ["movements", { movementType, referenceId, batchId, page }],
+    queryKey: ["movements", { movementType, referenceId, batchId, sort: sort.param, page }],
     queryFn: () => {
       const params = new URLSearchParams();
       if (movementType) params.set("movement_type", movementType);
       if (referenceId.trim()) params.set("reference_id", referenceId.trim());
       if (batchId) params.set("batch_id", batchId);
+      if (sort.param) params.set("sort", sort.param);
       params.set("page", String(page));
       params.set("page_size", "25");
       return apiRequest<PaginatedResponse<StockMovement>>(
         `/movements?${params.toString()}`
       );
     },
+    placeholderData: keepPreviousData,
   });
 
   const reconcileQuery = useQuery({
@@ -140,15 +145,11 @@ export function MovementsPage() {
         </Button>
       </div>
 
-      {reconcileQuery.data && (
-        <Alert variant={reconcileQuery.data.is_reconciled ? "success" : "destructive"}>
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4" />
-            {reconcileQuery.data.is_reconciled
-              ? `Reconciliation passed across ${reconcileQuery.data.checked_pairs} item-location pairs (0 discrepancies).`
-              : `Discrepancy found in ${reconcileQuery.data.discrepancies.length} pairs.`}
-          </div>
-        </Alert>
+      {reconcileQuery.isError && (
+        <Alert variant="destructive">The check did not finish: {reconcileQuery.error.message}</Alert>
+      )}
+      {reconcileQuery.data && !reconcileQuery.isError && (
+        <ReconcileResult result={reconcileQuery.data} at={reconcileQuery.dataUpdatedAt} />
       )}
 
       <Card>
@@ -209,22 +210,22 @@ export function MovementsPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable={sort}>
             <TableHeader>
               <TableRow>
-                <TableHead>Timestamp</TableHead>
-                <TableHead>Item</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Location</TableHead>
-                <TableHead className="text-right">Delta</TableHead>
+                <TableHead sortKey="created_at">Timestamp</TableHead>
+                <TableHead sortKey="item">Item</TableHead>
+                <TableHead sortKey="movement_type">Type</TableHead>
+                <TableHead sortKey="location">Location</TableHead>
+                <TableHead sortKey="quantity" className="text-right">Delta</TableHead>
                 {canSeeCosts && (
-                  <TableHead className="text-right">Unit Cost</TableHead>
+                  <TableHead sortKey="unit_cost" className="text-right">Unit Cost</TableHead>
                 )}
                 {canSeeCosts && (
-                  <TableHead className="text-right">Value</TableHead>
+                  <TableHead sortKey="total_cost" className="text-right">Value</TableHead>
                 )}
-                <TableHead>Reference / Notes</TableHead>
-                <TableHead>User</TableHead>
+                <TableHead sortKey="reference">Reference / Notes</TableHead>
+                <TableHead sortKey="user">User</TableHead>
                 {canReverse && <TableHead className="text-right">Action</TableHead>}
               </TableRow>
             </TableHeader>

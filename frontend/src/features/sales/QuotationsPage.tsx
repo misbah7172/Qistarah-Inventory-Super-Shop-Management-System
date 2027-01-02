@@ -260,7 +260,7 @@ export function QuotationsPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Quote #</TableHead>

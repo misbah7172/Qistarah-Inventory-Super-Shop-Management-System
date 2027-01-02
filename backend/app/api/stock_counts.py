@@ -40,7 +40,7 @@ from app.schemas.stock_counts import (
     StockCountOut,
 )
 from app.services import stock_count_service as service
-from app.services.cost_redaction import redact_costs
+from app.services.cost_redaction import can_see_costs, redact_costs
 from app.services.stock_count_review import CSV_COLUMNS
 
 router = APIRouter(
@@ -227,6 +227,7 @@ def review_endpoint(
     count_id: uuid.UUID,
     filter_by: ReviewFilter = Query(default="all", alias="filter"),  # noqa: B008
     search: str | None = Query(default=None, max_length=160),
+    sort: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1, le=100_000),
     page_size: int = Query(default=100, ge=1, le=200),
     current_user: User = Depends(_approve),  # noqa: B008
@@ -240,6 +241,8 @@ def review_endpoint(
         scope=scope,
         wanted=filter_by,
         search=search,
+        sort=sort,
+        can_see_costs=can_see_costs(current_user),
         page=page,
         page_size=page_size,
     )

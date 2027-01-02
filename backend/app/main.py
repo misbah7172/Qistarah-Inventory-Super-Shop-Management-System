@@ -25,6 +25,7 @@ from app.api.cash import (
     payment_modes_router,
 )
 from app.api.categories import router as categories_router
+from app.api.dashboard import router as dashboard_router
 from app.api.disassembly import router as disassembly_router
 from app.api.expenses import router as expenses_router
 from app.api.financial_reports import router as financial_reports_router
@@ -61,7 +62,10 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging
-from app.services.accounting_service import bootstrap_accounting_defaults
+from app.services.accounting_service import (
+    bootstrap_accounting_defaults,
+    ensure_fiscal_year_of_today,
+)
 from app.services.auth_service import bootstrap_admin_if_configured
 from app.services.role_service import ensure_system_roles
 
@@ -79,6 +83,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             ensure_system_roles(db)
             bootstrap_admin_if_configured(db)
             bootstrap_accounting_defaults(db)
+            ensure_fiscal_year_of_today(db)
+            db.commit()
     except SQLAlchemyError as exc:
         logger.warning(
             "Skipping admin/accounting bootstrap during startup: %s",
@@ -136,6 +142,7 @@ def create_app() -> FastAPI:
     app.include_router(prices_router, prefix="/api")
     app.include_router(price_tiers_router, prefix="/api")
     app.include_router(inventory_router, prefix="/api")
+    app.include_router(dashboard_router, prefix="/api")
     app.include_router(manufacturing_router, prefix="/api")
     app.include_router(assemblies_router, prefix="/api")
     app.include_router(disassembly_router, prefix="/api")

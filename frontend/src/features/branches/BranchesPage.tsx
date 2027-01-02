@@ -170,7 +170,7 @@ export function BranchesPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Code</TableHead>
@@ -238,7 +238,7 @@ export function BranchesPage() {
                 {usersQuery.error.message}
               </Alert>
             )}
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>User</TableHead>

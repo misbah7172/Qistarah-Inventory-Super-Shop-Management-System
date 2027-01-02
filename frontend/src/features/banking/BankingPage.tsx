@@ -358,7 +358,7 @@ export function BankingPage() {
               <CardTitle className="text-base">Manual bank transactions</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Number</TableHead>

@@ -23,7 +23,6 @@ import { ItemDetailPage } from "@/features/items/ItemDetailPage";
 import { ItemsCataloguePage } from "@/features/items/ItemsCataloguePage";
 import { ModulesPage } from "@/features/items/ModulesPage";
 import { SerialDetailPage } from "@/features/items/SerialDetailPage";
-import { ServicesPage } from "@/features/items/ServicesPage";
 import { StockAdjustmentsPage } from "@/features/items/StockAdjustmentsPage";
 import { ManufacturingPage } from "@/features/manufacturing/ManufacturingPage";
 import { MovementsPage } from "@/features/movements/MovementsPage";
@@ -119,10 +118,6 @@ export const router = createBrowserRouter([
       {
         path: "devices",
         element: <DevicesPage />,
-      },
-      {
-        path: "services",
-        element: <ServicesPage />,
       },
       {
         path: "stock-adjustments",

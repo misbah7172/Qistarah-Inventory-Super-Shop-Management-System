@@ -274,9 +274,15 @@ Last updated: 2026-12-30.
     - Discount limits count at the counter only. Who holds `sales:post` can still give any discount on the Sales Invoices page.
     - Cheques and customer advances as payment are not built.
     - A cashier can create a customer, also with a credit limit; a due bill still needs the manager.
-  - **Important, older: fiscal years.** The system creates only the fiscal year of its first start. From the next 1 January every sale and posting is refused ("No accounting period exists ...") until somebody adds the year under Accounting → Fiscal Periods. The dev database has FY 2026 only. Recommended: create the next year automatically, or warn in December.
+  - Fiscal years: before 2027-01-02 the system only created the year of its first start, so every posting was refused from 1 January. Now `ensure_fiscal_year_of_today` adds the next year (see the next point). An installation with older code needs the year once by hand: Accounting → Fiscal Periods.
   - Tests: `test_pos_checkout.py`, `test_pos_migration.py`.
-- Alembic head `b3f7a1c9e264` (phase 42, checkout; previous `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
+- **Improvements asked for on 2027-01-02** are built on top of 3b: the Services page is gone (services are items in Inventory; the renewals report and its data stay), sorting in all list tables, dashboard cards for money, sales and debts, a stock check that names every difference, and faster queries. Checked in the browser at 390 / 820 / 1300 px.
+  - Migration `c4a8d2f6b317` (phase 43): 16 indexes, no data change. New endpoints: `/dashboard/summary`, `/sales/invoices/page`, `/sales/payments/page`.
+  - All dialogs scroll when they are higher than the screen (before, the button of a payment for a customer with many open invoices could not be reached).
+  - New fiscal years are added by themselves, at the start of the app and with the first posting after the last year has ended (audit `fiscal_year.create`, `automatic`). Tests: `test_new_fiscal_year.py`.
+  - Known limit: goods received without a purchase order post no journal (by design), so the stock check shows a difference in value for them.
+  - Tests: `test_dashboard_and_lists.py`.
+- Alembic head `c4a8d2f6b317` (phase 43, indexes; previous `b3f7a1c9e264` phase 42, checkout, `a9d4e7b2c581` phase 41, cash drawers, `f5c1a8e3d746` phase 40, opening import, `e2b7d4f1a693` phase 39, stock take, `c6d2f9a8e314` phase 38, right to correct batches, `a4e7c1d9b536` phase 37, batches, `d8b5f2c4e917` phase 36, stock rules, `c3e8a1f5d702` phase 35, cashier barcodes, `b9d4f7a1c286` phase 35, barcodes, `a8c2e6f4b917` phase 34, pack size of prices, `f3a9c5d7e214` phase 34, prices, `c7e2a4b9d835` phase 33 review fixes, `b6f1d8a3c724` phase 33, units, `e5c7a9d2b418` phase 32, product master, `d4b8e2c6f173` phase 31, login attempts, `c9f1a4d7e362` phase 30, security controls, `b7e4f2a9c351` phase 29, cost-bearing permissions, `a6d3e8f1b290` phase 28, `f4c9d2e5a380` phase 27). `alembic check` still reports older unique-constraint/index naming drift on numbering columns (pre-existing, unrelated to branches).
 - Gap analysis against the SRS: roughly 40–45% already exists. The largest gaps are multi-branch, a real POS (counters, cash drawers, hold/recall, keyboard flow), the product model (unit conversion, price tiers, batch/expiry, variants), local payments (bKash/Nagad/Rocket, cheques, split payment) and a Bangla UI.
 
 ## Decisions (ROADMAP §0)
@@ -329,13 +335,13 @@ cd ../frontend; pnpm dev                        # http://localhost:5174
 
 Optional demo data: `uv run python -m app.seed_demo` (it seeds the inherited modules, including the hidden ones).
 
-## Verification baseline (2026-12-30, Phase 3 step 3a)
+## Verification baseline (2027-01-02, after Phase 3 step 3b and the improvements)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run mypy app` | Success, 198 source files |
-| `uv run python tests/run_parallel.py` | 1,068 collected and executed: 1,062 passed, 6 failed because of the tests themselves (4 only between midnight and 06:00, 2 migration tests that did not expect phase 41). The tests were corrected and all 8 affected files rerun: 85 passed. The app code did not change in between (2026-12-30) |
+| `uv run mypy app` | Success, 206 source files |
+| `uv run python tests/run_parallel.py` | 1,101 collected and executed: 1,100 passed, 1 skipped (about 25 minutes). Before that, step 3b alone: 1,088, of which 1,087 passed and 1 skipped. After the full run, automatic fiscal years and the Cash card were changed; the accounting, cash, sales and dashboard test files were run again and passed |
 | `pnpm typecheck`, `pnpm lint`, `pnpm build` | exit 0 (chunk-size warning only) |
 
 Test processes that start together reset their schemas one after another (`one_reset_at_a_time` in `tests/conftest.py`, an advisory lock in the database `postgres`): one drop takes about 3,200 locks, and the server has room for about 6,400. Before that, 4 groups could fail with "out of shared memory".

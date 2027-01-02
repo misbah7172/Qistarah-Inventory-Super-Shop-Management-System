@@ -221,7 +221,7 @@ export function RolesPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Role</TableHead>

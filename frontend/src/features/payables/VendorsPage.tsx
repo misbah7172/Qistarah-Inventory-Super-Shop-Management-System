@@ -218,7 +218,7 @@ export function VendorsPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Vendor / Company</TableHead>

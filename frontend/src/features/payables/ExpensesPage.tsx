@@ -293,7 +293,7 @@ export function ExpensesPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Expense #</TableHead>

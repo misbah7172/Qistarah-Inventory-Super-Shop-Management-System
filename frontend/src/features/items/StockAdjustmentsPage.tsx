@@ -1444,7 +1444,7 @@ export function StockAdjustmentsPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Ref #</TableHead>
@@ -1475,7 +1475,7 @@ export function StockAdjustmentsPage() {
                         <TableCell className="font-mono text-xs font-medium">
                           {adj.reference_code}
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
+                        <TableCell data-sort={adj.requested_at} className="text-xs text-muted-foreground">
                           {new Date(adj.requested_at).toLocaleString()}
                         </TableCell>
                         <TableCell className="font-mono text-xs">

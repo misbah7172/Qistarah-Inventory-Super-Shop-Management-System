@@ -344,7 +344,7 @@ export function BomsPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Output Item</TableHead>
@@ -573,7 +573,7 @@ export function BomsPage() {
               <CardTitle>Loose vs. Embedded Component Accounting</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Component</TableHead>

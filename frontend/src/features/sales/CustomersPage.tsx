@@ -245,7 +245,7 @@ export function CustomersPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Customer / Company</TableHead>

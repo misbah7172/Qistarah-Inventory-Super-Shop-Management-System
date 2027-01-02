@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   ArrowLeftRight,
@@ -60,6 +60,7 @@ import { useCanReceive } from "@/lib/batches";
 import { useCurrency } from "@/lib/currency";
 import { parseQrItemPayload, type QrItemPrefill } from "@/lib/qrItemParser";
 import { getPrimaryReferenceUrl } from "@/lib/specUtils";
+import { useServerSort } from "@/lib/tableSort";
 import type {
   Brand,
   Category,
@@ -89,6 +90,7 @@ export function ItemsCataloguePage({
   const [brandId, setBrandId] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
+  const sort = useServerSort(() => setPage(1));
 
   const [formOpen, setFormOpen] = useState(false);
   const [barcodeItem, setBarcodeItem] = useState<ItemWithStock | null>(null);
@@ -113,7 +115,7 @@ export function ItemsCataloguePage({
   const itemsQuery = useQuery({
     queryKey: [
       "items",
-      { search, itemType: effectiveType, categoryId, locationId, stockStatus, brandId, status, page },
+      { search, itemType: effectiveType, categoryId, locationId, stockStatus, brandId, status, sort: sort.param, page },
     ],
     queryFn: () => {
       const params = new URLSearchParams();
@@ -124,10 +126,12 @@ export function ItemsCataloguePage({
       if (stockStatus) params.set("stock_status", stockStatus);
       if (brandId) params.set("brand_id", brandId);
       if (status) params.set("status", status);
+      if (sort.param) params.set("sort", sort.param);
       params.set("page", String(page));
       params.set("page_size", "25");
       return apiRequest<PaginatedResponse<ItemWithStock>>(`/items?${params.toString()}`);
     },
+    placeholderData: keepPreviousData,
   });
 
   const categoriesQuery = useQuery({
@@ -324,17 +328,17 @@ export function ItemsCataloguePage({
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable={sort}>
             <TableHeader>
               <TableRow className="whitespace-nowrap">
-                <TableHead>SKU</TableHead>
-                <TableHead>Name</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead className="text-right">Available Loose</TableHead>
-                <TableHead className="text-right">On Order</TableHead>
-                {canSeeCosts && <TableHead className="text-right">Avg Cost</TableHead>}
-                {canSeeCosts && <TableHead className="text-right">Stock Value</TableHead>}
+                <TableHead sortKey="sku">SKU</TableHead>
+                <TableHead sortKey="name">Name</TableHead>
+                <TableHead sortKey="item_type">Type</TableHead>
+                <TableHead sortKey="category">Category</TableHead>
+                <TableHead sortKey="available" className="text-right">Available Loose</TableHead>
+                <TableHead sortKey="on_order" className="text-right">On Order</TableHead>
+                {canSeeCosts && <TableHead sortKey="unit_cost" className="text-right">Avg Cost</TableHead>}
+                {canSeeCosts && <TableHead sortKey="stock_value" className="text-right">Stock Value</TableHead>}
                 <TableHead>Status</TableHead>
                 <TableHead className="sticky right-0 border-l bg-card text-right">Actions</TableHead>
               </TableRow>

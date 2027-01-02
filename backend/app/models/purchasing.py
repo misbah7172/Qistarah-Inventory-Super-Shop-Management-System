@@ -124,6 +124,7 @@ class PurchaseOrderItem(EnteredCost, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     quantity_ordered: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     quantity_received: Mapped[Decimal] = mapped_column(
@@ -215,11 +216,13 @@ class PurchaseOrderReceiptLine(EnteredCost, Base):
         UUID(as_uuid=True),
         ForeignKey("purchase_order_receipts.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
     po_item_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("purchase_order_items.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
     item_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

@@ -40,7 +40,7 @@ from app.services.catalogue_service import (
     list_items_with_stock,
     update_item,
 )
-from app.services.cost_redaction import assert_can_write_costs, redact_costs
+from app.services.cost_redaction import assert_can_write_costs, can_see_costs, redact_costs
 from app.services.item_image_service import (
     get_item_image_file,
     remove_item_image,
@@ -219,9 +219,10 @@ def list_items_endpoint(
     brand_id: uuid.UUID | None = None,
     item_status: ItemStatus | None = Query(default=None, alias="status"),  # noqa: B008
     variant_group_id: uuid.UUID | None = None,
+    sort: str | None = Query(default=None, max_length=40),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
-    _user: User = Depends(require_permission("items:read")),  # noqa: B008
+    current_user: User = Depends(require_permission("items:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> PaginatedResponse[ItemWithStockOut]:
@@ -236,6 +237,8 @@ def list_items_endpoint(
         brand_id=brand_id,
         status=item_status,
         variant_group_id=variant_group_id,
+        sort=sort,
+        can_see_costs=can_see_costs(current_user),
         page=page,
         page_size=page_size,
         scope=scope,

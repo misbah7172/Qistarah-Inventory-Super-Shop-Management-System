@@ -361,7 +361,7 @@ export function SettingsPage() {
 
           <Card>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Code</TableHead>
@@ -524,7 +524,7 @@ export function SettingsPage() {
             )}
             <Card>
               <CardContent className="p-0">
-                <Table>
+                <Table sortable>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Username</TableHead>
@@ -839,7 +839,7 @@ export function SettingsPage() {
           <TabsContent value="audit">
             <Card>
               <CardContent className="p-0">
-                <Table>
+                <Table sortable>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Timestamp</TableHead>
@@ -852,7 +852,7 @@ export function SettingsPage() {
                   <TableBody>
                     {(auditQuery.data ?? []).map((log) => (
                       <TableRow key={log.id}>
-                        <TableCell className="text-xs text-muted-foreground">
+                        <TableCell data-sort={log.created_at} className="text-xs text-muted-foreground">
                           {new Date(log.created_at).toLocaleString()}
                         </TableCell>
                         <TableCell className="text-xs">{log.actor_username ?? "system"}</TableCell>

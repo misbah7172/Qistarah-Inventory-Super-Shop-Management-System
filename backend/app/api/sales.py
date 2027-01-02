@@ -2,13 +2,14 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import BranchScope, get_branch_scope, require_permission
 from app.api.redaction import cost_redacting_route
 from app.core.database import get_db
 from app.models.auth import User
+from app.schemas.common import PaginatedResponse
 from app.schemas.sales import (
     CustomerPaymentCreateRequest,
     CustomerPaymentOut,
@@ -32,6 +33,7 @@ from app.schemas.sales import (
     SalesReturnOut,
     SalesReturnReverseRequest,
 )
+from app.services.cost_redaction import can_see_costs
 from app.services.quick_sale_service import create_quick_sale
 from app.services.sales_return_service import (
     create_sales_return,
@@ -54,6 +56,8 @@ from app.services.sales_service import (
     list_customers_with_ar,
     list_quotations,
     list_sales_invoices,
+    page_customer_payments,
+    page_sales_invoices,
     post_sales_invoice,
     reconcile_receivables,
     reverse_customer_payment,
@@ -169,13 +173,46 @@ def convert_quotation_endpoint(
 def list_sales_invoices_endpoint(
     customer_id: uuid.UUID | None = None,
     status_filter: str | None = None,
+    only_open: bool = False,
+    limit: int = Query(default=500, ge=1, le=500),
     _user: User = Depends(require_permission("sales:read")),  # noqa: B008
     scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[SalesInvoiceSummaryOut]:
     return list_sales_invoices(
-        db, customer_id=customer_id, status_filter=status_filter, scope=scope
+        db,
+        customer_id=customer_id,
+        status_filter=status_filter,
+        only_open=only_open,
+        limit=limit,
+        scope=scope,
     )
+
+
+@router.get("/invoices/page", response_model=PaginatedResponse[SalesInvoiceSummaryOut])
+def page_sales_invoices_endpoint(
+    customer_id: uuid.UUID | None = None,
+    status_filter: str | None = None,
+    search: str | None = Query(default=None, max_length=160),
+    sort: str | None = Query(default=None, max_length=40),
+    page: int = Query(default=1, ge=1, le=100_000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> PaginatedResponse[SalesInvoiceSummaryOut]:
+    rows, total = page_sales_invoices(
+        db,
+        customer_id=customer_id,
+        status_filter=status_filter,
+        search=search,
+        sort=sort,
+        can_see_costs=can_see_costs(current_user),
+        page=page,
+        page_size=page_size,
+        scope=scope,
+    )
+    return PaginatedResponse(items=rows, total=total, page=page, page_size=page_size)
 
 
 @router.get("/invoices/{invoice_id}", response_model=SalesInvoiceDetailOut)
@@ -299,6 +336,29 @@ def list_customer_payments_endpoint(
     db: Session = Depends(get_db),  # noqa: B008
 ) -> list[CustomerPaymentOut]:
     return list_customer_payments(db, customer_id=customer_id, scope=scope)
+
+
+@router.get("/payments/page", response_model=PaginatedResponse[CustomerPaymentOut])
+def page_customer_payments_endpoint(
+    customer_id: uuid.UUID | None = None,
+    search: str | None = Query(default=None, max_length=160),
+    sort: str | None = Query(default=None, max_length=40),
+    page: int = Query(default=1, ge=1, le=100_000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    _user: User = Depends(require_permission("sales:read")),  # noqa: B008
+    scope: BranchScope = Depends(get_branch_scope),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> PaginatedResponse[CustomerPaymentOut]:
+    rows, total = page_customer_payments(
+        db,
+        customer_id=customer_id,
+        search=search,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+        scope=scope,
+    )
+    return PaginatedResponse(items=rows, total=total, page=page, page_size=page_size)
 
 
 @router.get("/payments/{payment_id}", response_model=CustomerPaymentOut)

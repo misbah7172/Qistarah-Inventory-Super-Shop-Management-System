@@ -238,7 +238,7 @@ export function PurchaseReturnsPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Return #</TableHead>

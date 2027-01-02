@@ -1,10 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  Boxes,
-  Briefcase,
-  CalendarClock,
-  Package,
+  Banknote,
+  Landmark,
   Smartphone,
   Truck,
   Wallet,
@@ -13,7 +11,7 @@ import type { ComponentType } from "react";
 import { Link } from "react-router-dom";
 
 import { formatCurrency, formatNumber, StockStatusBadge } from "@/components/common/StockStatusBadge";
-import { SpecValue } from "@/components/SpecValue";
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -25,10 +23,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAuth } from "@/features/auth/useAuth";
-import {
-  formatRenewalStatus,
-  renewalBadgeVariant,
-} from "@/features/items/ServicesPage";
 import { shipmentStatusVariant } from "@/features/shipments/ShipmentsListPage";
 import { isHiddenModulePath } from "@/lib/modules";
 import { apiRequest } from "@/lib/api";
@@ -38,12 +32,10 @@ import { useCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 import type {
   BatchSummaryCounts,
-  ItemWithStock,
+  DashboardSummary,
   LowStockRow,
   LowStockSummary,
   PaginatedResponse,
-  PurchaseOrderSummary,
-  ServiceSubscription,
   ShipmentSummary,
   StockMovement,
 } from "@/types/api";
@@ -100,15 +92,21 @@ function StatCard({
   );
 }
 
+const SHARED_ACCOUNTS =
+  "What this branch received and paid. An account that branches share has another balance; choose All branches to see it";
+
 export function DashboardPage() {
   const { hasPermission } = useAuth();
   const canSeeCosts = hasPermission(COSTS_PERMISSION);
   const { symbol } = useCurrency();
-  const itemsQuery = useQuery({
+  const summaryQuery = useQuery({
     queryKey: ["items", "dashboard-summary"],
-    queryFn: () =>
-      apiRequest<PaginatedResponse<ItemWithStock>>("/items?page=1&page_size=200"),
+    queryFn: () => apiRequest<DashboardSummary>("/dashboard/summary"),
   });
+  const figures = summaryQuery.data;
+  const money = figures?.money;
+  const sales = figures?.sales_today;
+  const debts = figures?.debts;
 
   const lowStockQuery = useQuery({
     queryKey: ["items", "low-stock", "dashboard"],
@@ -126,6 +124,7 @@ export function DashboardPage() {
   });
   const batchSummary = batchSummaryQuery.data;
   const allBranches = getActiveBranch() === ALL_BRANCHES;
+  const moneyPage = hasPermission("banking:read") ? "/banking" : undefined;
 
   const movementsQuery = useQuery({
     queryKey: ["movements", "dashboard-recent"],
@@ -134,7 +133,6 @@ export function DashboardPage() {
   });
 
   const showShipments = !isHiddenModulePath("/shipments");
-  const showManufactured = !isHiddenModulePath("/modules");
 
   const shipmentsQuery = useQuery({
     queryKey: ["shipments", "dashboard-summary"],
@@ -142,34 +140,7 @@ export function DashboardPage() {
     enabled: showShipments,
   });
 
-  const posQuery = useQuery({
-    queryKey: ["purchase-orders", "dashboard-summary"],
-    queryFn: () => apiRequest<PurchaseOrderSummary[]>("/purchase-orders"),
-  });
-
-  const renewalsQuery = useQuery({
-    queryKey: ["service-subscriptions", "dashboard-due"],
-    queryFn: () =>
-      apiRequest<ServiceSubscription[]>("/service-subscriptions?due_within_days=30"),
-  });
-
-  const items = itemsQuery.data?.items ?? [];
-  const totalTypes = itemsQuery.data?.total ?? 0;
-
-  const sumByType = (type: string) =>
-    items
-      .filter((i) => i.item_type === type)
-      .reduce((acc, i) => acc + Number(i.total_available), 0);
-
-  const totalInventoryValue = items.reduce(
-    (acc, i) => acc + Number(i.total_stock_value || 0),
-    0
-  );
-
   const shipments = shipmentsQuery.data ?? [];
-  const openPOs = (posQuery.data ?? []).filter(
-    (p) => p.status === "ordered" || p.status === "partially_received"
-  );
   const countShipStatus = (statuses: string[]) =>
     shipments.filter((s) => statuses.includes(s.status)).length;
   const pendingShipments = shipments
@@ -184,75 +155,109 @@ export function DashboardPage() {
         <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
       </div>
 
-      {/* 8 grid slots: stock value spans 2, so rows always fill (2/3/4/8 columns). */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-8">
-        <StatCard
-          className="col-span-2"
-          label="Loose Stock Value"
-          hint={
-            canSeeCosts
-              ? "On-hand quantity × warehouse average cost, summed over all warehouses"
-              : "Hidden: your role cannot see cost prices (costs:read)"
-          }
-          value={canSeeCosts ? formatCurrency(totalInventoryValue, symbol) : "—"}
-          icon={Wallet}
-        />
-        <StatCard
-          label="Catalogue Item Types"
-          hint="Number of active (non-archived) items in the catalogue"
-          value={formatNumber(totalTypes)}
-          icon={Package}
-          to="/inventory"
-        />
-        <StatCard
-          label="Units in Stock"
-          hint="Available units (on hand − reserved − expired) of all items except services"
-          value={formatNumber(
-            items
-              .filter((i) => i.item_type !== "service")
-              .reduce((acc, i) => acc + Number(i.total_available), 0)
-          )}
-          icon={Boxes}
-        />
-        <StatCard
-          label="Factory Modules"
-          hint="Available units of all factory-made module items"
-          value={formatNumber(sumByType("factory_module"))}
-          icon={Boxes}
-        />
-        {showManufactured && (
+      {summaryQuery.isError && <Alert variant="destructive">{summaryQuery.error.message}</Alert>}
+
+      {money && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <StatCard
+            className="col-span-2 sm:col-span-3 lg:col-span-2"
+            label={money.is_company ? "Total money in all accounts" : "Total money of this branch"}
+            hint={
+              money.is_company
+                ? "Cash in the safes and drawers, mobile wallets and bank accounts, from the ledger"
+                : SHARED_ACCOUNTS
+            }
+            value={formatCurrency(money.total, symbol)}
+            icon={Wallet}
+            to={moneyPage}
+          />
+          <StatCard
+            label="Cash"
+            hint="In the safe and the cash drawers"
+            value={formatCurrency(money.cash, symbol)}
+            icon={Banknote}
+            to={moneyPage}
+          />
+          <StatCard
+            label="Mobile wallets"
+            hint={money.is_company ? "bKash, Nagad, Rocket" : SHARED_ACCOUNTS}
+            value={formatCurrency(money.mobile, symbol)}
+            icon={Smartphone}
+            to={moneyPage}
+          />
+          <StatCard
+            className="col-span-2 sm:col-span-1"
+            label="Bank and other accounts"
+            hint={
+              money.is_company
+                ? "Every money account that is not a safe, a cash drawer or a mobile wallet"
+                : SHARED_ACCOUNTS
+            }
+            value={formatCurrency(money.bank, symbol)}
+            icon={Landmark}
+            to={moneyPage}
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {sales && (
+          <StatCard
+            size="sm"
+            label="Sales today"
+            hint={`${formatNumber(sales.invoices)} sales on ${sales.day}. Returns today: ${formatCurrency(sales.returns, symbol)}`}
+            value={formatCurrency(sales.total, symbol)}
+            to={hasPermission("sales:read") ? "/invoices" : undefined}
+          />
+        )}
+        {debts && (
           <>
             <StatCard
-              label="Custom Modules"
-              hint="Available units of all custom module items"
-              value={formatNumber(sumByType("custom_module"))}
-              icon={Boxes}
+              size="sm"
+              label="Customers owe us"
+              hint="Accounts Receivable in the ledger"
+              value={formatCurrency(debts.customers_owe, symbol)}
+              to={hasPermission("sales:read") ? "/customers" : undefined}
             />
             <StatCard
-              label="Finished Machines"
-              hint="Available units of all finished product / machine items"
-              value={formatNumber(sumByType("finished_device"))}
-              icon={Smartphone}
+              size="sm"
+              label="We owe suppliers"
+              hint="Accounts Payable in the ledger"
+              value={formatCurrency(debts.we_owe, symbol)}
+              to={hasPermission("payables:read") ? "/vendors" : undefined}
             />
           </>
         )}
-        <StatCard
-          label="Service Items"
-          hint="Number of service items in the catalogue"
-          value={formatNumber(items.filter((i) => i.item_type === "service").length)}
-          icon={Briefcase}
-          to="/services"
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        {canSeeCosts && (
+          <StatCard
+            size="sm"
+            label="Stock value"
+            hint="On-hand quantity × average cost, all warehouses"
+            value={figures ? formatCurrency(figures.stock.stock_value, symbol) : "—"}
+          />
+        )}
         <StatCard
           size="sm"
-          label="Open POs (On Order)"
-          hint="Purchase orders that are ordered or partially received"
-          value={formatNumber(openPOs.length)}
-          to="/purchase-orders"
+          label="Units in stock"
+          hint="On hand − reserved − expired"
+          value={figures ? formatNumber(figures.stock.units_available) : "—"}
         />
+        <StatCard
+          size="sm"
+          label="Products"
+          hint="Active products, without services"
+          value={figures ? formatNumber(figures.stock.products) : "—"}
+          to="/inventory"
+        />
+        {figures?.open_purchase_orders != null && (
+          <StatCard
+            size="sm"
+            label="Open purchase orders"
+            hint="Ordered or partially received"
+            value={formatNumber(figures.open_purchase_orders)}
+            to="/purchase-orders"
+          />
+        )}
         <StatCard
           size="sm"
           label="Items to Reorder"
@@ -441,69 +446,6 @@ export function DashboardPage() {
           </Card>
         )}
       </div>
-
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-x-4 gap-y-2 space-y-0">
-          <div className="min-w-0 space-y-1.5">
-            <CardTitle className="flex items-center gap-2 leading-snug">
-              <CalendarClock className="h-4 w-4 shrink-0 text-primary" />
-              Upcoming Service Renewals (Next 30 Days &amp; Overdue)
-            </CardTitle>
-          </div>
-          <Link to="/services" className="text-xs font-medium text-primary hover:underline">
-            Manage Renewals →
-          </Link>
-        </CardHeader>
-        <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Service</TableHead>
-                <TableHead>Client / Vendor</TableHead>
-                <TableHead>Period</TableHead>
-                <TableHead>Due Date</TableHead>
-                <TableHead>Status</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(renewalsQuery.data ?? []).length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
-                    No service renewals due within 30 days.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                renewalsQuery.data?.slice(0, 6).map((sub) => (
-                  <TableRow key={sub.id}>
-                    <TableCell>
-                      <div className="font-medium">{sub.service_name}</div>
-                      <div className="flex flex-wrap items-center gap-1 font-mono text-xs text-muted-foreground">
-                        <span>{sub.subscription_code}</span>
-                        {sub.reference_label && (
-                          <>
-                            <span>•</span>
-                            <SpecValue value={sub.reference_label} />
-                          </>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-sm">{sub.party_name}</TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {sub.billing_period_months} mo
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{sub.next_renewal_date}</TableCell>
-                    <TableCell>
-                      <Badge variant={renewalBadgeVariant(sub.renewal_status)}>
-                        {formatRenewalStatus(sub)}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
 
       <Card>
         <CardHeader>

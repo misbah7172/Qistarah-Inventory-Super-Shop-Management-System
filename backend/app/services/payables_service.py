@@ -325,69 +325,49 @@ def list_vendors_with_ap(
             or (v.email and q in v.email.lower())
         ]
 
-    bills = db.scalars(
-        scope.filter(
-            select(VendorBill).where(
-                VendorBill.status.in_(
-                    [
-                        VendorBillStatus.POSTED.value,
-                        VendorBillStatus.PARTIALLY_PAID.value,
-                        VendorBillStatus.PAID.value,
-                    ]
+    due = func.greatest(
+        VendorBill.total - VendorBill.amount_paid - VendorBill.amount_credited, 0
+    )
+    stats = {
+        r.vendor_id: r
+        for r in db.execute(
+            scope.filter(
+                select(
+                    VendorBill.vendor_id,
+                    func.count().filter(due > 0).label("open_count"),
+                    func.sum(VendorBill.total).label("billed"),
+                    func.sum(VendorBill.amount_paid).label("paid"),
+                    func.sum(VendorBill.amount_credited).label("credited"),
+                    func.sum(due).label("open_ap"),
                 )
-            ),
-            VendorBill.branch_id,
+                .where(
+                    VendorBill.status.in_(
+                        [
+                            VendorBillStatus.POSTED.value,
+                            VendorBillStatus.PARTIALLY_PAID.value,
+                            VendorBillStatus.PAID.value,
+                        ]
+                    )
+                )
+                .group_by(VendorBill.vendor_id),
+                VendorBill.branch_id,
+            )
         )
-    ).all()
-    stats: dict[uuid.UUID, dict[str, Decimal | int]] = {}
-    for b in bills:
-        s = stats.setdefault(
-            b.vendor_id,
-            {
-                "open_bill_count": 0,
-                "total_billed": Decimal("0"),
-                "total_paid": Decimal("0"),
-                "total_credited": Decimal("0"),
-                "open_ap": Decimal("0"),
-            },
-        )
-        s["total_billed"] = Decimal(s["total_billed"]) + b.total
-        s["total_paid"] = Decimal(s["total_paid"]) + b.amount_paid
-        s["total_credited"] = Decimal(s["total_credited"]) + b.amount_credited
-        due = _compute_bill_balance_due(b)
-        if due > Decimal("0"):
-            s["open_bill_count"] = int(s["open_bill_count"]) + 1
-            s["open_ap"] = Decimal(s["open_ap"]) + due
-
+    }
     open_advances = vendor_open_advances(db, scope=scope)
+    zero = Decimal("0")
     out: list[VendorSummaryOut] = []
     for v in vendors:
-        v_stats = stats.get(v.id)
+        vs = stats.get(v.id)
         out.append(
             VendorSummaryOut(
                 recipient=RecipientOut.model_validate(v),
-                open_bill_count=int(v_stats["open_bill_count"]) if v_stats else 0,
-                total_billed=(
-                    quantize_money(Decimal(v_stats["total_billed"]))
-                    if v_stats
-                    else Decimal("0")
-                ),
-                total_paid=(
-                    quantize_money(Decimal(v_stats["total_paid"]))
-                    if v_stats
-                    else Decimal("0")
-                ),
-                total_credited=(
-                    quantize_money(Decimal(v_stats["total_credited"]))
-                    if v_stats
-                    else Decimal("0")
-                ),
-                open_ap_balance=(
-                    quantize_money(Decimal(v_stats["open_ap"]))
-                    if v_stats
-                    else Decimal("0")
-                ),
-                open_advance_balance=open_advances.get(v.id, Decimal("0")),
+                open_bill_count=vs.open_count if vs else 0,
+                total_billed=quantize_money(vs.billed) if vs else zero,
+                total_paid=quantize_money(vs.paid) if vs else zero,
+                total_credited=quantize_money(vs.credited) if vs else zero,
+                open_ap_balance=quantize_money(vs.open_ap) if vs else zero,
+                open_advance_balance=open_advances.get(v.id, zero),
             )
         )
     return out
@@ -2077,8 +2057,14 @@ def reconcile_payables(db: Session) -> PayablesReconciliationOut:
     ap_gl_balance = quantize_money(ap_acc.current_balance) if ap_acc else Decimal("0")
     grni_gl_balance = quantize_money(grni_acc.current_balance) if grni_acc else Decimal("0")
 
-    open_bills = db.scalars(
-        select(VendorBill).where(
+    open_bills_raw = db.scalar(
+        select(
+            func.sum(
+                func.greatest(
+                    VendorBill.total - VendorBill.amount_paid - VendorBill.amount_credited, 0
+                )
+            )
+        ).where(
             VendorBill.status.in_(
                 [
                     VendorBillStatus.POSTED.value,
@@ -2087,10 +2073,8 @@ def reconcile_payables(db: Session) -> PayablesReconciliationOut:
                 ]
             )
         )
-    ).all()
-    open_bills_balance = quantize_money(
-        sum((_compute_bill_balance_due(b) for b in open_bills), Decimal("0"))
     )
+    open_bills_balance = quantize_money(Decimal(open_bills_raw or 0))
 
     unlinked_ap_raw = db.scalar(
         select(func.coalesce(func.sum(PurchaseReturnLine.line_total), 0))
@@ -2105,20 +2089,20 @@ def reconcile_payables(db: Session) -> PayablesReconciliationOut:
     subledger_ap_balance = quantize_money(open_bills_balance - unlinked_vendor_ap_credits)
     ap_variance = quantize_money(subledger_ap_balance - ap_gl_balance)
 
-    rls = db.scalars(select(PurchaseOrderReceiptLine)).all()
-    unbilled_receipts_value = quantize_money(
-        sum(
-            (
-                max(
-                    Decimal("0"),
-                    rl.quantity_received - rl.quantity_returned - rl.quantity_billed,
+    unbilled_raw = db.scalar(
+        select(
+            func.sum(
+                func.greatest(
+                    PurchaseOrderReceiptLine.quantity_received
+                    - PurchaseOrderReceiptLine.quantity_returned
+                    - PurchaseOrderReceiptLine.quantity_billed,
+                    0,
                 )
-                * rl.unit_cost
-                for rl in rls
-            ),
-            Decimal("0"),
+                * PurchaseOrderReceiptLine.unit_cost
+            )
         )
     )
+    unbilled_receipts_value = quantize_money(Decimal(unbilled_raw or 0))
     grni_variance = quantize_money(unbilled_receipts_value - grni_gl_balance)
     clearing_id = acc_defaults["unbilled_clearing"]
     clearing_acc = db.get(Account, clearing_id) if clearing_id else None

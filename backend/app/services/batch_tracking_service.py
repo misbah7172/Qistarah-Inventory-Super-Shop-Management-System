@@ -55,6 +55,7 @@ from app.services.idempotency_service import (
 )
 from app.services.inventory_service import lock_item_costs, lock_or_create_balance, quantize_cost
 from app.services.settings_service import get_system_settings
+from app.services.sorting import order_by_sort
 from app.services.stock_count_guard import assert_not_being_counted
 
 # Correct a batch number or date, switch tracking, move goods to a later expiry date.
@@ -433,6 +434,8 @@ def list_batches(
     statuses: Sequence[BatchStatus] = (),
     search: str | None = None,
     in_stock: bool = True,
+    sort: str | None = None,
+    can_see_costs: bool = True,
     page: int = 1,
     page_size: int | None = 25,
 ) -> tuple[list[BatchStockOut], int]:
@@ -501,6 +504,20 @@ def list_batches(
         or 0
     )
     stmt = source.order_by(
+        *order_by_sort(
+            sort,
+            {
+                "item": InventoryItem.name,
+                "batch": ItemBatch.batch_no,
+                "branch": Branch.code,
+                "location": Location.code,
+                "expiry_date": ItemBatch.expiry_date,
+                "quantity": BatchBalance.quantity,
+                "stock_value": BatchBalance.quantity * InventoryBalance.unit_cost,
+            },
+            cost_keys=frozenset({"stock_value"}),
+            can_see_costs=can_see_costs,
+        ),
         ItemBatch.is_placeholder.desc(),
         ItemBatch.expiry_date.asc().nulls_first(),
         ItemBatch.created_at,

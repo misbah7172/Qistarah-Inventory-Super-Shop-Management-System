@@ -4,8 +4,9 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Select, case, delete, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import (
@@ -132,6 +133,7 @@ from app.services.pricing_service import (
 )
 from app.services.sequence_service import next_sequence_codes
 from app.services.settings_service import get_system_settings
+from app.services.sorting import order_by_sort
 from app.services.unit_service import (
     KeptUnits,
     LineEntry,
@@ -310,7 +312,6 @@ def _customer_open_ar_balance(db: Session, customer_id: uuid.UUID) -> Decimal:
                 [
                     SalesInvoiceStatus.POSTED.value,
                     SalesInvoiceStatus.PARTIALLY_PAID.value,
-                    SalesInvoiceStatus.PAID.value,
                 ]
             ),
         )
@@ -356,20 +357,35 @@ def list_customers_with_ar(
             or (c.email and q in c.email.lower())
         ]
 
-    invs = db.scalars(
-        scope.filter(
-            select(SalesInvoice).where(
-                SalesInvoice.status.in_(
-                    [
-                        SalesInvoiceStatus.POSTED.value,
-                        SalesInvoiceStatus.PARTIALLY_PAID.value,
-                        SalesInvoiceStatus.PAID.value,
-                    ]
+    due = func.greatest(
+        SalesInvoice.total - SalesInvoice.amount_paid - SalesInvoice.amount_credited, 0
+    )
+    stats = {
+        r.customer_id: r
+        for r in db.execute(
+            scope.filter(
+                select(
+                    SalesInvoice.customer_id,
+                    func.count().filter(due > 0).label("open_count"),
+                    func.sum(SalesInvoice.total).label("invoiced"),
+                    func.sum(SalesInvoice.amount_paid).label("collected"),
+                    func.sum(SalesInvoice.amount_credited).label("credited"),
+                    func.sum(due).label("open_ar"),
                 )
-            ),
-            SalesInvoice.branch_id,
+                .where(
+                    SalesInvoice.status.in_(
+                        [
+                            SalesInvoiceStatus.POSTED.value,
+                            SalesInvoiceStatus.PARTIALLY_PAID.value,
+                            SalesInvoiceStatus.PAID.value,
+                        ]
+                    )
+                )
+                .group_by(SalesInvoice.customer_id),
+                SalesInvoice.branch_id,
+            )
         )
-    ).all()
+    }
     unapplied_rows = db.execute(
         scope.filter(
             select(
@@ -385,45 +401,19 @@ def list_customers_with_ar(
     ).all()
     unapplied_map: dict[uuid.UUID, Decimal] = {r[0]: Decimal(r[1]) for r in unapplied_rows}
 
-    stats: dict[uuid.UUID, dict[str, Decimal | int]] = {}
-    for inv in invs:
-        s = stats.setdefault(
-            inv.customer_id,
-            {
-                "open_count": 0,
-                "invoiced": Decimal("0"),
-                "collected": Decimal("0"),
-                "credited": Decimal("0"),
-                "open_ar": Decimal("0"),
-            },
-        )
-        s["invoiced"] = Decimal(s["invoiced"]) + inv.total
-        s["collected"] = Decimal(s["collected"]) + inv.amount_paid
-        s["credited"] = Decimal(s["credited"]) + inv.amount_credited
-        due = _compute_invoice_balance_due(inv)
-        if due > Decimal("0"):
-            s["open_count"] = int(s["open_count"]) + 1
-            s["open_ar"] = Decimal(s["open_ar"]) + due
-
+    zero = Decimal("0")
     out: list[CustomerSummaryOut] = []
     for c in customers:
         cs = stats.get(c.id)
-        unapp = unapplied_map.get(c.id, Decimal("0"))
-        raw_open = (Decimal(cs["open_ar"]) if cs else Decimal("0")) - unapp
+        unapp = unapplied_map.get(c.id, zero)
         out.append(
             CustomerSummaryOut(
                 recipient=RecipientOut.model_validate(c),
-                open_invoice_count=int(cs["open_count"]) if cs else 0,
-                total_invoiced=(
-                    quantize_money(Decimal(cs["invoiced"])) if cs else Decimal("0")
-                ),
-                total_collected=(
-                    quantize_money(Decimal(cs["collected"])) if cs else Decimal("0")
-                ),
-                total_credited=(
-                    quantize_money(Decimal(cs["credited"]) + unapp) if cs else quantize_money(unapp)
-                ),
-                open_ar_balance=quantize_money(raw_open),
+                open_invoice_count=cs.open_count if cs else 0,
+                total_invoiced=quantize_money(cs.invoiced) if cs else zero,
+                total_collected=quantize_money(cs.collected) if cs else zero,
+                total_credited=quantize_money((cs.credited if cs else zero) + unapp),
+                open_ar_balance=quantize_money((cs.open_ar if cs else zero) - unapp),
             )
         )
     return out
@@ -1054,29 +1044,28 @@ def _line_batches(
     return batch_service.describe(db, sold), batch_service.describe(db, open_parts)
 
 
-def list_sales_invoices(
-    db: Session,
-    *,
-    customer_id: uuid.UUID | None = None,
-    status_filter: str | None = None,
-    scope: BranchScope,
+def _invoices_stmt(
+    scope: BranchScope, customer_id: uuid.UUID | None, status_filter: str | None
+) -> Select[SalesInvoice]:
+    stmt = scope.filter(select(SalesInvoice), SalesInvoice.branch_id)
+    if customer_id is not None:
+        stmt = stmt.where(SalesInvoice.customer_id == customer_id)
+    if status_filter:
+        stmt = stmt.where(SalesInvoice.status == status_filter)
+    return stmt
+
+
+def _invoice_summaries(
+    db: Session, stmt: Select[SalesInvoice]
 ) -> list[SalesInvoiceSummaryOut]:
-    stmt = (
-        select(SalesInvoice)
-        .options(
+    rows = db.scalars(
+        stmt.options(
             selectinload(SalesInvoice.customer),
             selectinload(SalesInvoice.quotation),
             selectinload(SalesInvoice.shipment),
             selectinload(SalesInvoice.location),
         )
-        .order_by(SalesInvoice.invoice_date.desc(), SalesInvoice.created_at.desc())
-    )
-    stmt = scope.filter(stmt, SalesInvoice.branch_id)
-    if customer_id is not None:
-        stmt = stmt.where(SalesInvoice.customer_id == customer_id)
-    if status_filter:
-        stmt = stmt.where(SalesInvoice.status == status_filter)
-    rows = db.scalars(stmt).all()
+    ).all()
     codes = branch_codes(db)
     out = [_to_invoice_summary(r, codes) for r in rows]
     drafts = [r.id for r in rows if r.status == SalesInvoiceStatus.DRAFT.value]
@@ -1094,6 +1083,93 @@ def list_sales_invoices(
     for summary in out:
         summary.below_min_price = summary.id in low
     return out
+
+
+NEWEST_INVOICE = (
+    SalesInvoice.invoice_date.desc(),
+    SalesInvoice.created_at.desc(),
+    SalesInvoice.id.desc(),
+)
+
+
+def list_sales_invoices(
+    db: Session,
+    *,
+    customer_id: uuid.UUID | None = None,
+    status_filter: str | None = None,
+    only_open: bool = False,
+    limit: int = 500,
+    scope: BranchScope,
+) -> list[SalesInvoiceSummaryOut]:
+    """The newest invoices, or with ``only_open`` the oldest that still have something to pay.
+    A counter makes thousands of invoices: pages use ``page_sales_invoices``."""
+    stmt = _invoices_stmt(scope, customer_id, status_filter)
+    if only_open:
+        stmt = stmt.where(
+            SalesInvoice.status.in_(
+                [SalesInvoiceStatus.POSTED.value, SalesInvoiceStatus.PARTIALLY_PAID.value]
+            ),
+            SalesInvoice.total > SalesInvoice.amount_paid + SalesInvoice.amount_credited,
+        ).order_by(SalesInvoice.invoice_date, SalesInvoice.created_at, SalesInvoice.id)
+    else:
+        stmt = stmt.order_by(*NEWEST_INVOICE)
+    return _invoice_summaries(db, stmt.limit(limit))
+
+
+def page_sales_invoices(
+    db: Session,
+    *,
+    customer_id: uuid.UUID | None = None,
+    status_filter: str | None = None,
+    search: str | None = None,
+    sort: str | None = None,
+    can_see_costs: bool = True,
+    page: int = 1,
+    page_size: int = 50,
+    scope: BranchScope,
+) -> tuple[list[SalesInvoiceSummaryOut], int]:
+    stmt = _invoices_stmt(scope, customer_id, status_filter).join(
+        Recipient, Recipient.id == SalesInvoice.customer_id
+    )
+    term = (search or "").replace("\x00", "").strip()
+    if term:
+        stmt = stmt.where(
+            or_(
+                SalesInvoice.invoice_number.icontains(term, autoescape=True),
+                Recipient.name.icontains(term, autoescape=True),
+                Recipient.phone.icontains(term, autoescape=True),
+            )
+        )
+    order = order_by_sort(
+        sort,
+        {
+            "invoice_number": SalesInvoice.invoice_number,
+            "customer": Recipient.name,
+            "invoice_date": SalesInvoice.invoice_date,
+            "status": SalesInvoice.status,
+            "total": SalesInvoice.total,
+            "total_cogs": SalesInvoice.total_cogs,
+            "balance_due": case(
+                (SalesInvoice.status == SalesInvoiceStatus.REVERSED.value, 0),
+                else_=func.greatest(
+                    SalesInvoice.total - SalesInvoice.amount_paid - SalesInvoice.amount_credited,
+                    0,
+                ),
+            ),
+        },
+        cost_keys=frozenset({"total_cogs"}),
+        can_see_costs=can_see_costs,
+    )
+    total = _count(db, stmt.with_only_columns(SalesInvoice.id))
+    rows = _invoice_summaries(
+        db,
+        stmt.order_by(*order, *NEWEST_INVOICE).offset((page - 1) * page_size).limit(page_size),
+    )
+    return rows, total
+
+
+def _count(db: Session, stmt: Select[Any]) -> int:
+    return db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
 
 
 def build_invoice_lines(
@@ -2295,12 +2371,20 @@ def get_customer_payment(
     return _to_customer_payment_out(p, users, branch_codes(db))
 
 
-def list_customer_payments(
-    db: Session, *, customer_id: uuid.UUID | None = None, scope: BranchScope
+def _payments_stmt(
+    scope: BranchScope, customer_id: uuid.UUID | None
+) -> Select[CustomerPayment]:
+    stmt = scope.filter(select(CustomerPayment), CustomerPayment.branch_id)
+    if customer_id is not None:
+        stmt = stmt.where(CustomerPayment.customer_id == customer_id)
+    return stmt
+
+
+def _payments_out(
+    db: Session, stmt: Select[CustomerPayment]
 ) -> list[CustomerPaymentOut]:
-    stmt = (
-        select(CustomerPayment)
-        .options(
+    rows = db.scalars(
+        stmt.options(
             selectinload(CustomerPayment.customer),
             selectinload(CustomerPayment.deposit_account),
             selectinload(CustomerPayment.payment_mode),
@@ -2308,15 +2392,80 @@ def list_customer_payments(
                 CustomerPaymentAllocation.invoice
             ),
         )
-        .order_by(CustomerPayment.payment_date.desc(), CustomerPayment.created_at.desc())
+    ).all()
+    users = dict(
+        db.execute(
+            select(User.id, User.username).where(User.id.in_({p.created_by for p in rows}))
+        )
+        .tuples()
+        .all()
     )
-    stmt = scope.filter(stmt, CustomerPayment.branch_id)
-    if customer_id is not None:
-        stmt = stmt.where(CustomerPayment.customer_id == customer_id)
-    rows = db.scalars(stmt).all()
-    users = {u.id: u.username for u in db.scalars(select(User)).all()}
     codes = branch_codes(db)
     return [_to_customer_payment_out(p, users, codes) for p in rows]
+
+
+NEWEST_PAYMENT = (
+    CustomerPayment.payment_date.desc(),
+    CustomerPayment.created_at.desc(),
+    CustomerPayment.id.desc(),
+)
+
+
+def list_customer_payments(
+    db: Session,
+    *,
+    customer_id: uuid.UUID | None = None,
+    limit: int = 500,
+    scope: BranchScope,
+) -> list[CustomerPaymentOut]:
+    """The newest payments. Pages use ``page_customer_payments``."""
+    return _payments_out(
+        db, _payments_stmt(scope, customer_id).order_by(*NEWEST_PAYMENT).limit(limit)
+    )
+
+
+def page_customer_payments(
+    db: Session,
+    *,
+    customer_id: uuid.UUID | None = None,
+    search: str | None = None,
+    sort: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+    scope: BranchScope,
+) -> tuple[list[CustomerPaymentOut], int]:
+    stmt = (
+        _payments_stmt(scope, customer_id)
+        .join(Recipient, Recipient.id == CustomerPayment.customer_id)
+        .join(Account, Account.id == CustomerPayment.deposit_account_id)
+    )
+    term = (search or "").replace("\x00", "").strip()
+    if term:
+        stmt = stmt.where(
+            or_(
+                CustomerPayment.payment_number.icontains(term, autoescape=True),
+                CustomerPayment.reference_number.icontains(term, autoescape=True),
+                Recipient.name.icontains(term, autoescape=True),
+                Recipient.phone.icontains(term, autoescape=True),
+            )
+        )
+    order = order_by_sort(
+        sort,
+        {
+            "payment_number": CustomerPayment.payment_number,
+            "customer": Recipient.name,
+            "payment_date": CustomerPayment.payment_date,
+            "deposit_account": Account.code,
+            "status": CustomerPayment.status,
+            "total_amount": CustomerPayment.total_amount,
+        },
+    )
+    total = _count(db, stmt.with_only_columns(CustomerPayment.id))
+    rows = _payments_out(
+        db,
+        stmt.order_by(*order, *NEWEST_PAYMENT).offset((page - 1) * page_size).limit(page_size),
+    )
+    return rows, total
 
 
 def create_customer_payment(

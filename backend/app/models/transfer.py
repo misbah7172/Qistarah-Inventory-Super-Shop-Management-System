@@ -268,6 +268,7 @@ class StockTransferReceiptLine(EnteredQuantity, Base):
         UUID(as_uuid=True),
         ForeignKey("stock_transfer_lines.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     item_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

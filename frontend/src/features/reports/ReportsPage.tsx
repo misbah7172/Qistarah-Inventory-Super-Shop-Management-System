@@ -233,7 +233,7 @@ export function ReportsPage({ extraReports = [] }: { extraReports?: ReportOption
           )}
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 {columns.map((col) => (

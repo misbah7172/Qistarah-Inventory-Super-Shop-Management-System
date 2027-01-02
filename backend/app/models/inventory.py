@@ -108,7 +108,8 @@ class StockMovement(Base):
         UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False
     )
     location_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
+        UUID(as_uuid=True), ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False,
+        index=True,
     )
     quantity_delta: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
     unit_of_measure: Mapped[str] = mapped_column(String(24), nullable=False)
@@ -124,10 +125,12 @@ class StockMovement(Base):
     reference_type: Mapped[str | None] = mapped_column(String(48), nullable=True)
     reference_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     reversed_movement_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("stock_movements.id", ondelete="RESTRICT"), nullable=True
+        UUID(as_uuid=True), ForeignKey("stock_movements.id", ondelete="RESTRICT"), nullable=True,
+        index=True,
     )
     journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True,
+        index=True,
     )
     scanned_barcode: Mapped[str | None] = mapped_column(String(128), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -135,7 +138,8 @@ class StockMovement(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now(),
+        index=True,
     )
 
     item: Mapped[InventoryItem] = relationship()

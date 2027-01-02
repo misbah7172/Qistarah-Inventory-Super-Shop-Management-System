@@ -1,7 +1,8 @@
 """Inter-warehouse stock transfer service: Dispatch -> In-Transit (1210) -> Receive / Shortfall."""
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -198,81 +199,129 @@ def _open_batches(
 
 
 def _transfer_batches(
-    db: Session, transfer: StockTransfer
+    db: Session, transfers: Sequence[StockTransfer]
 ) -> tuple[dict[Any, list[BatchQuantityOut]], dict[Any, list[BatchQuantityOut]]]:
     """Batches of the lines and receipt lines (by their id), and what is still open per line."""
     movements = {
-        ln.id: ln.dispatch_movement_id for ln in transfer.lines if ln.dispatch_movement_id
+        ln.id: ln.dispatch_movement_id
+        for tr in transfers
+        for ln in tr.lines
+        if ln.dispatch_movement_id
     } | {
         rl.id: rl.stock_movement_id
-        for rec in transfer.receipts
+        for tr in transfers
+        for rec in tr.receipts
         for rl in rec.lines
         if rl.stock_movement_id
     }
     moved = batch_service.parts_of_movements(db, movements.values())
     parts = {
         ln.id: batch_service.from_json(ln.batch_choices)
-        for ln in transfer.lines
+        for tr in transfers
+        for ln in tr.lines
         if ln.dispatch_movement_id is None
     } | {key: moved.get(movement_id) for key, movement_id in movements.items()}
-    left = (
-        {}
-        if transfer.status == StockTransferStatus.CANCELLED.value
-        else _open_batches(db, transfer.lines)
+    left = _open_batches(
+        db,
+        [
+            ln
+            for tr in transfers
+            if tr.status != StockTransferStatus.CANCELLED.value
+            for ln in tr.lines
+        ],
     )
     return batch_service.describe(db, parts), batch_service.describe(db, left)
 
 
 def _to_transfer_out(db: Session, transfer: StockTransfer) -> StockTransferOut:
-    loc_ids = {transfer.source_location_id, transfer.dest_location_id}
-    locs = {
-        loc.id: loc
-        for loc in db.scalars(select(Location).where(Location.id.in_(list(loc_ids)))).all()
-    }
-    src = locs.get(transfer.source_location_id)
-    dst = locs.get(transfer.dest_location_id)
-    branches = {
-        b.id: b
-        for b in db.scalars(
-            select(Branch).where(
-                Branch.id.in_([transfer.source_branch_id, transfer.dest_branch_id])
-            )
-        ).all()
-    }
-    src_branch = branches.get(transfer.source_branch_id)
-    dst_branch = branches.get(transfer.dest_branch_id)
+    return _to_transfers_out(db, [transfer])[0]
 
-    item_ids = {ln.item_id for ln in transfer.lines}
-    for rec in transfer.receipts:
-        for rl in rec.lines:
-            item_ids.add(rl.item_id)
-    items = (
-        {
+
+def _to_transfers_out(
+    db: Session, transfers: Sequence[StockTransfer]
+) -> list[StockTransferOut]:
+    """Everything the transfers need is read once for all of them."""
+    receipts = [rec for tr in transfers for rec in tr.receipts]
+    names = _TransferNames(
+        locations={
+            loc.id: loc
+            for loc in db.scalars(
+                select(Location).where(
+                    Location.id.in_(
+                        {tr.source_location_id for tr in transfers}
+                        | {tr.dest_location_id for tr in transfers}
+                    )
+                )
+            )
+        },
+        branches={
+            b.id: b
+            for b in db.scalars(
+                select(Branch).where(
+                    Branch.id.in_(
+                        {tr.source_branch_id for tr in transfers}
+                        | {tr.dest_branch_id for tr in transfers}
+                    )
+                )
+            )
+        },
+        items={
             i.id: i
             for i in db.scalars(
-                select(InventoryItem).where(InventoryItem.id.in_(list(item_ids)))
-            ).all()
-        }
-        if item_ids
-        else {}
+                select(InventoryItem).where(
+                    InventoryItem.id.in_(
+                        {ln.item_id for tr in transfers for ln in tr.lines}
+                        | {rl.item_id for rec in receipts for rl in rec.lines}
+                    )
+                )
+            )
+        },
+        users=dict(
+            db.execute(
+                select(User.id, User.username).where(
+                    User.id.in_(
+                        {
+                            user_id
+                            for tr in transfers
+                            for user_id in (
+                                tr.created_by,
+                                tr.dispatched_by,
+                                tr.shortfall_closed_by,
+                                tr.cancelled_by,
+                            )
+                            if user_id is not None
+                        }
+                        | {rec.received_by for rec in receipts}
+                    )
+                )
+            )
+            .tuples()
+            .all()
+        ),
     )
+    batches, batches_open = _transfer_batches(db, transfers)
+    return [_transfer_out(tr, names, batches, batches_open) for tr in transfers]
 
-    user_ids = {transfer.created_by}
-    for uid in (
-        transfer.dispatched_by,
-        transfer.shortfall_closed_by,
-        transfer.cancelled_by,
-    ):
-        if uid is not None:
-            user_ids.add(uid)
-    for rec in transfer.receipts:
-        user_ids.add(rec.received_by)
-    users = {
-        u.id: u.username
-        for u in db.scalars(select(User).where(User.id.in_(list(user_ids)))).all()
-    }
 
-    batches, batches_open = _transfer_batches(db, transfer)
+@dataclass(frozen=True)
+class _TransferNames:
+    locations: dict[uuid.UUID, Location]
+    branches: dict[uuid.UUID, Branch]
+    items: dict[uuid.UUID, InventoryItem]
+    users: dict[uuid.UUID, str]
+
+
+def _transfer_out(
+    transfer: StockTransfer,
+    names: _TransferNames,
+    batches: dict[Any, list[BatchQuantityOut]],
+    batches_open: dict[Any, list[BatchQuantityOut]],
+) -> StockTransferOut:
+    items, users = names.items, names.users
+    src = names.locations.get(transfer.source_location_id)
+    dst = names.locations.get(transfer.dest_location_id)
+    src_branch = names.branches.get(transfer.source_branch_id)
+    dst_branch = names.branches.get(transfer.dest_branch_id)
     lines_out: list[StockTransferLineOut] = []
     for ln in transfer.lines:
         item = items.get(ln.item_id)
@@ -425,7 +474,7 @@ def list_transfers(
             | (StockTransfer.dest_location_id == location_id)
         )
     rows = list(db.scalars(stmt).all())
-    return [_to_transfer_out(db, tr) for tr in rows]
+    return _to_transfers_out(db, rows)
 
 
 def get_transfer(

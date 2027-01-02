@@ -39,10 +39,12 @@ This guide explains how to use every part of the platform in simple, everyday la
 
 Use the left sidebar to switch between areas:
 
-- **Dashboard:** Today's overview (Total Stock Value, Item counts, Open Purchase Orders, Shipments, Low-Stock warnings, Recent Activity).
+- **Dashboard:** Today's overview. You only see the cards that your role may see.
+  - **Total money in all accounts**, and how it is split: **Cash** (safes, cash drawers and Cash on Hand), **Mobile wallets** (bKash, Nagad, Rocket) and **Bank and other accounts**. When one branch is selected, the cards show what that branch received and paid; choose **All branches** for the real balances.
+  - **Sales today**, **Customers owe us**, **We owe suppliers**, **Stock value**, units, products, open purchase orders, items to reorder, items below zero and expiring batches. Cashiers do not see money or sales, because they count the cash first.
 - **Barcode Scanner** (also **Quick Scan** button at the top right): Instantly look up, edit, or add items by scanning barcodes or QR codes.
 - **Inventory:** Master list of every product and service you buy, build, or sell.
-- **Services** and other type pages: the same list, filtered by type.
+- **Sort any list:** click a column heading to sort, click again to turn the order around, a third time for the usual order. Lists with pages are sorted over all pages. Empty values and totals stay at the end.
 - **BOM / Composition:** Build lists (recipes) showing which parts make up a module or finished machine.
 - **Manufacturing:** Turn parts into modules, or modules/parts into finished machines.
 - **Purchase Orders:** Order items from suppliers and receive incoming deliveries.
@@ -69,7 +71,7 @@ Older items may still have one of these assembly types. They keep working, but y
 2. **Factory-Made Module:** Ready-made assemblies you buy complete from a supplier. You can optionally list what is inside them for reference, without deducting your own loose parts.
 3. **Custom-Made Module:** Sub-assemblies that your team builds in-house using your own parts.
 4. **Finished Machine:** Complete final products built from your parts and/or modules, ready to deliver to customers.
-5. **Service:** Non-physical services you buy or sell (for example: domain registration, software subscriptions, cloud hosting, installation, maintenance, support). Services do not track warehouse stock or serial numbers and can be set as **One-Time** or **Recurring (e.g. 12-Month Period)**. When a recurring service is delivered on a Shipment or received on a Purchase Order, its renewal date (+12 months) is tracked under **Services → Recurring Renewals**, on the **Dashboard**, and in **Reports**.
+5. **Service:** Non-physical services you buy or sell (for example: domain registration, software subscriptions, cloud hosting, installation, maintenance, support). Services do not track warehouse stock or serial numbers and can be set as **One-Time** or **Recurring (e.g. 12-Month Period)**. When a recurring service is delivered on a Shipment or received on a Purchase Order, its renewal date (+12 months) is tracked in **Reports → Recurring Services & Renewals**.
 
 ### What does "Individually Serialized" mean?
 - **Checked (ON):** Every single unit gets its own unique serial number (either scanned from the manufacturer's `S/N:` sticker when receiving stock/POs, or auto-generated like `QST-FD-000001`). Use this for **printers, finished machines, or any component/module** where you need to know which exact serial number is in stock versus installed inside which module or machine.
@@ -81,7 +83,7 @@ For goods with a batch number or an expiry date (food, medicine, cosmetics), tic
 
 ## 4. Adding & Editing Items
 
-You can add items from **Inventory** or **Services**:
+You can add items from **Inventory**:
 
 ### Option A: Add a Basic Item (`+ New Item`)
 1. Click **+ New Item**.
@@ -445,13 +447,13 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 | Business / QuickBooks Tool | Where to Open in the Menu | What It Tracks |
 | :--- | :--- | :--- |
 | **Company Currency & Prefixes** | **Users & Settings → System & Scale** | Company name, currency code & symbol (`$`, `৳`, `€`), and code prefixes |
-| **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines / Services** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
+| **Item Cost & Selling Price** | **Inventory** (or **Components / Modules / Machines** → `+ New Item` / `Edit`) | Weighted-average unit cost, retail/selling price, and stock value |
 | **Vendor & Customer Book** | **Recipients** | Saved supplier and customer contacts, emails, phones, and multiple addresses |
 | **Supplier Orders & Restock List** | **Purchase Orders** (**Purchase Orders** & **Low-Stock Reorder** tabs) | Low-stock auto-reorder list, Draft → Ordered → Received tracking, On-Order qty, printable PO |
 | **Delivery Pricing & Packing Slips** | **Shipments** | Line-item selling prices, printable A4 packing slips (with optional price toggle), and delivery tracking |
 | **Cost of Goods Sold (COGS) & Margin** | **Reports → Shipped COGS & Gross Margin** | Cost vs. billed revenue and gross profit margin on shipped products and services |
 | **Inventory Asset Valuation** | **Dashboard** & **Reports** | Total value of loose shelf stock plus parts built inside custom modules & machines |
-| **Recurring Service Renewals (12-Mo)** | **Services → Recurring Renewals** & **Dashboard** | 12-month & custom renewal dates for clients and vendors (`Active`, `Due Soon ≤ 30d`, `Overdue`) |
+| **Recurring Service Renewals (12-Mo)** | **Reports → Recurring Services & Renewals** | 12-month & custom renewal dates for clients and vendors (`Active`, `Due Soon ≤ 30d`, `Overdue`) |
 | **Financial Ledger & Reconciliation** | **Stock Movements** | Full journal of every stock/cost change, **Reverse** entries, and **Verify Ledger Reconciliation** |
 | **Accounting / Spreadsheet Export** | **Reports → Export CSV** | Downloads valuation, COGS, purchase orders, and renewals as `.csv` for Excel or bookkeeping |
 
@@ -470,7 +472,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
    - **Selling Price (optional)** (or **Service Price / Rate** for services). This is the head-office retail price. Other prices are in **Sales → Price List**.
 2. As you receive new stock at updated supplier prices (**Receive Stock** or **Purchase Orders → Receive Goods**), the system recalculates the item's **weighted-average unit cost** automatically.
 3. When creating a BOM in **With BOM** or **BOM / Composition**, click **Use as Unit Cost** to roll up the exact parts cost into the finished module or machine.
-4. Check live totals anytime on the **Dashboard** (**Loose Stock Value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
+4. Check live totals anytime on the **Dashboard** (**Stock value** card) or on any **Item Detail** page (**Avg Unit Cost**, **On-Hand Stock Value**, **Selling Price**).
 
 #### C. Order From Suppliers & Prevent Stockouts (`Purchase Orders`)
 1. Open **Purchase Orders → Low-Stock Reorder** to see every product whose stock, open orders and incoming transfers are at or below its **reorder level**.
@@ -494,12 +496,12 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 - **Inventory Valuation (Loose Assets):** In **Reports**, shows current shelf quantity, unit cost, total asset value, and potential retail value per item.
 - **Loose vs. Embedded Component Valuation:** Shows both loose shelf stock value AND value currently sitting inside custom-made modules and finished machines.
 - **Auditable Journal & Reversals (`Stock Movements`):** Every receipt, build, adjustment, return, and shipment is recorded in an append-only ledger with value impact. To fix a past mistake without erasing history, click **Reverse** on a row and enter a reason. Movements created by a document (PO receipts, stock adjustments, transfers, shipments, sales, purchase returns) cannot be reversed here — use that document's own reverse/return action so the document and the General Ledger stay in sync.
-- **Verify Ledger Reconciliation:** Click **Verify Ledger Reconciliation** at the top right of **Stock Movements** to double-check that every warehouse balance matches the ledger sum with zero discrepancies.
+- **Verify Ledger Reconciliation:** Click **Verify Ledger Reconciliation** at the top right of **Stock Movements** to check that the stock of every item in every location equals the sum of its movements, and that batches add up. It only reads; nothing is changed. Every difference is listed with the item, the location and both quantities. People who may see costs and accounting also see the stock value next to the Inventory account. Goods received without a purchase order are not booked in accounting, so they show up there as a difference.
 
-#### F. Manage 12-Month Recurring Services (`Services` & `Dashboard`)
-1. Under **Services** (or `+ New Item` → **Service**), turn on **Recurring service** and keep **12 months** (or pick another period).
-2. Confirming a client **Shipment** or receiving a supplier **Purchase Order** for that service automatically creates a renewal schedule under **Services → Recurring Renewals**.
-3. Check **Dashboard → Upcoming Service Renewals (Next 30 Days & Overdue)** for upcoming renewals, click **Renew (+12m)** after renewal, or export **Reports → Recurring Services & Renewals (12-Mo)**.
+#### F. Manage 12-Month Recurring Services (`Inventory` & `Reports`)
+1. Under **Inventory → + New Item → Service**, turn on **Recurring service** and keep **12 months** (or pick another period).
+2. Confirming a client **Shipment** or receiving a supplier **Purchase Order** for that service automatically creates a renewal schedule.
+3. See upcoming and overdue renewals in **Reports → Recurring Services & Renewals (12-Mo)**, where you can also export them. The separate Services page was removed.
 
 > **ERP Phase 1 Active:** Full double-entry Chart of Accounts, General Ledger Journals, Fiscal Period locking, per-warehouse Weighted Average Cost, and one-time CSV Opening Setup are now live under **Accounting & GL** and **Opening Setup**.
 
@@ -507,7 +509,7 @@ This platform includes QuickBooks-style purchasing, costing, valuation, recurrin
 1. Open **Accounting & GL**:
    - **Chart of Accounts:** Review seeded control accounts (`1000` Cash, `1010` Operating Bank, `1100` AR, `1200` Inventory Asset, `2000` AP, `2100` GRNI, `3000` Opening Balance Equity, `4000` Sales Revenue, `5000` COGS, `6000` Operating Expenses) or add custom accounts (`+ New Account`).
    - **Journal Entries:** Create balanced double-entry journals (Debits must equal Credits before posting), save drafts, post, or **Reverse** posted entries without deleting history. Only manual and opening-balance journals can be reversed from this screen; journals created by bills, payments, invoices, receipts, returns, transfers or adjustments must be reversed from that document.
-   - **Fiscal Years & Periods:** Create fiscal years and **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
+   - **Fiscal Years & Periods:** A new fiscal year is added by itself when the last one has ended; you can also create one earlier by hand. **Close / Reopen** monthly accounting periods to prevent unauthorized posting into closed months.
    - **Verify GL Integrity:** Checks that total posted Debits equal Credits, account projection balances match ledger lines, and Inventory Subledger value matches Inventory GL balance.
 2. Open **Opening Setup** to bring your data in at the start (next section).
 
@@ -586,6 +588,7 @@ If the connection breaks during an import, the page says *We do not know if it w
 1. **Customers Directory (`Customers`):** Maintain customer payment terms, optional Credit Limits, and live **Open AR** balances.
 2. **Quotations / Estimates (`Quotations`):** Build proposals using QuickBooks-style **`+/-`** line controls and line discounts (`-`). Quotations have zero stock/GL impact and convert in one click into Sales Invoices without retyping.
 3. **Sales Invoices & Collections (`Sales Invoices`):**
+   - **Find an invoice or a payment:** type the number, or the customer's name or phone. The list shows 50 per page; search and sorting work over all of them.
    - **Standalone / Quote Invoice:** Posting deducts warehouse stock & serials and posts **Dr Accounts Receivable `1100` / Cr Sales Revenue `4000`** plus **Dr COGS `5000` / Cr Inventory `1200`**.
    - **Invoice from Confirmed Shipment:** Bills any dispatched shipment via **Invoice from Shipment** (clears `1400 Shipped Not Invoiced` into `5000 COGS` without deducting inventory a second time).
    - **Credit Limit & Collections:** Admin can override credit-limit blocks with a reason, collect partial or multi-invoice payments (**Dr Bank-Cash / Cr AR `1100`**), and monitor live **AR (1100)** and **SNI (1400)** reconciliation.
@@ -656,7 +659,7 @@ If what you need is not in a dropdown, you do not have to leave the screen:
 | --- | --- | --- |
 | Vendor dropdown (Bills, Bill Payments, Expenses, Purchase Orders, Purchase Returns, Fixed Assets, Recurring) | **Vendors** | Admin, Inventory Manager, Operator |
 | Customer dropdown (Quotations, Sales Invoices, Customer Payments, Quick Sale, Recurring) | **Customers** | Admin, Inventory Manager, Operator |
-| Item dropdown (Purchase Orders, Quotations / Invoices lines, Stock Adjustments, BOMs, Services, Recurring) | **Inventory** (item catalogue), with zero stock | Users with item edit rights |
+| Item dropdown (Purchase Orders, Quotations / Invoices lines, Stock Adjustments, BOMs, Recurring) | **Inventory** (item catalogue), with zero stock | Users with item edit rights |
 | Account dropdown (Journal Entries, Banking, Expenses, Bills, Stock Adjustments, Fixed Assets, Recurring, payment / deposit accounts) | **Chart of Accounts** | Admin |
 | Warehouse / location dropdown (Invoices, Quotations, Quick Sale, Sales Returns, Expenses, Transfers destination, Fixed Assets) | **Users & Settings → Locations** | Users with location edit rights |
 

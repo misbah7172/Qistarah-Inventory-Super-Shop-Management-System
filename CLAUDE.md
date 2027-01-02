@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        43 migrations (through phase 42, checkout);
-                           head = b3f7a1c9e264.
-  tests/                   75 pytest files, 1,004 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        44 migrations (through phase 43, indexes);
+                           head = c4a8d2f6b317.
+  tests/                   85 pytest files, 1,105 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -183,6 +183,10 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.
 - **Frontend:** API calls only through `apiRequest` (`@/lib/api`); server state via TanStack Query; forms RHF + Zod; money via `lib/currency.ts`; CSV export `lib/csvExport.ts`; CSV import `components/common/CsvImport.tsx`; print via `lib/printHtml.ts`; permission-gated buttons via `useAuth().hasPermission("x:y")`. Pages are large (600–1500 lines) — read ranges, not whole files.
+- **Sorting of tables (`components/ui/table.tsx`, `lib/tableSort.ts`, `services/sorting.py`):** every list table is sortable. Whole list on the screen: `<Table sortable>`; give a cell `data-sort` when its text is not what counts, rows `data-detail` (stay below the row before) or `data-fixed` (totals, stay last). List with pages: `useServerSort` + `<Table sortable={sort}>` + `<TableHead sortKey="...">`, and the endpoint takes `sort=key|-key` through `sorting.order_by_sort` (fixed list of columns, unknown = 422, cost column without `costs:read` = 403). Never sort one page of a paged list on the screen. Not sortable: entry forms, registers with a running balance, financial statements.
+- **Fiscal years:** `ensure_fiscal_year_of_today` adds the years after the last one until today is covered. It never commits, because it runs inside postings (`resolve_open_period_for_date`, drawers) and at startup.
+- **Dashboard (`GET /dashboard/summary`, `dashboard_service`):** one request with all figures, each from SQL; a part is null without the right to see it. Cash = safes, drawers and account 1000; wallets = settlement accounts of mobile payment modes; the rest = bank. Never show cashiers money or the sales of the day (they count first).
+- **Queries:** no query per row in a list (collect the ids, load once; `test_a_longer_list_needs_no_more_queries` guards this), totals with SQL aggregates, lists that grow without end come in pages. New foreign keys and filter columns get `index=True` and a migration. Connection pool: 10 + 30 overflow.
 - **Backend tests:** `tests/conftest.py` drops/recreates `public` schema of `qistarah_inventory_test`, runs Alembic `head`, truncates tables before each test. Fixtures: `db_session`, `client` (sync `TestClient`, `get_db` overridden), helpers `make_user(db, username=..., role=UserRole.X)` and `login_client(client, username)` → `{"X-CSRF-Token": ...}` headers. Mirror the phase test closest to your change: `tests/test_erp_phase2_purchasing_ap_expenses.py`, `test_erp_phase3_sales_ar_quotations.py`, `test_erp_phase4_transfers_adjustments.py`, `test_erp_phase5_banking.py`, `test_erp_phase5_recurring.py`, `test_erp_phase5_fixed_assets.py`, `test_erp_phase6_reports_quick_sale.py`, `test_erp_review_fixes.py`.
 
 ## Invariants — never break

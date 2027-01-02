@@ -48,10 +48,6 @@ import {
   VariantGeneratorDialog,
 } from "@/features/items/VariantGeneratorDialog";
 import { LabelPrintDialog } from "@/features/scanner/LabelPrintDialog";
-import {
-  formatRenewalStatus,
-  renewalBadgeVariant,
-} from "@/features/items/ServicesPage";
 import { SpecValue } from "@/components/SpecValue";
 import { apiRequest } from "@/lib/api";
 import { useCanReceive } from "@/lib/batches";
@@ -70,7 +66,6 @@ import type {
   ItemWithStock,
   PaginatedResponse,
   SerialUnit,
-  ServiceSubscription,
   StockMovement,
   VariantGroup,
 } from "@/types/api";
@@ -142,13 +137,6 @@ export function ItemDetailPage() {
         `/movements?item_id=${itemId}&page=1&page_size=25`
       ),
     enabled: Boolean(itemId),
-  });
-
-  const serviceSubsQuery = useQuery({
-    queryKey: ["service-subscriptions", { itemId }],
-    queryFn: () =>
-      apiRequest<ServiceSubscription[]>(`/service-subscriptions?service_item_id=${itemId}`),
-    enabled: Boolean(itemId && itemQuery.data?.item_type === "service"),
   });
 
   const itemSerialsQuery = useQuery({
@@ -552,73 +540,13 @@ export function ItemDetailPage() {
           </CardContent>
         </Card>
 
-        {isService && (
-          <Card className="lg:col-span-2">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle>Recurring Service Schedules</CardTitle>
-              </div>
-              <Link to="/services" className="text-xs font-medium text-primary hover:underline">
-                Manage Renewals →
-              </Link>
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Code</TableHead>
-                    <TableHead>Client / Vendor</TableHead>
-                    <TableHead>Cycle</TableHead>
-                    <TableHead>Next Renewal</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(serviceSubsQuery.data ?? []).length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
-                        No recurring schedules recorded yet for this service.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    serviceSubsQuery.data?.map((sub) => (
-                      <TableRow key={sub.id}>
-                        <TableCell className="font-mono text-xs font-medium">
-                          {sub.subscription_code}
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm font-medium">{sub.party_name}</div>
-                          {sub.reference_label && (
-                            <div className="font-mono text-xs text-muted-foreground">
-                              <SpecValue value={sub.reference_label} />
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {sub.billing_period_months} mo
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{sub.next_renewal_date}</TableCell>
-                        <TableCell>
-                          <Badge variant={renewalBadgeVariant(sub.renewal_status)}>
-                            {formatRenewalStatus(sub)}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        )}
-
         {!isService && (
           <Card className="lg:col-span-2">
             <CardHeader>
               <CardTitle>Stock by Location</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Location</TableHead>
@@ -707,7 +635,7 @@ export function ItemDetailPage() {
             )}
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table sortable>
               <TableHeader>
                 <TableRow>
                   <TableHead>Serial Number</TableHead>

@@ -822,7 +822,7 @@ def list_barcodes(
     stmt = (
         select(Barcode)
         .options(
-            joinedload(Barcode.item),
+            joinedload(Barcode.item).joinedload(InventoryItem.brand_ref),
             joinedload(Barcode.item_unit),
             joinedload(Barcode.serial_unit).joinedload(SerialUnit.current_location),
         )
@@ -843,7 +843,16 @@ def list_barcodes(
             b
             for b in rows
             if not (
-                (b.serial_unit is not None and not _serial_in_read_scope(db, scope, b.serial_unit))
+                (
+                    b.serial_unit is not None
+                    and not serial_visible(
+                        scope,
+                        b.serial_unit.current_location.branch_id
+                        if b.serial_unit.current_location is not None
+                        else None,
+                        head_office_visible=ho_visible,
+                    )
+                )
                 or (b.entity_type == "shipment" and not ho_visible)
             )
         ]

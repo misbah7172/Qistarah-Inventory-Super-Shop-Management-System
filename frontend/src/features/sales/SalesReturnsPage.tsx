@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, Minus, Plus, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { BatchChooser, BatchSummary, StockBatchChooser } from "@/components/common/BatchPicker";
 import { BranchBadge } from "@/components/common/BranchBadge";
@@ -49,6 +49,7 @@ import type {
   BatchQuantity,
   CustomerSummary,
   Location,
+  PaginatedResponse,
   SalesInvoiceDetail,
   SalesInvoiceSummary,
   SalesReturnOut,
@@ -91,6 +92,12 @@ export function SalesReturnsPage() {
 
   const [customerId, setCustomerId] = useState("");
   const [invoiceId, setInvoiceId] = useState("");
+  const [typedInvoice, setTypedInvoice] = useState("");
+  const [invoiceSearch, setInvoiceSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setInvoiceSearch(typedInvoice.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [typedInvoice]);
   const [locationId, setLocationId] = useState("");
   const [returnDate, setReturnDate] = useState(businessToday);
   const [reason, setReason] = useState("");
@@ -108,10 +115,14 @@ export function SalesReturnsPage() {
   });
 
   const invoicesQuery = useQuery({
-    queryKey: ["sales", "invoices", customerId],
+    queryKey: ["sales", "invoices", "of-customer", customerId, invoiceSearch],
     queryFn: () =>
-      apiRequest<SalesInvoiceSummary[]>(
-        `/sales/invoices${customerId ? `?customer_id=${encodeURIComponent(customerId)}` : ""}`
+      apiRequest<PaginatedResponse<SalesInvoiceSummary>>(
+        `/sales/invoices/page?${new URLSearchParams({
+          customer_id: customerId,
+          search: invoiceSearch,
+          page_size: "200",
+        }).toString()}`
       ),
     enabled: createOpen && Boolean(customerId),
   });
@@ -230,7 +241,7 @@ export function SalesReturnsPage() {
     (r) => Number(r.qty) > 0 && chosenProblem(r.batches, r.qty) !== null
   );
 
-  const eligibleInvoices = (invoicesQuery.data ?? []).filter(
+  const eligibleInvoices = (invoicesQuery.data?.items ?? []).filter(
     (inv) => inv.status === "posted" || inv.status === "partially_paid" || inv.status === "paid"
   );
   const returns = returnsQuery.data ?? [];
@@ -248,6 +259,7 @@ export function SalesReturnsPage() {
           <Button
             onClick={() => {
               setCustomerId("");
+              setTypedInvoice("");
               setInvoiceId("");
               setReason("");
               setRows([]);
@@ -262,7 +274,7 @@ export function SalesReturnsPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Return #</TableHead>
@@ -366,6 +378,7 @@ export function SalesReturnsPage() {
                   value={customerId}
                   onChange={(e) => {
                     setCustomerId(e.target.value);
+                    setTypedInvoice("");
                     setInvoiceId("");
                     setRows([]);
                   }}
@@ -380,6 +393,19 @@ export function SalesReturnsPage() {
               </div>
               <div className="space-y-1">
                 <Label>Posted Invoice *</Label>
+                {(invoiceSearch || (invoicesQuery.data?.total ?? 0) > 20) && (
+                  <Input
+                    aria-label="Find the invoice number"
+                    placeholder="Find the invoice number..."
+                    maxLength={48}
+                    value={typedInvoice}
+                    onChange={(e) => {
+                      setTypedInvoice(e.target.value);
+                      setInvoiceId("");
+                      setRows([]);
+                    }}
+                  />
+                )}
                 <Select value={invoiceId} onChange={(e) => void loadInvoiceLines(e.target.value)}>
                   <option value="">Select invoice...</option>
                   {eligibleInvoices.map((inv) => (

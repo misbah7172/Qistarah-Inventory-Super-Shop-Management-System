@@ -160,7 +160,7 @@ export function SerialsTableCard({
         </div>
 
         <div className="overflow-hidden rounded-md border">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Serial Number</TableHead>

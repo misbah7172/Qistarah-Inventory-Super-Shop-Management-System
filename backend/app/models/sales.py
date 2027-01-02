@@ -359,6 +359,7 @@ class SalesInvoiceLine(EnteredPrice, MinimumPriceSnapshot, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     shipment_item_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -526,6 +527,7 @@ class CustomerPaymentAllocation(Base):
         UUID(as_uuid=True),
         ForeignKey("sales_invoices.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     amount_applied: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
 
@@ -639,11 +641,13 @@ class SalesReturnLine(EnteredPrice, Base):
         UUID(as_uuid=True),
         ForeignKey("inventory_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     sales_invoice_line_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("sales_invoice_lines.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     stock_movement_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

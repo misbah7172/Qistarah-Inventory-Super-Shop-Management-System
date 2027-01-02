@@ -393,7 +393,7 @@ export function CountersPage() {
                   : "No counters yet. Save the account of the safe first."}
               </p>
             ) : (
-              <Table>
+              <Table sortable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Counter</TableHead>
@@ -450,7 +450,7 @@ export function CountersPage() {
         </CardHeader>
         <CardContent>
           {modesQuery.isError && <Alert variant="destructive">{modesQuery.error.message}</Alert>}
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Method</TableHead>

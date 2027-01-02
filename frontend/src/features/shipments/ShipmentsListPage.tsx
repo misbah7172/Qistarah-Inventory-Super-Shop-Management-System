@@ -164,7 +164,7 @@ export function ShipmentsListPage() {
 
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table sortable>
             <TableHeader>
               <TableRow>
                 <TableHead>Shipment ID</TableHead>
@@ -221,7 +221,7 @@ export function ShipmentsListPage() {
                         {sh.status.replace(/_/g, " ")}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell data-sort={sh.shipment_date ?? sh.created_at} className="text-xs text-muted-foreground">
                       {sh.shipment_date ?? new Date(sh.created_at).toLocaleDateString()}
                     </TableCell>
                     {canPrepare && (

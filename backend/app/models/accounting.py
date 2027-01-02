@@ -181,6 +181,7 @@ class JournalEntry(Base):
         UUID(as_uuid=True),
         ForeignKey("journal_entries.id", ondelete="RESTRICT"),
         nullable=True,
+        index=True,
     )
     is_opening: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
