@@ -245,6 +245,7 @@ _CASHIER = frozenset(
         "documents:read",
         "sales:write",
         "pos:sell",  # phase 42: the counter only; other invoices still need sales:post
+        "pos:hold",  # phase 44
         "pos:open_drawer",  # phase 41: the own drawer
         "pos:close_drawer",
     }
@@ -304,6 +305,7 @@ _BRANCH_MANAGER = frozenset(
         "recurring:read",
         "fixed_assets:read",
         "pos:sell",  # phase 42
+        "pos:hold",  # phase 44
         "pos:approve",  # phase 42: up to the discount limits of the role
         "pos:open_drawer",
         "pos:close_drawer",

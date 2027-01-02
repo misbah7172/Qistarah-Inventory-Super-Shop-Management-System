@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Printer, ShieldCheck, Trash2 } from "lucide-react";
+import { Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
@@ -18,14 +18,14 @@ import { Select } from "@/components/ui/select";
 import { useAuth } from "@/features/auth/useAuth";
 import { errorText, paisa, useCashPost, usePaymentModes } from "@/features/pos/cashApi";
 import { DiscountInput } from "@/features/pos/DiscountInput";
-import { badDiscount, discountFields, NO_DISCOUNT, type Discount } from "@/features/pos/discount";
+import { badDiscount, discountFields, type Discount } from "@/features/pos/discount";
+import { useShortcuts } from "@/features/pos/useShortcuts";
 import { SaleError } from "@/features/sales/SaleError";
 import { connected, newKey } from "@/features/stock-counts/countApi";
 import { ApiError, apiRequest } from "@/lib/api";
 import { useCurrency } from "@/lib/currency";
 import { minPriceOverride } from "@/lib/prices";
-import { printElementInIframe } from "@/lib/printHtml";
-import { formatQuantity, fromScaled, typedPrice } from "@/lib/units";
+import { fromScaled } from "@/lib/units";
 import type { CheckoutOut, PosApproval, PricedCart } from "@/types/api";
 
 /** Mutation key: the cart of the page is locked while a bill is saved. */
@@ -56,11 +56,21 @@ interface CounterCheckoutProps {
   lines: Record<string, unknown>[] | null;
   customerId: string;
   locationId: string;
+  /** Of the page, because it goes on hold with the lines. */
+  billDiscount: Discount;
+  onBillDiscount: (discount: Discount) => void;
   onDone: (sale: CheckoutOut) => void;
 }
 
 /** Discount, payments and approval of a counter sale. The server calculates the bill. */
-export function CounterCheckout({ lines, customerId, locationId, onDone }: CounterCheckoutProps) {
+export function CounterCheckout({
+  lines,
+  customerId,
+  locationId,
+  billDiscount,
+  onBillDiscount,
+  onDone,
+}: CounterCheckoutProps) {
   const { hasPermission } = useAuth();
   const { symbol } = useCurrency();
   const queryClient = useQueryClient();
@@ -69,13 +79,13 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
   const money = (v: string | bigint) =>
     formatCurrency(typeof v === "bigint" ? fromScaled(v, 2) : v, symbol);
 
-  const [billDiscount, setBillDiscount] = useState<Discount>(NO_DISCOUNT);
   const [parts, setParts] = useState<Part[]>(() => [newPart()]);
   const [payLater, setPayLater] = useState(false);
   const [received, setReceived] = useState("");
   const [override, setOverride] = useState<{ reason: string; for: string } | null>(null);
   const [approval, setApproval] = useState<{ given: PosApproval; for: string } | null>(null);
   const [asking, setAsking] = useState(false);
+  const paymentRef = useRef<HTMLDivElement>(null);
 
   // ------------------------------------------------------------------------ the bill
   const discountWrong = badDiscount(billDiscount);
@@ -188,6 +198,30 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
     setParts((all) => all.map((p) => (p.key === key ? { ...p, ...patch } : p)));
   const single = parts.length === 1;
 
+  const complete = () => {
+    if (!ready || saleMut.isPending) return;
+    if (needs.length > 0 && !given) setAsking(true);
+    else saleMut.mutate();
+  };
+  const isExactCash =
+    single && !later && !received.trim() && entered[0].blank && entered[0].mode?.kind === "cash";
+  const payExactCash = () => {
+    if (isExactCash) return complete();
+    // Something else was entered: show the change first, the next press completes the sale.
+    setParts([newPart()]);
+    setPayLater(false);
+    setReceived("");
+  };
+  useShortcuts({
+    F8: () => {
+      const box = paymentRef.current;
+      (box?.querySelector<HTMLElement>("input[inputmode=decimal]") ??
+        box?.querySelector<HTMLElement>("button, input"))?.focus();
+    },
+    F9: payExactCash,
+    "Ctrl+Enter": complete,
+  });
+
   return (
     <div className="space-y-3">
       <div className="space-y-1">
@@ -196,7 +230,7 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
           id="bill-discount"
           label="Discount on the bill"
           value={billDiscount}
-          onChange={setBillDiscount}
+          onChange={onBillDiscount}
         />
       </div>
 
@@ -222,122 +256,124 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
         </div>
       </div>
 
-      <div className="space-y-2">
-        {entered.map((p, index) => (
-          <div key={p.key} className={single ? "space-y-2" : "space-y-2 rounded-md border p-2"}>
-            {single ? (
-              <div className="space-y-1">
-                <Label>Payment</Label>
-                <div role="group" aria-label="Payment method" className="grid grid-cols-2 gap-2">
-                  {modes.map((m) => (
-                    <Button
-                      key={m.id}
-                      type="button"
-                      variant={m.id === p.mode?.id ? "default" : "outline"}
-                      aria-pressed={m.id === p.mode?.id}
-                      className="h-11"
-                      onClick={() => setPart(p.key, { modeId: m.id })}
-                    >
-                      {m.name}
-                    </Button>
-                  ))}
+      <div ref={paymentRef} className="space-y-3">
+        <div className="space-y-2">
+          {entered.map((p, index) => (
+            <div key={p.key} className={single ? "space-y-2" : "space-y-2 rounded-md border p-2"}>
+              {single ? (
+                <div className="space-y-1">
+                  <Label>Payment</Label>
+                  <div role="group" aria-label="Payment method" className="grid grid-cols-2 gap-2">
+                    {modes.map((m) => (
+                      <Button
+                        key={m.id}
+                        type="button"
+                        variant={m.id === p.mode?.id ? "default" : "outline"}
+                        aria-pressed={m.id === p.mode?.id}
+                        className="h-11"
+                        onClick={() => setPart(p.key, { modeId: m.id })}
+                      >
+                        {m.name}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="flex gap-2">
-                <Select
-                  aria-label={`Method of payment ${index + 1}`}
-                  value={p.mode?.id ?? ""}
-                  onChange={(e) => setPart(p.key, { modeId: e.target.value })}
-                >
-                  {modes.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </Select>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Remove payment ${index + 1}`}
-                  onClick={() => setParts((all) => all.filter((x) => x.key !== p.key))}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
-            {(!single || later) && (
-              <div className="space-y-1">
-                <Label htmlFor={`amount-${p.key}`}>{later ? "Paid now" : "Amount"}</Label>
-                <Input
-                  id={`amount-${p.key}`}
-                  inputMode="decimal"
-                  placeholder={
-                    later ? "0" : blanks === 1 && p.blank && rest > 0n ? fromScaled(rest, 2) : ""
-                  }
-                  value={p.amount}
-                  onChange={(e) => setPart(p.key, { amount: e.target.value })}
-                />
-              </div>
-            )}
-            {p.mode && p.mode.kind !== "cash" && !(later && p.blank) && (
-              <div className="space-y-1">
-                <Label htmlFor={`trx-${p.key}`}>
-                  Transaction ID{p.mode.requires_reference ? " *" : ""}
-                </Label>
-                <Input
-                  id={`trx-${p.key}`}
-                  maxLength={64}
-                  value={p.reference}
-                  onChange={(e) => setPart(p.key, { reference: e.target.value })}
-                />
-              </div>
-            )}
+              ) : (
+                <div className="flex gap-2">
+                  <Select
+                    aria-label={`Method of payment ${index + 1}`}
+                    value={p.mode?.id ?? ""}
+                    onChange={(e) => setPart(p.key, { modeId: e.target.value })}
+                  >
+                    {modes.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove payment ${index + 1}`}
+                    onClick={() => setParts((all) => all.filter((x) => x.key !== p.key))}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
+              {(!single || later) && (
+                <div className="space-y-1">
+                  <Label htmlFor={`amount-${p.key}`}>{later ? "Paid now" : "Amount"}</Label>
+                  <Input
+                    id={`amount-${p.key}`}
+                    inputMode="decimal"
+                    placeholder={
+                      later ? "0" : blanks === 1 && p.blank && rest > 0n ? fromScaled(rest, 2) : ""
+                    }
+                    value={p.amount}
+                    onChange={(e) => setPart(p.key, { amount: e.target.value })}
+                  />
+                </div>
+              )}
+              {p.mode && p.mode.kind !== "cash" && !(later && p.blank) && (
+                <div className="space-y-1">
+                  <Label htmlFor={`trx-${p.key}`}>
+                    Transaction ID{p.mode.requires_reference ? " *" : ""}
+                  </Label>
+                  <Input
+                    id={`trx-${p.key}`}
+                    maxLength={64}
+                    value={p.reference}
+                    onChange={(e) => setPart(p.key, { reference: e.target.value })}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+          {parts.length < 10 && modes.length > 1 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => setParts((all) => [...all, newPart()])}
+            >
+              <Plus className="mr-1 h-4 w-4" /> {single ? "Split payment" : "Add a payment"}
+            </Button>
+          )}
+        </div>
+
+        {customerId !== "" ? (
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={payLater}
+              onChange={(e) => setPayLater(e.target.checked)}
+            />
+            The customer pays the rest later
+          </label>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            To let a customer pay later, choose the customer first.
+          </p>
+        )}
+        {due > 0n && <Row label="Due" value={money(due)} strong />}
+
+        {cashAmount > 0n && (
+          <div className="space-y-1">
+            <Label htmlFor="cash-received">Cash received</Label>
+            <Input
+              id="cash-received"
+              inputMode="decimal"
+              placeholder={fromScaled(cashAmount, 2)}
+              value={received}
+              onChange={(e) => setReceived(e.target.value)}
+            />
+            {change !== null && change >= 0n && <Row label="Change" value={money(change)} strong />}
           </div>
-        ))}
-        {parts.length < 10 && modes.length > 1 && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="w-full"
-            onClick={() => setParts((all) => [...all, newPart()])}
-          >
-            <Plus className="mr-1 h-4 w-4" /> {single ? "Split payment" : "Add a payment"}
-          </Button>
         )}
       </div>
-
-      {customerId !== "" ? (
-        <label className="flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={payLater}
-            onChange={(e) => setPayLater(e.target.checked)}
-          />
-          The customer pays the rest later
-        </label>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          To let a customer pay later, choose the customer first.
-        </p>
-      )}
-      {due > 0n && <Row label="Due" value={money(due)} strong />}
-
-      {cashAmount > 0n && (
-        <div className="space-y-1">
-          <Label htmlFor="cash-received">Cash received</Label>
-          <Input
-            id="cash-received"
-            inputMode="decimal"
-            placeholder={fromScaled(cashAmount, 2)}
-            value={received}
-            onChange={(e) => setReceived(e.target.value)}
-          />
-          {change !== null && change >= 0n && <Row label="Change" value={money(change)} strong />}
-        </div>
-      )}
 
       {discountWrong && <Alert variant="destructive">Check the discount on the bill.</Alert>}
       {problem && <Alert variant="destructive">{problem}</Alert>}
@@ -367,14 +403,14 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
         </Alert>
       )}
       {ready && needs.length > 0 && !given ? (
-        <Button className="h-12 w-full text-base" onClick={() => setAsking(true)}>
+        <Button className="h-12 w-full text-base" onClick={complete}>
           <ShieldCheck className="mr-2 h-5 w-5" /> Ask for approval
         </Button>
       ) : (
         <Button
           className="h-12 w-full text-base"
           disabled={!ready || saleMut.isPending}
-          onClick={() => saleMut.mutate()}
+          onClick={complete}
         >
           {saleMut.isPending
             ? "Saving…"
@@ -383,6 +419,9 @@ export function CounterCheckout({ lines, customerId, locationId, onDone }: Count
               : "Complete sale"}
         </Button>
       )}
+      <p className="hidden text-center text-xs text-muted-foreground lg:block">
+        F8 payment, F9 exact cash, Ctrl+Enter complete
+      </p>
       {asking && (
         <ApprovalDialog
           needs={needs}
@@ -482,102 +521,6 @@ function ApprovalDialog({ needs, bill, onClose, onApproved }: ApprovalDialogProp
             </Button>
           </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** The finished sale, to print on 80 mm paper. */
-export function CheckoutReceipt({ sale, onClose }: { sale: CheckoutOut; onClose: () => void }) {
-  const { symbol, companyName } = useCurrency();
-  const paper = useRef<HTMLDivElement>(null);
-  const money = (v: string | number) => formatCurrency(String(v), symbol);
-  const { invoice } = sale;
-  const billDiscount = Number(invoice.bill_discount_total);
-  const isDue = Number(sale.due_amount) > 0;
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Sale complete</DialogTitle>
-        </DialogHeader>
-        {Number(sale.change_due) > 0 && (
-          <p className="text-center text-2xl font-semibold">Change {money(sale.change_due)}</p>
-        )}
-        <div ref={paper} className="space-y-3 font-mono text-sm">
-          <div className="text-center">
-            <div className="font-bold">{companyName}</div>
-            <div>Sales Receipt</div>
-            <div className="text-xs">{invoice.invoice_number}</div>
-            <div className="text-xs">
-              {invoice.invoice_date}, {invoice.customer_name}
-            </div>
-          </div>
-          <table className="w-full text-xs">
-            <tbody>
-              {invoice.lines.map((l) => {
-                const own = Number(l.discount_amount) - Number(l.bill_discount_amount);
-                return (
-                  <tr key={l.id}>
-                    <td className="py-0.5">
-                      {l.item_name}
-                      <div className="text-[10px] opacity-70">
-                        {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
-                        {money(typedPrice(l.unit_price, l.entry) ?? "0")}
-                        {own > 0 && `, discount ${money(own)}`}
-                      </div>
-                    </td>
-                    <td className="text-right align-top">
-                      {money(Number(l.line_subtotal) - own)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <div className="border-t pt-2">
-            {billDiscount > 0 && (
-              <Row label="Discount on the bill" value={`-${money(billDiscount)}`} />
-            )}
-            <Row label="Total" value={money(sale.to_pay)} strong />
-            {sale.payments.map((p) => (
-              <Row
-                key={p.id}
-                label={
-                  (p.payment_mode_name ?? p.payment_method) +
-                  (p.reference_number ? ` ${p.reference_number}` : "")
-                }
-                value={money(p.total_amount)}
-              />
-            ))}
-            {sale.cash_tendered !== null && (
-              <>
-                <Row label="Cash received" value={money(sale.cash_tendered)} />
-                <Row label="Change" value={money(sale.change_due)} />
-              </>
-            )}
-            {isDue && <Row label="Due" value={money(sale.due_amount)} strong />}
-            {isDue && <Row label="Pay before" value={invoice.due_date} />}
-          </div>
-          <div className="text-center text-xs">Thank you!</div>
-        </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() =>
-              printElementInIframe(paper.current, {
-                title: "Receipt",
-                pageSizeCss: "80mm auto",
-                pageMarginMm: 3,
-              })
-            }
-          >
-            <Printer className="mr-2 h-4 w-4" /> Print receipt
-          </Button>
-          <Button autoFocus onClick={onClose}>
-            New sale
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

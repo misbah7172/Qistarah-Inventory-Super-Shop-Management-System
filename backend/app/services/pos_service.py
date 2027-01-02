@@ -27,7 +27,8 @@ from app.domain.enums import PaymentModeKind, RecipientType, SalesInvoiceStatus
 from app.domain.permissions import has_permission
 from app.domain.pricing import WALK_IN_NAME
 from app.models.auth import User
-from app.models.cash import DrawerSession
+from app.models.branch import Branch
+from app.models.cash import Counter, DrawerSession
 from app.models.catalogue import InventoryItem
 from app.models.pos import PosApproval
 from app.models.sales import SalesInvoice, SalesInvoiceLine
@@ -42,6 +43,7 @@ from app.schemas.pos import (
     PricedCartOut,
     PricedLineOut,
     PriceRequest,
+    ReceiptHeadOut,
 )
 from app.schemas.sales import (
     CustomerPaymentAllocationInput,
@@ -590,6 +592,7 @@ def checkout(
         cash_tendered=payload.cash_tendered,
         change_due=payload.cash_tendered - cash if payload.cash_tendered is not None else ZERO,
         approved_by_name=approval.approver.full_name if approval is not None else None,
+        head=_receipt_head(db, actor=actor, session=session),
     )
     store_idempotency_result(
         db, scope=guard, key=key, request_hash=req_hash, status_code=201,
@@ -597,6 +600,22 @@ def checkout(
     )
     db.commit()
     return out
+
+
+def _receipt_head(db: Session, *, actor: User, session: DrawerSession) -> ReceiptHeadOut:
+    branch = db.get(Branch, session.branch_id)
+    counter = db.get(Counter, session.counter_id)
+    assert branch is not None and counter is not None
+    return ReceiptHeadOut(
+        branch_name=branch.name,
+        branch_name_bn=branch.name_bn,
+        address=branch.address,
+        phone=branch.phone,
+        vat_bin=branch.vat_bin,
+        counter_code=counter.code,
+        cashier_name=actor.full_name,
+        sold_at=datetime.now(UTC),
+    )
 
 
 def _fixed(priced: PricedLine) -> InvoiceLineInput:

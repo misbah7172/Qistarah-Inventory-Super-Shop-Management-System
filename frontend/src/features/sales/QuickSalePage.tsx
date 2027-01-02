@@ -1,6 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Minus, Plus, Printer, ShoppingBag, Trash2 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { Minus, Pause, Plus, Printer, ReceiptText, ShoppingBag, Trash2, Undo2 } from "lucide-react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { formatCurrency } from "@/components/common/StockStatusBadge";
@@ -10,9 +10,13 @@ import {
   PartyQuickAddSelect,
 } from "@/components/common/QuickAddEntity";
 import { dayText, useCurrentDrawer, useOwnDrawerAccount } from "@/features/pos/cashApi";
-import { CHECKOUT, CheckoutReceipt, CounterCheckout } from "@/features/pos/CounterCheckout";
+import { CheckoutReceipt } from "@/features/pos/CheckoutReceipt";
+import { CHECKOUT, CounterCheckout } from "@/features/pos/CounterCheckout";
+import { CustomerFinder } from "@/features/pos/CustomerFinder";
 import { DiscountInput } from "@/features/pos/DiscountInput";
 import { badDiscount, discountFields, NO_DISCOUNT, type Discount } from "@/features/pos/discount";
+import { HeldBillsDialog, HoldDialog, useHeldBills } from "@/features/pos/HeldBills";
+import { useShortcuts } from "@/features/pos/useShortcuts";
 import { QUICK_ADD_SUBTYPES, moneyAccounts } from "@/lib/accounts";
 import { ScanBox, ScanNotice } from "@/components/common/ScanBox";
 import { StockBatchChooser } from "@/components/common/BatchPicker";
@@ -65,6 +69,7 @@ import {
 import {
   baseQuantity,
   defaultUnit,
+  entryUnit,
   formatQuantity,
   fromScaled,
   lineFields,
@@ -79,12 +84,15 @@ import { printElementInIframe } from "@/lib/printHtml";
 import type {
   Account,
   BarcodeResolveResponse,
+  Category,
   CheckoutOut,
+  CounterCustomer,
   CustomerSummary,
   ItemWithStock,
   Location,
   PaginatedResponse,
   QuickSaleOut,
+  RecalledBill,
 } from "@/types/api";
 
 interface CartLine {
@@ -140,6 +148,34 @@ function isBadQuantity(line: CartLine): boolean {
   return (line.item.whole_units_only || line.item.is_serialized) && base.includes(".");
 }
 
+/** A discount as it was typed, from the two fields of a saved bill. */
+function savedDiscount(percent: string | null, amount: string | null): Discount {
+  if (Number(amount) > 0) return { value: trimDecimal(amount), kind: "amount" };
+  return Number(percent) > 0 ? { value: trimDecimal(percent), kind: "percent" } : NO_DISCOUNT;
+}
+
+/** Lines of a bill that was on hold. Products deleted meanwhile are left out. */
+function recalledLines({ cart, items }: RecalledBill, keepPrices: boolean): CartLine[] {
+  return cart.lines.flatMap((line) => {
+    const item = items.find((i) => i.id === line.item_id);
+    if (!item) return [];
+    const { entry } = line;
+    return {
+      key: newKey(),
+      item,
+      quantity: trimDecimal(entry?.quantity ?? line.quantity),
+      unit_price: (keepPrices && trimDecimal(entry?.unit_price ?? line.unit_price)) || null,
+      unit: entryUnit(entry),
+      serials: line.serial_numbers.join(", "),
+      batches: line.batches?.length
+        ? Object.fromEntries(line.batches.map((b) => [b.batch_id, trimDecimal(b.quantity)]))
+        : null,
+      discount: savedDiscount(line.discount_percent, line.discount_amount),
+      isLabel: line.is_label,
+    };
+  });
+}
+
 export function QuickSalePage() {
   const { hasPermission, defaultBranchId } = useAuth();
   const { symbol, companyName } = useCurrency();
@@ -157,7 +193,18 @@ export function QuickSalePage() {
   const [reference, setReference] = useState("");
   const [saleKey, setSaleKey] = useState(newKey);
   const [receipt, setReceipt] = useState<QuickSaleOut | null>(null);
+  // At a counter.
   const [counterSale, setCounterSale] = useState<CheckoutOut | null>(null);
+  const [showReceipt, setShowReceipt] = useState<"new" | "copy" | null>(null);
+  const [customer, setCustomer] = useState<CounterCustomer | null>(null);
+  const [billDiscount, setBillDiscount] = useState<Discount>(NO_DISCOUNT);
+  const [dialog, setDialog] = useState<"hold" | "held" | null>(null);
+  const [notice, setNotice] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  /** The line that the keys change. Nothing chosen: the last one. */
+  const [chosenKey, setChosenKey] = useState("");
+  const customerRef = useRef<HTMLInputElement>(null);
+  const cartRef = useRef<HTMLFieldSetElement>(null);
   const receiptRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -175,15 +222,18 @@ export function QuickSalePage() {
   const counterSaving = useIsMutating({ mutationKey: CHECKOUT }) > 0;
 
   /** One more of an item; the same item in another unit is another line. */
-  const addToCart = (item: ItemWithStock, quantity: string, unit: LineUnit) =>
+  const addToCart = (item: ItemWithStock, quantity: string, unit: LineUnit) => {
+    const isSame = (l: CartLine) =>
+      l.item.id === item.id && !l.isLabel && unitKey(l.unit) === unitKey(unit);
+    const added = newKey();
+    setChosenKey(draftCart.find(isSame)?.key ?? added);
     setCart((c) => {
-      const idx = c.findIndex(
-        (l) => l.item.id === item.id && !l.isLabel && unitKey(l.unit) === unitKey(unit)
-      );
+      const idx = c.findIndex(isSame);
       const sum = idx >= 0 ? addScan(c[idx], { quantity, unit }, true) : null;
       if (sum) return c.map((l, i) => (i === idx ? { ...l, quantity: sum.quantity } : l));
-      return [...c, { key: newKey(), item, quantity, unit_price: null, unit, serials: "" }];
+      return [...c, { key: added, item, quantity, unit_price: null, unit, serials: "" }];
     });
+  };
 
   const addSerial = (item: ItemWithStock, serial: string) =>
     setCart((c) => {
@@ -256,6 +306,7 @@ export function QuickSalePage() {
     if (res.source === "scale") {
       const line = { key: newKey(), item, ...scanned, serials: "", isLabel: true };
       const unit_price = atCounter ? null : trimDecimal(res.unit_price) || null;
+      setChosenKey(line.key);
       setCart((c) => [...c, { ...line, unit_price }]);
       const label = res.label_total ? `, label ${money(res.label_total)}` : "";
       return { kind: "success", text: `${item.sku}: ${scanText(scanned, item)}${label}` };
@@ -267,19 +318,33 @@ export function QuickSalePage() {
   };
   const scan: Scan = useScan<Lookup>({ resolve: lookUp, onScan });
 
-  const term = scan.value.trim();
+  // Waits for a pause: a scanner types 13 digits, and a search for each one slows down the scan.
+  const typedTerm = scan.value.trim();
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(typedTerm), 200);
+    return () => clearTimeout(timer);
+  }, [typedTerm]);
   const itemsQuery = useQuery({
-    queryKey: ["items", "quick-sale", term],
+    queryKey: ["items", "quick-sale", term, categoryId],
     queryFn: () =>
       apiRequest<PaginatedResponse<ItemWithStock>>(
-        `/items?page=1&page_size=48${term ? `&search=${encodeURIComponent(term)}` : ""}`
+        `/items?page=1&page_size=48${term ? `&search=${encodeURIComponent(term)}` : ""}${
+          categoryId ? `&category_id=${categoryId}` : ""
+        }`
       ),
     placeholderData: (prev) => prev,
   });
   const customersQuery = useQuery({
     queryKey: ["sales", "customers"],
     queryFn: () => apiRequest<CustomerSummary[]>("/sales/customers"),
+    enabled: !drawerQuery.isLoading && !atCounter,
   });
+  const categoriesQuery = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => apiRequest<Category[]>("/categories"),
+  });
+  const categories = (categoriesQuery.data ?? []).filter((x) => x.is_active && !x.parent_id);
   const locationsQuery = useQuery({
     queryKey: ["locations"],
     queryFn: () => apiRequest<Location[]>("/locations"),
@@ -339,6 +404,11 @@ export function QuickSalePage() {
 
   useOnBranchSwitch(() => changeLocation(""));
 
+  const chooseCustomer = (found: CounterCustomer | null) => {
+    setCustomer(found);
+    setCustomerId(found?.id ?? "");
+  };
+
   const updateLine = (idx: number, patch: Partial<CartLine>) =>
     setCart((c) => c.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
 
@@ -377,7 +447,10 @@ export function QuickSalePage() {
   const startNextSale = () => {
     setCart([]);
     // The next person at the counter is somebody else.
-    if (atCounter) setCustomerId("");
+    if (atCounter) chooseCustomer(null);
+    setBillDiscount(NO_DISCOUNT);
+    setChosenKey("");
+    setNotice("");
     setTendered("");
     setReference("");
     setSaleKey(newKey());
@@ -410,7 +483,30 @@ export function QuickSalePage() {
     },
   });
 
-  const saving = saleMut.isPending || counterSaving;
+  const toSearch = () => setTimeout(() => searchRef.current?.focus(), 0);
+  const bills = useHeldBills({
+    enabled: atCounter,
+    onHeld: (bill) => {
+      startNextSale();
+      setDialog(null);
+      setNotice(`The bill is on hold. Its number is ${bill.number}.`);
+      toSearch();
+    },
+    onRecalled: (bill) => {
+      const lines = recalledLines(bill, canTypePrice);
+      const lost = bill.cart.lines.length - lines.length;
+      startNextSale();
+      setCart(lines);
+      setLocationId(bill.cart.location_id ?? "");
+      chooseCustomer(bill.customer);
+      setBillDiscount(savedDiscount(bill.cart.bill_discount_percent, bill.cart.bill_discount_amount));
+      setDialog(null);
+      if (lost > 0) setNotice(`${lost} product(s) of this bill were deleted and are missing.`);
+      toSearch();
+    },
+  });
+
+  const saving = saleMut.isPending || counterSaving || bills.hold.isPending;
 
   const cartReady =
     canSell &&
@@ -431,6 +527,81 @@ export function QuickSalePage() {
     (!tendered || (tenderedAmount !== null && change >= 0n)) &&
     !saving;
 
+  const canHold =
+    bills.allowed &&
+    cart.length > 0 &&
+    !scan.busy &&
+    !saving &&
+    badQuantities.length === 0 &&
+    badPrices.length === 0 &&
+    badDiscounts.length === 0 &&
+    !badDiscount(billDiscount);
+  const heldBody = () => ({
+    customer_id: customerId || null,
+    location_id: locationId || null,
+    lines: saleLines().map((line, idx) => ({ ...line, is_label: cart[idx].isLabel ?? false })),
+    ...discountFields(billDiscount, "bill_discount_"),
+  });
+
+  const found = cart.findIndex((l) => l.key === chosenKey);
+  const chosen = found >= 0 ? found : cart.length - 1;
+  const chosenLine = cart[chosen];
+  const stepLine = (idx: number, step: 1n | -1n) => {
+    const quantity = stepQuantity(cart[idx].quantity, step);
+    if (quantity) updateLine(idx, { quantity });
+    else removeLine(idx);
+  };
+  const removeLine = (idx: number) => {
+    setChosenKey((cart[idx + 1] ?? cart[idx - 1])?.key ?? "");
+    setCart((c) => c.filter((_, i) => i !== idx));
+  };
+  const quantityField = () =>
+    cartRef.current?.querySelector<HTMLInputElement>("[data-chosen] [data-quantity]");
+  useEffect(() => {
+    cartRef.current?.querySelector("[data-chosen]")?.scrollIntoView({ block: "nearest" });
+  }, [chosenKey]);
+
+  const openHold = () => {
+    bills.hold.reset();
+    if (canHold) setDialog("hold");
+  };
+  const openHeld = () => {
+    bills.remove.reset();
+    if (!saving) setDialog("held");
+  };
+  useShortcuts(
+    atCounter
+      ? {
+          F2: () => searchRef.current?.select(),
+          F3: () => customerRef.current?.focus(),
+          F4: bills.allowed ? openHold : undefined,
+          F6: bills.allowed ? openHeld : undefined,
+          F7: () => quantityField()?.select(),
+          Escape: () => {
+            scan.setValue("");
+            searchRef.current?.focus();
+          },
+        }
+      : {}
+  );
+  /** Keys for the lines, while the search box is empty. */
+  const onLineKey = (e: KeyboardEvent) => {
+    if (!atCounter || !chosenLine || saving || scan.value !== "") return;
+    if (e.target !== searchRef.current || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const keys: Record<string, () => void> = {
+      ArrowUp: () => setChosenKey(cart[Math.max(0, chosen - 1)].key),
+      ArrowDown: () => setChosenKey(cart[Math.min(cart.length - 1, chosen + 1)].key),
+      Delete: () => removeLine(chosen),
+      // The number block only: scanners type a plus too.
+      NumpadAdd: () => stepLine(chosen, 1n),
+      NumpadSubtract: () => stepLine(chosen, -1n),
+    };
+    const action = keys[e.code];
+    if (!action) return;
+    e.preventDefault();
+    action();
+  };
+
   if (drawerQuery.isLoading) return null;
   if (drawerQuery.isError) return <Alert variant="destructive">{drawerQuery.error.message}</Alert>;
   if (!canSell) {
@@ -445,11 +616,41 @@ export function QuickSalePage() {
 
   return (
     <div className="space-y-4">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="flex items-center gap-2 text-2xl font-semibold">
           <ShoppingBag className="h-6 w-6" /> Quick Sale
         </h1>
+        {atCounter && (
+          <div className="flex flex-wrap gap-2">
+            {counterSale && (
+              <Button variant="outline" disabled={saving} onClick={() => setShowReceipt("copy")}>
+                <ReceiptText className="mr-2 h-4 w-4" /> Last receipt
+              </Button>
+            )}
+            {bills.allowed && (
+              <>
+                <Button variant="outline" disabled={!canHold} onClick={openHold}>
+                  <Pause className="mr-2 h-4 w-4" /> Hold bill
+                  <Key name="F4" />
+                </Button>
+                <Button variant="outline" disabled={saving} onClick={openHeld}>
+                  <Undo2 className="mr-2 h-4 w-4" /> On hold
+                  {(bills.list.data?.length ?? 0) > 0 && ` (${bills.list.data?.length})`}
+                  <Key name="F6" />
+                </Button>
+              </>
+            )}
+          </div>
+        )}
       </div>
+      {notice && (
+        <Alert role="status" className="flex items-center justify-between gap-2">
+          <span>{notice}</span>
+          <Button size="sm" variant="ghost" onClick={() => setNotice("")}>
+            Close
+          </Button>
+        </Alert>
+      )}
       {atCounter &&
         (drawerHere ? (
           drawerHere.is_day_over ? (
@@ -481,17 +682,41 @@ export function QuickSalePage() {
         <div className="min-w-0 space-y-4">
           <Card>
             <CardContent className="space-y-3 pt-6">
-              <ScanBox
-                scan={scan}
-                inputRef={searchRef}
-                autoFocus
-                label="Scan a barcode, or type a SKU or name"
-                placeholder="Scan barcode / type SKU or name, Enter to add"
-              />
+              <div onKeyDown={onLineKey}>
+                <ScanBox
+                  scan={scan}
+                  inputRef={searchRef}
+                  autoFocus
+                  label="Scan a barcode, or type a SKU or name"
+                  placeholder="Scan barcode / type SKU or name, Enter to add"
+                />
+              </div>
               <ScanNotice scan={scan} />
+              {categories.length > 1 && (
+                <div role="group" aria-label="Category" className="flex gap-2 overflow-x-auto pb-1">
+                  {[{ id: "", name: "All" }, ...categories].map((x) => (
+                    <Button
+                      key={x.id}
+                      type="button"
+                      size="sm"
+                      variant={x.id === categoryId ? "default" : "outline"}
+                      aria-pressed={x.id === categoryId}
+                      className="shrink-0"
+                      onClick={() => {
+                        setCategoryId(x.id);
+                        toSearch();
+                      }}
+                    >
+                      {x.name}
+                    </Button>
+                  ))}
+                </div>
+              )}
               <fieldset
                 disabled={saving}
-                className="grid min-w-0 grid-cols-2 gap-2 disabled:opacity-60 sm:grid-cols-3 xl:grid-cols-4"
+                className={`grid min-w-0 grid-cols-2 gap-2 disabled:opacity-60 sm:grid-cols-3 xl:grid-cols-4 ${
+                  atCounter ? "max-h-72 overflow-y-auto" : ""
+                }`}
               >
                 {matches.map((i) => (
                   <button
@@ -524,11 +749,11 @@ export function QuickSalePage() {
           </Card>
 
           <Card>
-            <fieldset disabled={saving} className="min-w-0 disabled:opacity-60">
+            <fieldset ref={cartRef} disabled={saving} className="min-w-0 disabled:opacity-60">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Item</TableHead>
+                    <TableHead className="min-w-32">Item</TableHead>
                     <TableHead className="w-36 text-center">Qty</TableHead>
                     <TableHead className="w-32">Price (incl. VAT)</TableHead>
                     {atCounter && <TableHead className="w-32">Discount</TableHead>}
@@ -545,7 +770,12 @@ export function QuickSalePage() {
                     </TableRow>
                   )}
                   {cart.map((l, idx) => (
-                    <TableRow key={l.key}>
+                    <TableRow
+                      key={l.key}
+                      data-chosen={atCounter && idx === chosen ? "" : undefined}
+                      className={atCounter && idx === chosen ? "bg-accent/60" : undefined}
+                      onClick={() => setChosenKey(l.key)}
+                    >
                       <TableCell>
                         <div className="font-medium">{l.item.name}</div>
                         <div className="font-mono text-xs text-muted-foreground">{l.item.sku}</div>
@@ -579,11 +809,7 @@ export function QuickSalePage() {
                             variant="outline"
                             className="h-8 w-8"
                             aria-label={`One less ${l.item.sku}`}
-                            onClick={() => {
-                              const less = stepQuantity(l.quantity, -1n);
-                              if (less) updateLine(idx, { quantity: less });
-                              else setCart((c) => c.filter((_, i) => i !== idx));
-                            }}
+                            onClick={() => stepLine(idx, -1n)}
                           >
                             <Minus className="h-3 w-3" />
                           </Button>
@@ -592,8 +818,12 @@ export function QuickSalePage() {
                             inputMode="decimal"
                             aria-label={`Quantity of ${l.item.sku}`}
                             aria-invalid={isBadQuantity(l)}
+                            data-quantity
                             value={l.quantity}
                             onChange={(e) => updateLine(idx, { quantity: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.ctrlKey) searchRef.current?.focus();
+                            }}
                           />
                           <Button
                             size="icon"
@@ -668,7 +898,10 @@ export function QuickSalePage() {
                           variant="ghost"
                           className="h-8 w-8"
                           aria-label={`Remove ${l.item.sku}`}
-                          onClick={() => setCart((c) => c.filter((_, i) => i !== idx))}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeLine(idx);
+                          }}
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
@@ -688,31 +921,44 @@ export function QuickSalePage() {
           <CardContent>
             <fieldset disabled={saving} className="min-w-0 space-y-3">
               <div className="space-y-1">
-                <Label>Customer</Label>
-                <PartyQuickAddSelect partyType="customer" value={customerId} onChange={(v) => setCustomerId(v)}>
-                  <option value="">{WALK_IN}</option>
-                  {(customersQuery.data ?? [])
-                    .filter((c) => !c.recipient.is_archived && c.recipient.name !== WALK_IN)
-                    .map((c) => (
-                      <option key={c.recipient.id} value={c.recipient.id}>
-                        {c.recipient.name}
-                      </option>
-                    ))}
-                </PartyQuickAddSelect>
+                <Label>
+                  Customer
+                  {atCounter && !customer && <Key name="F3" />}
+                </Label>
+                {atCounter ? (
+                  <CustomerFinder
+                    value={customer}
+                    onChange={chooseCustomer}
+                    inputRef={customerRef}
+                  />
+                ) : (
+                  <PartyQuickAddSelect partyType="customer" value={customerId} onChange={(v) => setCustomerId(v)}>
+                    <option value="">{WALK_IN}</option>
+                    {(customersQuery.data ?? [])
+                      .filter((c) => !c.recipient.is_archived && c.recipient.name !== WALK_IN)
+                      .map((c) => (
+                        <option key={c.recipient.id} value={c.recipient.id}>
+                          {c.recipient.name}
+                        </option>
+                      ))}
+                  </PartyQuickAddSelect>
+                )}
               </div>
-              <div className="space-y-1">
-                <Label>Warehouse</Label>
-                <LocationQuickAddSelect value={locationId} onChange={changeLocation}>
-                  <option value="">Default warehouse</option>
-                  {(locationsQuery.data ?? [])
-                    .filter((l) => l.is_active)
-                    .map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.code} - {l.name}
-                      </option>
-                    ))}
-                </LocationQuickAddSelect>
-              </div>
+              {(!atCounter || activeLocations.length > 1) && (
+                <div className="space-y-1">
+                  <Label>Warehouse</Label>
+                  <LocationQuickAddSelect value={locationId} onChange={changeLocation}>
+                    <option value="">Default warehouse</option>
+                    {(locationsQuery.data ?? [])
+                      .filter((l) => l.is_active)
+                      .map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.code} - {l.name}
+                        </option>
+                      ))}
+                  </LocationQuickAddSelect>
+                </div>
+              )}
               {badQuantities.length > 0 && (
                 <Alert variant="destructive">
                   Check the quantity of: {badQuantities.map((l) => l.item.sku).join(", ")}
@@ -752,8 +998,11 @@ export function QuickSalePage() {
                   lines={cartReady ? saleLines() : null}
                   customerId={customerId}
                   locationId={locationId}
+                  billDiscount={billDiscount}
+                  onBillDiscount={setBillDiscount}
                   onDone={(sale) => {
                     setCounterSale(sale);
+                    setShowReceipt("new");
                     startNextSale();
                   }}
                 />
@@ -833,7 +1082,14 @@ export function QuickSalePage() {
                 </>
               )}
               {cart.length > 0 && (
-                <Button variant="ghost" className="w-full" onClick={() => setCart([])}>
+                <Button
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => {
+                    setCart([]);
+                    setBillDiscount(NO_DISCOUNT);
+                  }}
+                >
                   Clear cart
                 </Button>
               )}
@@ -842,8 +1098,43 @@ export function QuickSalePage() {
         </Card>
       </div>
 
-      {counterSale && (
-        <CheckoutReceipt sale={counterSale} onClose={() => setCounterSale(null)} />
+      {atCounter && (
+        <p className="hidden text-xs text-muted-foreground lg:block">
+          In the empty search box: up and down choose a line, + and - of the number block change its
+          quantity, Delete removes it. F7 types a quantity, F2 or Esc goes back to the search box.
+        </p>
+      )}
+
+      {counterSale && showReceipt && (
+        <CheckoutReceipt
+          key={counterSale.invoice.id + showReceipt}
+          sale={counterSale}
+          isCopy={showReceipt === "copy"}
+          onClose={() => {
+            setShowReceipt(null);
+            toSearch();
+          }}
+        />
+      )}
+      {dialog === "hold" && (
+        <HoldDialog
+          body={heldBody()}
+          hold={bills.hold}
+          onClose={() => {
+            setDialog(null);
+            toSearch();
+          }}
+        />
+      )}
+      {dialog === "held" && (
+        <HeldBillsDialog
+          bills={bills}
+          cartInUse={cart.length > 0}
+          onClose={() => {
+            setDialog(null);
+            toSearch();
+          }}
+        />
       )}
       <Dialog open={!!receipt} onOpenChange={(o) => !o && setReceipt(null)}>
         <DialogContent className="max-w-md">
@@ -851,54 +1142,56 @@ export function QuickSalePage() {
             <DialogTitle>Sale complete</DialogTitle>
           </DialogHeader>
           {receipt && (
-            <div ref={receiptRef} className="space-y-3 font-mono text-sm">
-              <div className="text-center">
-                <div className="font-bold">{companyName}</div>
-                <div>Sales Receipt</div>
-                <div className="text-xs">
-                  {receipt.invoice.invoice_number} · {receipt.payment.payment_number}
+            <div ref={receiptRef}>
+              <div className="w-full space-y-3 font-mono text-sm">
+                <div className="text-center">
+                  <div className="font-bold">{companyName}</div>
+                  <div>Sales Receipt</div>
+                  <div className="text-xs">
+                    {receipt.invoice.invoice_number} · {receipt.payment.payment_number}
+                  </div>
+                  <div className="text-xs">
+                    {receipt.invoice.invoice_date} · {receipt.invoice.customer_name}
+                  </div>
                 </div>
-                <div className="text-xs">
-                  {receipt.invoice.invoice_date} · {receipt.invoice.customer_name}
+                <table className="w-full text-xs">
+                  <tbody>
+                    {receipt.invoice.lines.map((l) => (
+                      <tr key={l.id}>
+                        <td className="py-0.5">
+                          {l.item_name}
+                          <div className="text-[10px] opacity-70">
+                            {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
+                            {money(typedPrice(l.unit_price, l.entry) ?? "0")}
+                          </div>
+                        </td>
+                        <td className="text-right align-top">{money(l.line_total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="border-t pt-2">
+                  <div className="flex justify-between font-bold">
+                    <span>Total</span>
+                    <span>{money(receipt.invoice.total)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>
+                      Paid (
+                      {receipt.payment.payment_method.replace("_", " ")}
+                      )
+                    </span>
+                    <span>{money(receipt.amount_tendered ?? receipt.invoice.total)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Change</span>
+                    <span>{money(receipt.change_due)}</span>
+                  </div>
                 </div>
-              </div>
-              <table className="w-full text-xs">
-                <tbody>
-                  {receipt.invoice.lines.map((l) => (
-                    <tr key={l.id}>
-                      <td className="py-0.5">
-                        {l.item_name}
-                        <div className="text-[10px] opacity-70">
-                          {formatQuantity(l.quantity, l.unit_of_measure, l.entry)} x{" "}
-                          {money(typedPrice(l.unit_price, l.entry) ?? "0")}
-                        </div>
-                      </td>
-                      <td className="text-right align-top">{money(l.line_total)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="border-t pt-2">
-                <div className="flex justify-between font-bold">
-                  <span>Total</span>
-                  <span>{money(receipt.invoice.total)}</span>
+                <div className="text-center text-xs">
+                  <Badge variant="success">PAID</Badge>
+                  <div className="mt-1">Thank you!</div>
                 </div>
-                <div className="flex justify-between">
-                  <span>
-                    Paid (
-                    {receipt.payment.payment_method.replace("_", " ")}
-                    )
-                  </span>
-                  <span>{money(receipt.amount_tendered ?? receipt.invoice.total)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Change</span>
-                  <span>{money(receipt.change_due)}</span>
-                </div>
-              </div>
-              <div className="text-center text-xs">
-                <Badge variant="success">PAID</Badge>
-                <div className="mt-1">Thank you!</div>
               </div>
             </div>
           )}
@@ -920,5 +1213,14 @@ export function QuickSalePage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** The key that does the same as the button; only where there is a keyboard. */
+function Key({ name }: { name: string }) {
+  return (
+    <kbd className="ml-2 hidden rounded border px-1 text-[10px] font-normal opacity-70 lg:inline">
+      {name}
+    </kbd>
   );
 }

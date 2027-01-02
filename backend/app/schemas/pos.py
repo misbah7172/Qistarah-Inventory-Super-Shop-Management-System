@@ -1,12 +1,13 @@
-"""Schemas of the checkout at a counter (phase 42)."""
+"""Schemas of the checkout at a counter (phase 42) and of bills on hold (phase 44)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from app.schemas.catalogue import ItemWithStockOut
 from app.schemas.sales import (
     CustomerPaymentOut,
     InvoiceLineInput,
@@ -98,6 +99,19 @@ class CheckoutRequest(PriceRequest):
     notes: str | None = Field(default=None, max_length=1000)
 
 
+class ReceiptHeadOut(BaseModel):
+    """Top of the paper receipt."""
+
+    branch_name: str
+    branch_name_bn: str | None
+    address: str | None
+    phone: str | None
+    vat_bin: str | None
+    counter_code: str
+    cashier_name: str
+    sold_at: datetime
+
+
 class CheckoutOut(BaseModel):
     invoice: SalesInvoiceDetailOut
     payments: list[CustomerPaymentOut]
@@ -106,3 +120,72 @@ class CheckoutOut(BaseModel):
     cash_tendered: Decimal | None
     change_due: Decimal
     approved_by_name: str | None
+    # None: answered from a request that was saved before phase 44.
+    head: ReceiptHeadOut | None = None
+
+
+# --------------------------------------------------------------------------------- customers
+
+
+class CounterCustomerIn(BaseModel):
+    """A new customer at the counter: no credit limit, price group or terms."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=160)
+    phone: str = Field(min_length=6, max_length=48, pattern=r"^[0-9০-৯+()\-. ]+$")
+
+
+class CounterCustomerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    phone: str | None
+
+
+# ------------------------------------------------------------------------------ bills on hold
+
+
+class HeldLine(InvoiceLineInput):
+    # From a scale label: stays a line of its own.
+    is_label: bool = False
+
+
+class HeldCart(BaseModel):
+    location_id: uuid.UUID | None = None
+    lines: list[HeldLine] = Field(min_length=1, max_length=200)
+    bill_discount_percent: Annotated[
+        Decimal | None, Field(ge=0, le=100, max_digits=7, decimal_places=4)
+    ] = None
+    bill_discount_amount: Taka | None = None
+
+
+class HoldRequest(HeldCart):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    customer_id: uuid.UUID | None = None
+    label: str | None = Field(default=None, max_length=80)
+
+
+class HeldBillOut(BaseModel):
+    id: uuid.UUID
+    number: int
+    business_date: date
+    label: str | None
+    customer_name: str | None
+    held_by_name: str
+    held_at: datetime
+    line_count: int
+    goods: list[str]  # names of the first products
+
+
+class RecalledBillOut(BaseModel):
+    """The bill again. Prices and stock are those of now."""
+
+    id: uuid.UUID
+    number: int
+    customer: CounterCustomerOut | None
+    cart: HeldCart
+    # Products that were deleted meanwhile are missing here.
+    items: list[ItemWithStockOut]

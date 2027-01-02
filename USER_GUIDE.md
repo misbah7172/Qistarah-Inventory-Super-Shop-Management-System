@@ -764,10 +764,35 @@ As soon as a branch has a counter, everybody who sells there with Quick Sale ope
 
 **Selling at the counter (`Sales → Quick Sale`):**
 
-1. Scan or choose the products. The price comes from the Price List. Only a role with *Override selling price* can type another price.
+1. Scan or choose the products. The buttons above the products show one category. The price comes from the Price List. Only a role with *Override selling price* can type another price.
 2. **Discount:** enter it next to a product, or under *Discount on the bill*. Click **%** to change to ৳ and back. The discount on the bill is shared over all products, so a product that comes back is refunded at the price that was really paid.
 3. **Payment:** choose the method. With **Split payment** the customer pays in several ways, for example ৳100 cash and the rest with bKash. Leave one amount empty: it takes what is left. Enter *Cash received* to see the change.
 4. Click **Complete sale**. The invoice and all payments are saved together, or nothing is saved. If the connection is lost, press the button again: the sale is not saved twice.
+5. **Print receipt** prints on 80 mm paper. Tick *Print every receipt by itself on this computer* to skip this click. **Last receipt** at the top of the page shows the last bill again, until you leave the page; its paper says COPY.
+
+**Keys at the counter.** The cursor waits in the search box, so you can scan at any time.
+
+| Key | What it does |
+|---|---|
+| F2 or Esc | Back to the search box |
+| F3 | Customer |
+| F4 | Put the bill on hold |
+| F6 | Bills on hold |
+| F7 | Type the quantity of the chosen product |
+| F8 | Payment |
+| F9 | Customer pays exact cash |
+| Ctrl + Enter | Complete sale |
+| Up, Down | Choose a product on the bill (search box empty) |
+| + and - of the number block | One more, one less |
+| Delete | Remove the chosen product |
+
+**Customer:** type the name or a part of the phone number and choose. For a new customer click the button beside the box and enter name and phone number. A number that is already known is not added twice. Without a customer the bill is for a walk-in customer.
+
+**Bill on hold:** when a customer forgot something, click **Hold bill**, write a short note if you like (for example "red bag"), and serve the next customer. The bill gets a number. **On hold** shows all waiting bills of the branch; **Take back** brings one to your screen. Any cashier of the branch can take it, but only one. Remove a bill when the customer does not come back.
+
+- A bill on hold keeps no goods back and no price. Both are checked again when you take it back.
+- Finish or hold the bill on your screen before you take another one back.
+- Day Close reminds the manager when bills are still on hold.
 
 **When a manager must approve:** a discount above your limit, or a customer who pays later. Click **Ask for approval**. The manager types their own username and password on your screen; you stay signed in. The approval counts for this bill only, for 10 minutes. If you change the bill, ask again. A manager can approve up to their own limit; above that, the owner must approve. Nobody can approve their own bill.
 

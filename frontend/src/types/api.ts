@@ -2733,6 +2733,62 @@ export interface CheckoutOut {
   cash_tendered: string | null;
   change_due: string;
   approved_by_name: string | null;
+  head: ReceiptHead | null;
+}
+
+export interface ReceiptHead {
+  branch_name: string;
+  branch_name_bn: string | null;
+  address: string | null;
+  phone: string | null;
+  vat_bin: string | null;
+  counter_code: string;
+  cashier_name: string;
+  sold_at: string;
+}
+
+export interface CounterCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+}
+
+/** A bill that waits at the counter. */
+export interface HeldBill {
+  id: string;
+  number: number;
+  business_date: string;
+  label: string | null;
+  customer_name: string | null;
+  held_by_name: string;
+  held_at: string;
+  line_count: number;
+  goods: string[];
+}
+
+export interface HeldLine {
+  item_id: string;
+  quantity: string | null;
+  unit_price: string | null;
+  entry: UnitEntry | null;
+  discount_percent: string;
+  discount_amount: string | null;
+  serial_numbers: string[];
+  batches: { batch_id: string; quantity: string }[] | null;
+  is_label: boolean;
+}
+
+export interface RecalledBill {
+  id: string;
+  number: number;
+  customer: CounterCustomer | null;
+  cart: {
+    location_id: string | null;
+    lines: HeldLine[];
+    bill_discount_percent: string | null;
+    bill_discount_amount: string | null;
+  };
+  items: ItemWithStock[];
 }
 
 // ── Document attachments (invoice images / PDFs) ─────────────────────────────

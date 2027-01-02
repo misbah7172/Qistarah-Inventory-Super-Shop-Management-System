@@ -39,9 +39,9 @@ backend/
                            api/financial_reports.py (9: P&L, balance sheet, trial balance,
                            account ledger, AR/AP aging, sales by customer/item, purchases by vendor)
   app/cli.py               `create-admin` CLI;  app/seed_demo.py: idempotent demo dataset seeder
-  alembic/versions/        44 migrations (through phase 43, indexes);
-                           head = c4a8d2f6b317.
-  tests/                   85 pytest files, 1,105 tests, real PostgreSQL test DB; run_parallel.py runs
+  alembic/versions/        45 migrations (through phase 44, bills on hold);
+                           head = d7e3b9a1f548.
+  tests/                   86 pytest files, 1,121 tests, real PostgreSQL test DB; run_parallel.py runs
                            them in up to 4 groups, one database per group
 frontend/src/
   routes/router.tsx        all app routes
@@ -179,6 +179,13 @@ docker compose up --build -d   # project 'qistarah': caddy host :8080, backend i
   - `auth_service.verify_approver` checks the password of the approver (shares the login limits, commits, opens no session). Wrong password = 403, because the browser signs out after a 401.
   - Due: named customer only, never the walk-in record; only the unpaid part (`paid_now`) counts for the credit limit.
   - `create_sales_invoice(at_counter=True)` skips the `sales:post` check; only `pos_service` may pass it. `/sales/quick-sale` stays for branches without counters.
+- **Counter screen and bills on hold (phase 44, `held_bill_service.py`, `/api/pos/customers|holds`, UI `features/sales/QuickSalePage.tsx` + `features/pos/`):**
+  - A held bill (`pos_held_bills`) is a note: no stock, no journal, no price. Never store a price or an approval in its `cart`; recall returns the products with the price and stock of now.
+  - Held -> recalled/discarded is one conditional UPDATE, so one person gets the bill (409 `bill_taken`). Recall needs an Idempotency-Key: the same person gets the same bill again after a lost answer.
+  - `/pos/customers` is what cashiers use: few fields, 8 matches, no walk-in record. Adding takes no credit limit and no price group.
+  - Page keys go through `useShortcuts` (they rest while a dialog is open). Line keys work only while the search box is empty, and only `NumpadAdd`/`NumpadSubtract`, because scanners type `+` and `-`.
+  - The product search waits 200 ms for a pause in typing (a scanner types 13 digits; a search for each slowed the scan to 0.3 s and more). Keep it.
+  - The receipt is black text, 72 mm wide (`CheckoutReceipt.tsx`); `CheckoutOut.head` is the shop, counter and cashier at the time of the sale.
 - **Adjustment reasons:** `expiry`, `loss` and `sample` only take stock out; `_reason_account_id` picks the default account on the server (sample 6300, internal use 6000, others 5100). A chosen account must pass `validate_adjustment_offset_account`: expense or COGS, or other income when every line adds stock.
 - **Maker-checker stock adjustments:** `stock_adjustment_service` — requester cannot approve their own request while another active user holding `stock:adjust` exists; sole-approver self-approval is flagged (`self_approved_sole_admin`).
 - **Money:** `Numeric` columns + `decimal.Decimal`; quantize with `accounting_service.quantize_money` / `inventory_service.quantize_cost`. Never use float.

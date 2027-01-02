@@ -411,7 +411,7 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
      - `stackable_with_manual bool`, `is_active`
    - Invoice lines get `scheme_discount`, `manual_discount`, `invoice_discount_alloc`, `promotion_id`, `discount_by_user_id`.
    - Page `features/promotions/`.
-5. **Hold/recall.**
+5. **Hold/recall.** Built (step 3c, phase 44, migration `d7e3b9a1f548`); the table is `pos_held_bills`, without a counter. First plan:
    - `pos_held_carts(id, branch_id, counter_id, held_by, customer_id NULL, customer_label, cart jsonb, held_at, recalled_at, status)`. Not a posted document, and holding never reserves stock.
    - Endpoints: `POST/GET/DELETE /api/pos/holds` (`pos:hold`). Recall by number or customer name.
 6. **Returns and exchange.** Extend `sales_return_service`:
@@ -419,8 +419,8 @@ Order of work: 3a (items 1 and 2, day close), 3b (item 3), 3c (items 5, 7, 8 and
    - Exchange = a return plus a new checkout in one transaction (net tender).
    - Refund through payment mode, or a credit note (AR credit or customer advance).
    - `sales:cancel` gives a full invoice cancellation (reversal, the existing `reversal_journal_entry_id` pattern), approval-gated.
-7. **Customer at POS.** Walk-in by default (`_walk_in_customer` exists), phone lookup (index `recipients.phone`), quick create.
-8. **POS UI.** Rewrite `features/sales/QuickSalePage.tsx` into `features/pos/PosPage.tsx`:
+7. **Customer at POS.** Built (step 3c): `/api/pos/customers`. First plan: walk-in by default (`_walk_in_customer` exists), phone lookup (index `recipients.phone`), quick create.
+8. **POS UI.** Built (step 3c) inside `QuickSalePage.tsx`, so branches without counters keep one page; see HANDOVER for the differences. First plan: rewrite `features/sales/QuickSalePage.tsx` into `features/pos/PosPage.tsx`:
    - Barcode input always focused, under 300 ms line add (local item cache through a TanStack Query prefetch of the barcode→item map per branch).
    - Keyboard map: F2 search, F4 hold, F6 recall, F8 tender, F9 pay exact cash, Esc void line, Ctrl+Enter complete.
    - Touch category grid.
